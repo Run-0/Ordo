@@ -1,0 +1,146 @@
+package com.ordo.guard;
+
+import com.ordo.common.ApiException;
+import org.redisson.api.RLock;
+import org.redisson.api.RedissonClient;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.http.HttpStatus;
+import org.springframework.stereotype.Service;
+
+import java.time.Duration;
+import java.time.Instant;
+import java.util.LinkedHashMap;
+import java.util.Map;
+import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLong;
+
+@Service
+public class AiConcurrencyLockService {
+
+    private static final Logger log = LoggerFactory.getLogger(AiConcurrencyLockService.class);
+    private static final String LOCK_PREFIX = "lock:ai:";
+    private static final String META_PREFIX = "lock:ai:meta:";
+    private static final long DEFAULT_LEASE_SECONDS = 180L;
+
+    private final RedissonClient redissonClient;
+    private final StringRedisTemplate redisTemplate;
+    private final String instanceId = UUID.randomUUID().toString();
+    private final AtomicLong ownerIdSeq = new AtomicLong(1000L);
+    private final ConcurrentHashMap<Long, String> localActiveTokens = new ConcurrentHashMap<>();
+
+    public AiConcurrencyLockService(RedissonClient redissonClient, StringRedisTemplate redisTemplate) {
+        this.redissonClient = redissonClient;
+        this.redisTemplate = redisTemplate;
+    }
+
+    public LockHandle tryAcquire(long userId, String taskLabel) {
+        return tryAcquire(userId, taskLabel, DEFAULT_LEASE_SECONDS);
+    }
+
+    public LockHandle tryAcquire(long userId, String taskLabel, long leaseSeconds) {
+        String lockKey = LOCK_PREFIX + userId;
+        RLock lock = redissonClient.getLock(lockKey);
+        long ownerThreadId = ownerIdSeq.incrementAndGet();
+
+        boolean acquired;
+        try {
+            acquired = Boolean.TRUE.equals(
+                    lock.tryLockAsync(0L, leaseSeconds, TimeUnit.SECONDS, ownerThreadId)
+                            .toCompletableFuture()
+                            .get(3, TimeUnit.SECONDS)
+            );
+        } catch (Exception ex) {
+            log.error("Failed to acquire Redis AI lock for user={}: {}", userId, ex.getMessage());
+            throw new ApiException(HttpStatus.SERVICE_UNAVAILABLE, "并发保护锁服务暂不可用，请稍后重试。");
+        }
+
+        if (!acquired) {
+            throw new ApiException(HttpStatus.CONFLICT, "另一个模型请求正在执行，请稍后再试。", "REQUEST_LOCKED");
+        }
+
+        String token = UUID.randomUUID().toString();
+        String startedAt = Instant.now().toString();
+        localActiveTokens.put(userId, token);
+
+        String metaKey = META_PREFIX + userId;
+        Map<String, String> meta = new LinkedHashMap<>();
+        meta.put("instanceId", instanceId);
+        meta.put("token", token);
+        meta.put("taskLabel", (taskLabel == null || taskLabel.isBlank()) ? "AI 任务" : taskLabel.trim());
+        meta.put("startedAt", startedAt);
+        redisTemplate.opsForHash().putAll(metaKey, meta);
+        redisTemplate.expire(metaKey, Duration.ofSeconds(leaseSeconds + 5));
+
+        return new LockHandle(userId, ownerThreadId, token, startedAt);
+    }
+
+    public void release(LockHandle handle) {
+        if (handle == null) {
+            return;
+        }
+        long userId = handle.userId();
+        localActiveTokens.remove(userId, handle.token());
+
+        String metaKey = META_PREFIX + userId;
+        Object currentToken = redisTemplate.opsForHash().get(metaKey, "token");
+        if (handle.token().equals(currentToken)) {
+            redisTemplate.delete(metaKey);
+        }
+
+        RLock lock = redissonClient.getLock(LOCK_PREFIX + userId);
+        try {
+            lock.unlockAsync(handle.ownerThreadId()).toCompletableFuture().get(3, TimeUnit.SECONDS);
+        } catch (Exception ex) {
+            log.warn("Release AI lock warning for user={}: {}", userId, ex.getMessage());
+        }
+    }
+
+    public Map<String, Object> inspectLock(long userId) {
+        RLock lock = redissonClient.getLock(LOCK_PREFIX + userId);
+        boolean locked = lock.isLocked();
+        String localToken = localActiveTokens.get(userId);
+        Map<Object, Object> meta = redisTemplate.opsForHash().entries(META_PREFIX + userId);
+
+        if (!locked && localToken == null) {
+            return null;
+        }
+
+        boolean isLocalActive = localToken != null;
+        String metaInstance = meta != null && meta.get("instanceId") != null ? String.valueOf(meta.get("instanceId")) : null;
+        String startedAt = meta != null && meta.get("startedAt") != null ? String.valueOf(meta.get("startedAt")) : null;
+        String taskLabel = meta != null && meta.get("taskLabel") != null ? String.valueOf(meta.get("taskLabel")) : "AI 任务";
+
+        // If lock exists in Redis, owned by THIS instanceId, but no local active token -> stale crash/orphan lock
+        boolean isStale = !isLocalActive && (metaInstance == null || instanceId.equals(metaInstance));
+
+        Map<String, Object> info = new LinkedHashMap<>();
+        info.put("kind", isLocalActive ? "active" : (isStale ? "stale" : "external"));
+        info.put("taskLabel", taskLabel);
+        info.put("startedAt", startedAt);
+        info.put("canClear", !isLocalActive);
+        return info;
+    }
+
+    public void clearStaleLock(long userId) {
+        if (localActiveTokens.containsKey(userId)) {
+            throw new ApiException(HttpStatus.CONFLICT, "后台仍有 AI 任务正在运行，请等待完成，不能强制解除保护锁。", "REQUEST_LOCKED");
+        }
+        RLock lock = redissonClient.getLock(LOCK_PREFIX + userId);
+        if (lock.isLocked()) {
+            lock.forceUnlock();
+        }
+        redisTemplate.delete(META_PREFIX + userId);
+    }
+
+    public record LockHandle(
+            long userId,
+            long ownerThreadId,
+            String token,
+            String startedAt
+    ) {
+    }
+}

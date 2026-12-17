@@ -33,7 +33,7 @@ public record OrdoProperties(
             mail = new Mail("console", "no-reply@ordo.local");
         }
         if (guard == null) {
-            guard = new Guard(new BigDecimal("5.0000"), "Asia/Shanghai");
+            guard = new Guard(new BigDecimal("5.0000"), "Asia/Shanghai", false, 500L);
         }
     }
 
@@ -64,7 +64,20 @@ public record OrdoProperties(
 
     public record Guard(
             BigDecimal defaultDailyLimitCny,
-            String timezone
+            String timezone,
+            boolean allowLocalHttp,
+            long preDeductHao
     ) {
+        public Guard {
+            if (defaultDailyLimitCny == null) {
+                defaultDailyLimitCny = new BigDecimal("5.0000");
+            }
+            if (timezone == null || timezone.isBlank()) {
+                timezone = "Asia/Shanghai";
+            }
+            if (preDeductHao <= 0) {
+                preDeductHao = 500L;
+            }
+        }
     }
 }

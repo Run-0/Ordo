@@ -1,0 +1,128 @@
+package com.ordo.modules.connection.model;
+
+import com.ordo.common.ApiException;
+import org.springframework.http.HttpStatus;
+
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.regex.Pattern;
+
+public final class PresetProviders {
+
+    public static final String DEFAULT_API = "https://api.deepseek.com";
+    public static final String DEFAULT_MODEL = "deepseek-chat";
+    public static final double MIN_ACCOUNT_BALANCE_CNY = 0.01;
+
+    private static final Pattern NON_CHAT_MODEL_RE = Pattern.compile(
+            "(?:^|[-_.:/])(asr|tts|voiceclone|voicedesign|embedding|rerank|whisper|dall-e|moderation|realtime|audio|speech|video|image)(?:$|[-_.:/])",
+            Pattern.CASE_INSENSITIVE
+    );
+
+    public record Preset(
+            String id,
+            String name,
+            String defaultModel,
+            List<String> seedModels,
+            String baseUrl,
+            String probePath,
+            String keyLink,
+            boolean noKeyNeeded,
+            boolean hiddenInPresets
+    ) {
+    }
+
+    public static final Map<String, Preset> ALL;
+
+    static {
+        Map<String, Preset> m = new LinkedHashMap<>();
+        m.put("DeepSeek", new Preset("DeepSeek", "DeepSeek", "deepseek-chat",
+                List.of("deepseek-chat", "deepseek-reasoner"),
+                "https://api.deepseek.com", "/models", "https://platform.deepseek.com/api_keys", false, false));
+        m.put("Qwen", new Preset("Qwen", "通义千问 Qwen", "qwen-plus",
+                List.of("qwen-plus", "qwen-max", "qwen-turbo"),
+                "https://dashscope.aliyuncs.com/compatible-mode/v1", "/models", "https://bailian.console.aliyun.com/", false, false));
+        m.put("Kimi", new Preset("Kimi", "Kimi / 月之暗面", "kimi-latest",
+                List.of("moonshot-v1-8k", "kimi-latest"),
+                "https://api.moonshot.cn/v1", "/models", "https://platform.moonshot.cn/console/api-keys", false, false));
+        m.put("Zhipu", new Preset("Zhipu", "智谱 GLM", "glm-4-plus",
+                List.of("glm-4-plus", "glm-4-air"),
+                "https://open.bigmodel.cn/api/paas/v4", "/models", "https://open.bigmodel.cn/", false, false));
+        m.put("MiMo", new Preset("MiMo", "小米 MiMo", "mimo-v2.6-flash",
+                List.of("mimo-v2.6-flash", "mimo-v2.6-pro"),
+                "https://api.xiaomimimo.com/v1", "/models", "https://platform.xiaomimimo.com", false, false));
+        m.put("SiliconFlow", new Preset("SiliconFlow", "硅基流动 SiliconFlow", "Qwen/Qwen2.5-72B-Instruct",
+                List.of("Qwen/Qwen2.5-72B-Instruct", "deepseek-ai/DeepSeek-V3", "deepseek-ai/DeepSeek-R1"),
+                "https://api.siliconflow.cn/v1", "/models", "https://cloud.siliconflow.cn/", false, false));
+        m.put("OpenAI", new Preset("OpenAI", "OpenAI", "gpt-4o-mini",
+                List.of("gpt-4o-mini", "gpt-4o"),
+                "https://api.openai.com/v1", "/models", "https://platform.openai.com/api-keys", false, false));
+        m.put("Gemini", new Preset("Gemini", "Google Gemini", "gemini-2.5-flash",
+                List.of("gemini-2.5-flash", "gemini-2.5-pro"),
+                "https://generativelanguage.googleapis.com/v1beta/openai", "/models", "https://aistudio.google.com/app/apikey", false, false));
+        m.put("Ollama", new Preset("Ollama", "本地 Ollama", "qwen2.5:14b",
+                List.of("qwen2.5:14b", "deepseek-r1:14b"),
+                "http://127.0.0.1:11434/v1", "/models", "", true, false));
+        m.put("Custom", new Preset("Custom", "自定义 OpenAI 兼容接口", "default",
+                List.of(), "", "/models", "", false, true));
+        ALL = Map.copyOf(m);
+    }
+
+    private PresetProviders() {
+    }
+
+    public static List<String> normalizeModelsList(List<?> rawList) {
+        if (rawList == null) return List.of();
+        Set<String> seen = new LinkedHashSet<>();
+        for (Object item : rawList) {
+            if (!(item instanceof String s)) continue;
+            String trimmed = s.trim();
+            if (trimmed.isEmpty() || trimmed.length() > 120 || trimmed.indexOf('\0') >= 0
+                    || trimmed.indexOf('\r') >= 0 || trimmed.indexOf('\n') >= 0) {
+                continue;
+            }
+            seen.add(trimmed);
+            if (seen.size() >= 200) break;
+        }
+        return new ArrayList<>(seen);
+    }
+
+    public static List<String> validateModelArrayInput(Object rawObj, String label) {
+        if (!(rawObj instanceof List<?> rawList) || rawList.size() > 200) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, label + "须为不超过 200 项的数组。");
+        }
+        Set<String> seen = new LinkedHashSet<>();
+        for (Object item : rawList) {
+            if (!(item instanceof String s)) {
+                throw new ApiException(HttpStatus.BAD_REQUEST, label + "中每一项都必须是有效模型名称。");
+            }
+            String trimmed = s.trim();
+            if (trimmed.isEmpty() || trimmed.length() > 120 || trimmed.indexOf('\0') >= 0
+                    || trimmed.indexOf('\r') >= 0 || trimmed.indexOf('\n') >= 0) {
+                throw new ApiException(HttpStatus.BAD_REQUEST, label + "中的模型名称长度须为 1 到 120 个字符。");
+            }
+            seen.add(trimmed);
+        }
+        return new ArrayList<>(seen);
+    }
+
+    public static List<String> filterDefaultChatModels(List<String> catalog) {
+        List<String> list = normalizeModelsList(catalog);
+        List<String> chatOnly = list.stream()
+                .filter(id -> !NON_CHAT_MODEL_RE.matcher(id).find())
+                .toList();
+        return (!chatOnly.isEmpty() && chatOnly.size() < list.size()) ? new ArrayList<>(chatOnly) : null;
+    }
+
+    public static void validateKeyFormat(String providerId, String apiKey) {
+        boolean strictSk = "DeepSeek".equals(providerId) || "OpenAI".equals(providerId);
+        String regex = strictSk ? "^sk-[a-zA-Z0-9_-]{20,240}$" : "^[^\\s\\x00]{6,240}$";
+        if (apiKey == null || !apiKey.matches(regex)) {
+            String msg = "DeepSeek".equals(providerId) ? "请输入完整的 DeepSeek API 密钥。" : "请输入完整的 API 密钥。";
+            throw new ApiException(HttpStatus.BAD_REQUEST, msg);
+        }
+    }
+}
