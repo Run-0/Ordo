@@ -11,6 +11,7 @@ dist/
 
 # Java / Maven
 backend-java/target/
+.idea/
 backend-java/.idea/
 *.iml
 *.log
