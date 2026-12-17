@@ -1,0 +1,36 @@
+server:
+  port: ${SERVER_PORT:8080}
+
+spring:
+  application:
+    name: ordo-backend
+  datasource:
+    url: jdbc:postgresql://${POSTGRES_HOST:127.0.0.1}:${POSTGRES_PORT:5432}/${POSTGRES_DB:ordo_v2}
+    username: ${POSTGRES_USER:ordo}
+    password: ${POSTGRES_PASSWORD:ordo_dev_pass}
+    hikari:
+      connection-timeout: 5000
+      maximum-pool-size: 10
+  data:
+    redis:
+      host: ${REDIS_HOST:127.0.0.1}
+      port: ${REDIS_PORT:6379}
+      timeout: 3s
+  flyway:
+    # Step 1 添加 V1__init_schema.sql 后开启自动迁移
+    enabled: false
+    locations: classpath:db/migration
+
+mybatis-plus:
+  configuration:
+    map-underscore-to-camel-case: true
+
+ordo:
+  internal-token: ${INTERNAL_TOKEN:ordo-dev-internal-token-change-me}
+  python-agent:
+    base-url: ${PYTHON_AGENT_URL:http://127.0.0.1:8001}
+    timeout-ms: 5000
+
+logging:
+  pattern:
+    console: "%d{yyyy-MM-dd HH:mm:ss.SSS} %-5level [%X{traceId}] %logger{36} - %msg%n"

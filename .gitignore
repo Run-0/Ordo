@@ -1,0 +1,28 @@
+# Environment & secrets
+.env
+.env.local
+.local/
+*.dpapi.json
+
+# Frontend
+frontend/node_modules/
+frontend/dist/
+dist/
+
+# Java / Maven
+backend-java/target/
+backend-java/.idea/
+*.iml
+*.log
+
+# Python / uv
+agent-python/.venv/
+agent-python/__pycache__/
+**/__pycache__/
+*.pyc
+.pytest_cache/
+
+# OS & IDE
+.DS_Store
+Thumbs.db
+.vscode/

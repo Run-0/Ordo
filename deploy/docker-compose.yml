@@ -1,0 +1,41 @@
+name: ordo-v2
+
+services:
+  postgres:
+    image: pgvector/pgvector:pg16
+    container_name: ordo-v2-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-ordo_v2}
+      POSTGRES_USER: ${POSTGRES_USER:-ordo}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-ordo_dev_pass}
+      TZ: Asia/Shanghai
+    ports:
+      - "${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - ordo_v2_pgdata:/var/lib/postgresql/data
+      - ./init-pg.sql:/docker-entrypoint-initdb.d/01-init.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-ordo} -d ${POSTGRES_DB:-ordo_v2}"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+
+  redis:
+    image: redis:7-alpine
+    container_name: ordo-v2-redis
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes"]
+    ports:
+      - "${REDIS_PORT:-6379}:6379"
+    volumes:
+      - ordo_v2_redisdata:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+volumes:
+  ordo_v2_pgdata:
+  ordo_v2_redisdata:
