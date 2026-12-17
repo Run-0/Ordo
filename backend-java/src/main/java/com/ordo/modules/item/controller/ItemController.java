@@ -1,16 +1,20 @@
 package com.ordo.modules.item.controller;
 
 import com.ordo.common.ApiException;
+import com.ordo.modules.ai.service.AiStreamingService;
 import com.ordo.modules.ai.service.AiWorkflowService;
 import com.ordo.modules.item.service.ItemService;
 import com.ordo.security.AuthPrincipal;
+import org.springframework.http.HttpHeaders;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.PatchMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.util.Map;
@@ -21,10 +25,16 @@ public class ItemController {
 
     private final ItemService itemService;
     private final AiWorkflowService aiWorkflowService;
+    private final AiStreamingService aiStreamingService;
 
-    public ItemController(ItemService itemService, AiWorkflowService aiWorkflowService) {
+    public ItemController(
+            ItemService itemService,
+            AiWorkflowService aiWorkflowService,
+            AiStreamingService aiStreamingService
+    ) {
         this.itemService = itemService;
         this.aiWorkflowService = aiWorkflowService;
+        this.aiStreamingService = aiStreamingService;
     }
 
     @PostMapping("/plan")
@@ -152,5 +162,36 @@ public class ItemController {
             return aiWorkflowService.generateAiVideoStoryboard(principal.userId(), itemId, body);
         }
         return itemService.videoStoryboard(principal.userId(), itemId, body);
+    }
+
+    @PostMapping("/items/{id}/ai-draft")
+    public Object aiDraft(
+            @AuthenticationPrincipal AuthPrincipal principal,
+            @PathVariable("id") String itemId,
+            @RequestBody(required = false) Map<String, Object> body,
+            @RequestHeader(value = HttpHeaders.ACCEPT, required = false) String accept,
+            @RequestParam(value = "stream", required = false) String stream
+    ) {
+        boolean wantsSse = wantsSse(accept, stream);
+        return aiStreamingService.handleAiDraft(principal.userId(), itemId, body, wantsSse);
+    }
+
+    @PostMapping("/items/{id}/ai-refine")
+    public Object aiRefine(
+            @AuthenticationPrincipal AuthPrincipal principal,
+            @PathVariable("id") String itemId,
+            @RequestBody(required = false) Map<String, Object> body,
+            @RequestHeader(value = HttpHeaders.ACCEPT, required = false) String accept,
+            @RequestParam(value = "stream", required = false) String stream
+    ) {
+        boolean wantsSse = wantsSse(accept, stream);
+        return aiStreamingService.handleAiRefine(principal.userId(), itemId, body, wantsSse);
+    }
+
+    private static boolean wantsSse(String accept, String stream) {
+        if ("1".equals(stream) || "true".equalsIgnoreCase(stream)) {
+            return true;
+        }
+        return accept != null && accept.toLowerCase().contains("text/event-stream");
     }
 }

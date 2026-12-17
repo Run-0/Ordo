@@ -259,6 +259,168 @@ public class ItemService {
     }
 
     @Transactional
+    @SuppressWarnings("unchecked")
+    public Map<String, Object> applyAiDraftResult(
+            long userId,
+            String itemId,
+            int originalRevision,
+            String originalSourcesJson,
+            String originalProfileJson,
+            Map<String, Object> draftResult,
+            String providerLabel,
+            String model
+    ) {
+        workspaceRepository.ensureUserWorkspaceInitialized(userId);
+        Map<String, Object> latestState = workspaceRepository.loadState(userId);
+        ItemEntity item = itemMapper.selectOne(byUserAndId(userId, itemId));
+        int currentRev = item != null && item.getRevision() != null ? item.getRevision() : -1;
+        if (item == null
+                || currentRev != originalRevision
+                || "published".equals(item.getStatus())
+                || !sourcesFingerprint(latestState.get("sources"), objectMapper).equals(originalSourcesJson)
+                || !writeJson(latestState.get("profile")).equals(originalProfileJson)) {
+            throw ApiException.conflict("生成期间内容或资料已变化，为保护你的修改，未覆盖原稿；本次模型请求已发生。");
+        }
+
+        String nextTitle = WorkspaceValidation.requireText(draftResult.get("title"), "标题", 200);
+        String nextBody = WorkspaceValidation.text(draftResult.get("body"), "正文", 20000, false);
+
+        List<Map<String, Object>> versions = readJsonList(item.getVersionsJson());
+        String oldTitle = item.getTitle() == null ? "" : item.getTitle();
+        String oldBody = item.getBody() == null ? "" : item.getBody();
+        if (!oldBody.trim().isEmpty() && (!nextTitle.equals(oldTitle) || !nextBody.equals(oldBody))) {
+            if (versions == null) {
+                versions = new ArrayList<>();
+            }
+            Map<String, Object> newest = versions.isEmpty() ? null : versions.get(0);
+            if (newest == null || !oldTitle.equals(newest.get("title")) || !oldBody.equals(newest.get("body"))) {
+                versions.add(0, buildSnapshot(currentRev, oldTitle, oldBody, "ai-draft", "AI 重新起草前自动保留"));
+                if (versions.size() > 10) {
+                    versions = new ArrayList<>(versions.subList(0, 10));
+                }
+            }
+        }
+
+        item.setTitle(nextTitle);
+        item.setBody(nextBody);
+        item.setReviewJson(null);
+        item.setStatus("draft");
+        item.setVersionsJson(versions == null ? null : writeJson(versions));
+        if (draftResult.get("ai") instanceof Map<?, ?> aiMap) {
+            item.setAiJson(writeJson(aiMap));
+        }
+        item.setUpdatedAt(OffsetDateTime.now(ZoneOffset.UTC));
+
+        updateWithOptimisticLockOrThrow(
+                userId,
+                item,
+                "生成期间内容或资料已变化，为保护你的修改，未覆盖原稿；本次模型请求已发生。"
+        );
+
+        if (draftResult.get("sourceIds") instanceof List<?> rawSourceIds) {
+            Set<String> existingSourceIds = new HashSet<>();
+            for (Map<String, Object> s : workspaceRepository.listSources(userId)) {
+                existingSourceIds.add(String.valueOf(s.get("id")));
+            }
+            Set<String> validIds = new LinkedHashSet<>();
+            for (Object sidObj : rawSourceIds) {
+                if (sidObj instanceof String sid && existingSourceIds.contains(sid)) {
+                    validIds.add(sid);
+                }
+            }
+            workspaceRepository.replaceItemSources(userId, itemId, new ArrayList<>(validIds));
+        }
+
+        workspaceRepository.appendEvent(
+                userId,
+                "ai-draft",
+                "「" + nextTitle + "」已通过「" + providerLabel + " · " + model + "」与本机资料读取工具起草，尚待人工核实，未发布。"
+        );
+        return workspaceRepository.loadState(userId);
+    }
+
+    @Transactional
+    public Map<String, Object> applyAiRefineResult(
+            long userId,
+            String itemId,
+            int originalRevision,
+            String originalSourcesJson,
+            String originalProfileJson,
+            String instruction,
+            Map<String, Object> refineResult,
+            String providerLabel,
+            String model
+    ) {
+        workspaceRepository.ensureUserWorkspaceInitialized(userId);
+        Map<String, Object> latestState = workspaceRepository.loadState(userId);
+        ItemEntity item = itemMapper.selectOne(byUserAndId(userId, itemId));
+        int currentRev = item != null && item.getRevision() != null ? item.getRevision() : -1;
+        if (item == null
+                || currentRev != originalRevision
+                || "published".equals(item.getStatus())
+                || !sourcesFingerprint(latestState.get("sources"), objectMapper).equals(originalSourcesJson)
+                || !writeJson(latestState.get("profile")).equals(originalProfileJson)) {
+            throw ApiException.conflict("微调期间内容或资料已变化，为保护你的修改，未覆盖原稿；本次模型请求已发生。");
+        }
+
+        String nextTitle = WorkspaceValidation.requireText(refineResult.get("title"), "标题", 200);
+        String nextBody = WorkspaceValidation.text(refineResult.get("body"), "正文", 20000, false);
+        String changeSummary = refineResult.get("changeSummary") instanceof String cs ? cs.trim() : "已按指令完成微调。";
+        String mode = "selection".equals(refineResult.get("mode")) ? "selection" : "full";
+
+        String cleanInst = sliceUtf16(instruction == null ? "" : instruction.trim(), 36);
+        List<Map<String, Object>> versions = readJsonList(item.getVersionsJson());
+        String oldTitle = item.getTitle() == null ? "" : item.getTitle();
+        String oldBody = item.getBody() == null ? "" : item.getBody();
+        String undoVersionId = "";
+        if (!oldBody.trim().isEmpty() && (!nextTitle.equals(oldTitle) || !nextBody.equals(oldBody))) {
+            if (versions == null) {
+                versions = new ArrayList<>();
+            }
+            Map<String, Object> newest = versions.isEmpty() ? null : versions.get(0);
+            if (newest == null || !oldTitle.equals(newest.get("title")) || !oldBody.equals(newest.get("body"))) {
+                Map<String, Object> snap = buildSnapshot(currentRev, oldTitle, oldBody, "ai-refine", "微调前（指令：" + cleanInst + "）");
+                versions.add(0, snap);
+                if (versions.size() > 10) {
+                    versions = new ArrayList<>(versions.subList(0, 10));
+                }
+                undoVersionId = String.valueOf(snap.get("id"));
+            } else {
+                undoVersionId = String.valueOf(newest.getOrDefault("id", ""));
+            }
+        } else if (versions != null && !versions.isEmpty()) {
+            undoVersionId = String.valueOf(versions.get(0).getOrDefault("id", ""));
+        }
+
+        item.setTitle(nextTitle);
+        item.setBody(nextBody);
+        item.setReviewJson(null);
+        item.setStatus("draft");
+        item.setVersionsJson(versions == null ? null : writeJson(versions));
+        item.setUpdatedAt(OffsetDateTime.now(ZoneOffset.UTC));
+
+        updateWithOptimisticLockOrThrow(
+                userId,
+                item,
+                "微调期间内容或资料已变化，为保护你的修改，未覆盖原稿；本次模型请求已发生。"
+        );
+
+        workspaceRepository.appendEvent(
+                userId,
+                "ai-refine",
+                "「" + nextTitle + "」已按指令完成 AI 局部微调（" + providerLabel + " · " + model + "）：" + changeSummary
+        );
+
+        Map<String, Object> updatedState = workspaceRepository.loadState(userId);
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("state", updatedState);
+        out.put("changeSummary", changeSummary);
+        out.put("mode", mode);
+        out.put("undoVersionId", undoVersionId);
+        return out;
+    }
+
+    @Transactional
     public Map<String, Object> deleteItem(long userId, String itemId) {
         workspaceRepository.ensureUserWorkspaceInitialized(userId);
         ItemEntity item = loadItemEntityOrThrow(userId, itemId);
@@ -899,6 +1061,35 @@ public class ItemService {
             return objectMapper.readValue(json, LIST_MAP_TYPE);
         } catch (JsonProcessingException ex) {
             throw new IllegalStateException("Failed to deserialize JSON list", ex);
+        }
+    }
+
+    /**
+     * Content-only fingerprint of user sources for anti-dirty-write checks.
+     * Ignores transient background indexing status (indexStatus/indexedAt) so
+     * async or read-time RAG indexing transitions never trigger false 409 conflicts.
+     */
+    public static String sourcesFingerprint(Object sourcesObj, ObjectMapper mapper) {
+        if (!(sourcesObj instanceof List<?> list)) {
+            return "[]";
+        }
+        List<Map<String, Object>> normalized = new ArrayList<>(list.size());
+        for (Object entry : list) {
+            if (entry instanceof Map<?, ?> m) {
+                Map<String, Object> clean = new LinkedHashMap<>();
+                clean.put("id", m.get("id"));
+                clean.put("title", m.get("title"));
+                clean.put("content", m.get("content"));
+                clean.put("url", m.get("url"));
+                clean.put("sourceType", m.get("sourceType"));
+                clean.put("kind", m.get("kind"));
+                normalized.add(clean);
+            }
+        }
+        try {
+            return mapper.writeValueAsString(normalized);
+        } catch (JsonProcessingException ex) {
+            return "";
         }
     }
 

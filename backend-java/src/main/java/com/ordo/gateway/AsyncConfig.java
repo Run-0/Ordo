@@ -33,6 +33,18 @@ public class AsyncConfig {
         return executor;
     }
 
+    @Bean(name = "aiSseExecutor")
+    public Executor aiSseExecutor() {
+        ThreadPoolTaskExecutor executor = new ThreadPoolTaskExecutor();
+        executor.setCorePoolSize(4);
+        executor.setMaxPoolSize(16);
+        executor.setQueueCapacity(64);
+        executor.setThreadNamePrefix("ai-sse-");
+        executor.setTaskDecorator(mdcTaskDecorator());
+        executor.initialize();
+        return executor;
+    }
+
     private TaskDecorator mdcTaskDecorator() {
         return runnable -> {
             Map<String, String> contextMap = MDC.getCopyOfContextMap();

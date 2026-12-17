@@ -4,6 +4,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.http.converter.HttpMessageNotReadableException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
@@ -30,7 +31,8 @@ public class GlobalExceptionHandler {
         if (ex.getDetails() != null) {
             body.put("details", ex.getDetails());
         }
-        ResponseEntity.BodyBuilder builder = ResponseEntity.status(ex.getStatus());
+        ResponseEntity.BodyBuilder builder = ResponseEntity.status(ex.getStatus())
+                .contentType(MediaType.APPLICATION_JSON);
         if (ex.getClearCookieHeader() != null && !ex.getClearCookieHeader().isBlank()) {
             builder.header(HttpHeaders.SET_COOKIE, ex.getClearCookieHeader());
         }
@@ -40,6 +42,7 @@ public class GlobalExceptionHandler {
     @ExceptionHandler(HttpMessageNotReadableException.class)
     public ResponseEntity<Map<String, Object>> handleMalformedJson(HttpMessageNotReadableException ex) {
         return ResponseEntity.status(HttpStatus.BAD_REQUEST)
+                .contentType(MediaType.APPLICATION_JSON)
                 .body(Map.of("error", "请求体 JSON 格式无效。"));
     }
 
@@ -47,6 +50,7 @@ public class GlobalExceptionHandler {
     public ResponseEntity<Map<String, Object>> handleUnexpected(Exception ex) {
         log.error("Unhandled server error: {}", ex.getMessage(), ex);
         return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR)
+                .contentType(MediaType.APPLICATION_JSON)
                 .body(Map.of("error", "服务器内部处理失败，请稍后重试。"));
     }
 }

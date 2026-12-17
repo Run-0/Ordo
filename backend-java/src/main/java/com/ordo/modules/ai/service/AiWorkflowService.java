@@ -229,7 +229,7 @@ public class AiWorkflowService {
             );
         }
 
-        String originalSourcesJson = writeJsonSafe(currentState.get("sources"));
+        String originalSourcesJson = ItemService.sourcesFingerprint(currentState.get("sources"), objectMapper);
         String originalProfileJson = writeJsonSafe(currentState.get("profile"));
 
         Map<String, Object> verifyResult = executeGuardedWorkflow(userId, "AI 对照核查", (llmConfig, traceId) -> {
@@ -248,7 +248,7 @@ public class AiWorkflowService {
         if (latestItem == null
                 || latestRev != originalRevision
                 || "published".equals(latestItem.get("status"))
-                || !writeJsonSafe(latestState.get("sources")).equals(originalSourcesJson)
+                || !ItemService.sourcesFingerprint(latestState.get("sources"), objectMapper).equals(originalSourcesJson)
                 || !writeJsonSafe(latestState.get("profile")).equals(originalProfileJson)) {
             throw ApiException.conflict("核查期间内容或资料已变化，为保护你的修改，未写入核查结果；本次模型请求已发生。");
         }

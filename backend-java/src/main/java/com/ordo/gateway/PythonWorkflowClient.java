@@ -4,11 +4,14 @@ import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.ordo.common.OrdoProperties;
 import com.ordo.common.TraceIdFilter;
+import org.springframework.core.ParameterizedTypeReference;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
+import org.springframework.http.codec.ServerSentEvent;
 import org.springframework.stereotype.Component;
 import org.springframework.web.reactive.function.client.WebClient;
 import org.springframework.web.reactive.function.client.WebClientResponseException;
+import reactor.core.publisher.Flux;
 
 import java.time.Duration;
 import java.util.ArrayList;
@@ -20,7 +23,10 @@ public class PythonWorkflowClient {
 
     private static final int TTS_TIMEOUT_MS = 25_000;
     private static final int WORKFLOW_TIMEOUT_MS = 130_000;
+    private static final int STREAM_TIMEOUT_MS = 155_000;
     private static final TypeReference<Map<String, Object>> MAP_TYPE = new TypeReference<>() {};
+    private static final ParameterizedTypeReference<ServerSentEvent<String>> SSE_TYPE =
+            new ParameterizedTypeReference<>() {};
 
     private final WebClient webClient;
     private final OrdoProperties properties;
@@ -58,6 +64,27 @@ public class PythonWorkflowClient {
 
     public Map<String, Object> runVideoStoryboardWorkflow(Map<String, Object> payload, String traceId) {
         return postJson("/internal/workflows/video-storyboard", payload, traceId, WORKFLOW_TIMEOUT_MS);
+    }
+
+    public Flux<ServerSentEvent<String>> streamDraftWorkflow(Map<String, Object> payload, String traceId) {
+        return postSse("/internal/workflows/draft-stream", payload, traceId, STREAM_TIMEOUT_MS);
+    }
+
+    public Flux<ServerSentEvent<String>> streamRefineWorkflow(Map<String, Object> payload, String traceId) {
+        return postSse("/internal/workflows/refine-stream", payload, traceId, STREAM_TIMEOUT_MS);
+    }
+
+    private Flux<ServerSentEvent<String>> postSse(String uri, Map<String, Object> payload, String traceId, int timeoutMs) {
+        return webClient.post()
+                .uri(uri)
+                .contentType(MediaType.APPLICATION_JSON)
+                .accept(MediaType.TEXT_EVENT_STREAM)
+                .header(PythonAgentHealthClient.INTERNAL_TOKEN_HEADER, properties.internalToken())
+                .header(TraceIdFilter.TRACE_ID_HEADER, traceId)
+                .bodyValue(payload)
+                .retrieve()
+                .bodyToFlux(SSE_TYPE)
+                .timeout(Duration.ofMillis(timeoutMs));
     }
 
     private Map<String, Object> getJson(String uri, String traceId, int timeoutMs) {

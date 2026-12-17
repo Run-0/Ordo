@@ -1,13 +1,14 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+import inspect
 import ipaddress
 import json
 import logging
 import re
 import socket
 import time
-from typing import Any
+from typing import Any, Callable
 from urllib.parse import urlparse
 import uuid
 
@@ -48,6 +49,7 @@ class LlmChatResult:
     provider: str
     model: str
     latency_ms: int
+    ttft_ms: int | None = None
 
 
 class WorkflowError(Exception):
@@ -442,4 +444,263 @@ class AsyncLlmClient:
             provider=self.config.provider_id,
             model=effective_model,
             latency_ms=latency_ms,
+            ttft_ms=None,
+        )
+
+    async def chat_stream(
+        self,
+        messages: list[dict[str, Any]],
+        *,
+        response_format: dict[str, Any] | None = None,
+        task_label: str = "AI 流式调用",
+        on_delta: Callable[[str, str], Any] | None = None,
+    ) -> LlmChatResult:
+        """
+        Hardened streaming OpenAI-compatible chat call.
+        Preserves all guardrails: SSRF check, 12KB byte cap, 1600 max_tokens,
+        DeepSeek balance check, zero automatic retries, plus real-time TTFT tracking.
+        """
+        effective_model = (self.config.model or "").strip() or "deepseek-chat"
+        is_deepseek = self.config.provider_id == "DeepSeek"
+        is_mimo = self.config.provider_id == "MiMo" or bool(_MIMO_RE.search(effective_model))
+        is_reasoner = bool(_REASONER_RE.search(effective_model))
+
+        payload: dict[str, Any] = {
+            "model": effective_model,
+            "messages": messages,
+            "stream": True,
+            "stream_options": {"include_usage": True},
+            "max_tokens": MAX_OUTPUT_TOKENS,
+        }
+        if response_format is not None:
+            payload["response_format"] = response_format
+        if (is_deepseek or is_mimo) and not is_reasoner:
+            payload["thinking"] = {"type": "disabled"}
+
+        if payload["max_tokens"] != MAX_OUTPUT_TOKENS or payload["stream"] is not True:
+            raise LlmError("模型流式请求超出已授权参数范围。", status_code=400, usage_records=self.usage_records)
+
+        serialized = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+        payload_bytes = len(serialized.encode("utf-8"))
+        if payload_bytes > MAX_REQUEST_BYTES:
+            raise LlmError(
+                f"本次资料过长，超过单次费用保护上限（{MAX_REQUEST_BYTES} 字节）。请缩短资料后重试。",
+                status_code=400,
+                usage_records=self.usage_records,
+            )
+
+        await self._check_deepseek_balance()
+
+        request_id = str(uuid.uuid4())
+        started = time.perf_counter()
+        timeout_sec = settings.llm_reasoner_timeout_sec if is_reasoner else settings.llm_timeout_sec
+        headers = {
+            "Content-Type": "application/json",
+            "Accept": "text/event-stream, application/json",
+        }
+        if self.config.api_key:
+            headers["Authorization"] = f"Bearer {self.config.api_key}"
+
+        endpoint = f"{self.clean_base_url}/chat/completions"
+        ttft_ms: int | None = None
+
+        def _record_failure(error_msg: str) -> None:
+            latency = max(1, round((time.perf_counter() - started) * 1000))
+            self.usage_records.append(
+                {
+                    "requestId": request_id,
+                    "provider": self.config.provider_id,
+                    "model": effective_model,
+                    "status": "failed",
+                    "promptTokens": 0,
+                    "completionTokens": 0,
+                    "totalTokens": 0,
+                    "estimatedCny": 0.0,
+                    "taskLabel": task_label,
+                    "errorMessage": error_msg[:300],
+                    "latencyMs": latency,
+                    "ttftMs": ttft_ms,
+                }
+            )
+
+        async def _emit_delta(piece: str, full_text: str) -> None:
+            if on_delta is None:
+                return
+            maybe = on_delta(piece, full_text)
+            if inspect.isawaitable(maybe):
+                await maybe
+
+        full_chunks: list[str] = []
+        finish_reason: str | None = None
+        usage_obj: dict[str, Any] | None = None
+
+        try:
+            async with self._build_client(timeout_sec) as client:
+                async with client.stream(
+                    "POST",
+                    endpoint,
+                    headers=headers,
+                    content=serialized.encode("utf-8"),
+                ) as response:
+                    if response.status_code >= 400:
+                        await response.aread()
+                        detail = _extract_remote_error_detail(response)
+                        suffix = f" · {detail}" if detail else ""
+                        msg = f"模型生成未成功（HTTP {response.status_code}{suffix}）。没有自动重试，也没有覆盖或替换原稿。"
+                        _record_failure(msg)
+                        raise LlmError(
+                            msg,
+                            status_code=502 if response.status_code >= 500 else 400,
+                            usage_records=self.usage_records,
+                        )
+
+                    content_type = (response.headers.get("content-type") or "").lower()
+                    if "application/json" in content_type and "text/event-stream" not in content_type:
+                        raw_bytes = await response.aread()
+                        try:
+                            body = json.loads(raw_bytes.decode("utf-8"))
+                        except Exception as exc:
+                            msg = "模型返回内容不是有效 JSON，未保存生成结果。"
+                            _record_failure(msg)
+                            raise LlmError(msg, status_code=502, usage_records=self.usage_records) from exc
+                        choices = body.get("choices") if isinstance(body, dict) else None
+                        choice = choices[0] if isinstance(choices, list) and choices else None
+                        message = choice.get("message") if isinstance(choice, dict) else None
+                        finish_reason = choice.get("finish_reason") if isinstance(choice, dict) else None
+                        usage_obj = body.get("usage") if isinstance(body, dict) else None
+                        content_text = str(message.get("content") or "") if isinstance(message, dict) else ""
+                        if content_text:
+                            ttft_ms = max(1, round((time.perf_counter() - started) * 1000))
+                            full_chunks.append(content_text)
+                            await _emit_delta(content_text, content_text)
+                    else:
+                        async for raw_line in response.aiter_lines():
+                            line = raw_line.strip()
+                            if not line or line.startswith(":"):
+                                continue
+                            if not line.startswith("data:"):
+                                continue
+                            data_str = line[5:].strip()
+                            if not data_str or data_str == "[DONE]":
+                                continue
+                            try:
+                                chunk = json.loads(data_str)
+                            except Exception:
+                                continue
+                            if not isinstance(chunk, dict):
+                                continue
+                            if isinstance(chunk.get("usage"), dict):
+                                usage_obj = chunk["usage"]
+                            choices = chunk.get("choices")
+                            if isinstance(choices, list) and choices:
+                                ch0 = choices[0] if isinstance(choices[0], dict) else {}
+                                fr = ch0.get("finish_reason")
+                                if isinstance(fr, str) and fr:
+                                    finish_reason = fr
+                                delta = ch0.get("delta")
+                                piece = delta.get("content") if isinstance(delta, dict) else None
+                                if isinstance(piece, str) and piece:
+                                    if ttft_ms is None:
+                                        ttft_ms = max(1, round((time.perf_counter() - started) * 1000))
+                                    full_chunks.append(piece)
+                                    await _emit_delta(piece, "".join(full_chunks))
+        except LlmError:
+            raise
+        except httpx.TimeoutException as exc:
+            msg = "模型流式请求超时。没有自动重试，也没有覆盖或替换原稿。"
+            _record_failure(msg)
+            raise LlmError(msg, status_code=504, usage_records=self.usage_records) from exc
+        except httpx.HTTPError as exc:
+            msg = f"模型流式网络请求失败（{type(exc).__name__}）。没有自动重试，也没有覆盖或替换原稿。"
+            _record_failure(msg)
+            raise LlmError(msg, status_code=502, usage_records=self.usage_records) from exc
+
+        latency_ms = max(1, round((time.perf_counter() - started) * 1000))
+        full_content = "".join(full_chunks)
+
+        if not full_content.strip() or (finish_reason is not None and finish_reason not in ("stop", "tool_calls")):
+            msg = "模型流式返回内容不完整或被截断，未保存为草稿。"
+            _record_failure(msg)
+            raise LlmError(msg, status_code=502, usage_records=self.usage_records)
+
+        if finish_reason is None:
+            finish_reason = "stop"
+
+        p_tok = usage_obj.get("prompt_tokens") if isinstance(usage_obj, dict) else None
+        c_tok = usage_obj.get("completion_tokens") if isinstance(usage_obj, dict) else None
+        if (
+            isinstance(p_tok, int)
+            and not isinstance(p_tok, bool)
+            and p_tok >= 0
+            and isinstance(c_tok, int)
+            and not isinstance(c_tok, bool)
+            and c_tok >= 0
+        ):
+            t_tok_raw = usage_obj.get("total_tokens") if isinstance(usage_obj, dict) else None
+            t_tok = (
+                t_tok_raw
+                if isinstance(t_tok_raw, int) and not isinstance(t_tok_raw, bool) and t_tok_raw >= 0
+                else (p_tok + c_tok)
+            )
+            effective_usage = dict(usage_obj or {})
+            effective_usage["prompt_tokens"] = p_tok
+            effective_usage["completion_tokens"] = c_tok
+            effective_usage["total_tokens"] = t_tok
+        else:
+            # Conservative fallback estimate if an OpenAI-compatible relay omits stream usage
+            p_tok = max(1, payload_bytes // 3)
+            c_tok = max(1, len(full_content.encode("utf-8")) // 3)
+            t_tok = p_tok + c_tok
+            effective_usage = {
+                "prompt_tokens": p_tok,
+                "completion_tokens": c_tok,
+                "total_tokens": t_tok,
+            }
+
+        estimated_cny = estimate_usage_cny(self.config.provider_id, effective_model, effective_usage)
+        self.usage_records.append(
+            {
+                "requestId": request_id,
+                "provider": self.config.provider_id,
+                "model": effective_model,
+                "status": "success",
+                "promptTokens": p_tok,
+                "completionTokens": c_tok,
+                "totalTokens": t_tok,
+                "estimatedCny": estimated_cny,
+                "taskLabel": task_label,
+                "errorMessage": None,
+                "latencyMs": latency_ms,
+                "ttftMs": ttft_ms,
+            }
+        )
+
+        logger.info(
+            "trace_id=%s llm_stream provider=%s model=%s task=%s bytes=%d prompt=%d completion=%d cny=%.6f ttft_ms=%s latency_ms=%d",
+            self.trace_id,
+            self.config.provider_id,
+            effective_model,
+            task_label,
+            payload_bytes,
+            p_tok,
+            c_tok,
+            estimated_cny,
+            ttft_ms,
+            latency_ms,
+        )
+
+        return LlmChatResult(
+            content=full_content,
+            finish_reason=str(finish_reason),
+            usage={
+                "prompt_tokens": p_tok,
+                "completion_tokens": c_tok,
+                "total_tokens": t_tok,
+            },
+            estimated_cny=estimated_cny,
+            request_id=request_id,
+            provider=self.config.provider_id,
+            model=effective_model,
+            latency_ms=latency_ms,
+            ttft_ms=ttft_ms,
         )
