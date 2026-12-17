@@ -24,6 +24,18 @@ public class ApiException extends RuntimeException {
         this(status, message, code, null, null, null);
     }
 
+    public static ApiException badRequest(String message) {
+        return new ApiException(HttpStatus.BAD_REQUEST, message);
+    }
+
+    public static ApiException notFound(String message) {
+        return new ApiException(HttpStatus.NOT_FOUND, message);
+    }
+
+    public static ApiException conflict(String message) {
+        return new ApiException(HttpStatus.CONFLICT, message);
+    }
+
     public ApiException(
             HttpStatus status,
             String message,

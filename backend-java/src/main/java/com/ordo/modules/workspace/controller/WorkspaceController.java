@@ -1,0 +1,89 @@
+package com.ordo.modules.workspace.controller;
+
+import com.ordo.modules.workspace.service.WorkspaceService;
+import com.ordo.security.AuthPrincipal;
+import org.springframework.security.core.annotation.AuthenticationPrincipal;
+import org.springframework.web.bind.annotation.DeleteMapping;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PatchMapping;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RestController;
+
+import java.util.Map;
+
+@RestController
+@RequestMapping("/api")
+public class WorkspaceController {
+
+    private final WorkspaceService workspaceService;
+
+    public WorkspaceController(WorkspaceService workspaceService) {
+        this.workspaceService = workspaceService;
+    }
+
+    @GetMapping("/state")
+    public Map<String, Object> state(@AuthenticationPrincipal AuthPrincipal principal) {
+        return workspaceService.getState(principal.userId());
+    }
+
+    @PostMapping("/profile")
+    public Map<String, Object> updateProfile(
+            @AuthenticationPrincipal AuthPrincipal principal,
+            @RequestBody(required = false) Map<String, Object> body
+    ) {
+        return workspaceService.updateProfile(principal.userId(), body);
+    }
+
+    @PostMapping("/sources")
+    public Map<String, Object> createSource(
+            @AuthenticationPrincipal AuthPrincipal principal,
+            @RequestBody(required = false) Map<String, Object> body
+    ) {
+        return workspaceService.createSource(principal.userId(), body);
+    }
+
+    @PatchMapping("/sources/{id}")
+    public Map<String, Object> updateSource(
+            @AuthenticationPrincipal AuthPrincipal principal,
+            @PathVariable("id") String sourceId,
+            @RequestBody(required = false) Map<String, Object> body
+    ) {
+        return workspaceService.updateSource(principal.userId(), sourceId, body);
+    }
+
+    @DeleteMapping("/sources/{id}")
+    public Map<String, Object> deleteSource(
+            @AuthenticationPrincipal AuthPrincipal principal,
+            @PathVariable("id") String sourceId
+    ) {
+        return workspaceService.deleteSource(principal.userId(), sourceId);
+    }
+
+    @PostMapping("/playbook")
+    public Map<String, Object> createPlaybook(
+            @AuthenticationPrincipal AuthPrincipal principal,
+            @RequestBody(required = false) Map<String, Object> body
+    ) {
+        return workspaceService.createPlaybook(principal.userId(), body);
+    }
+
+    @PatchMapping("/playbook/{id}")
+    public Map<String, Object> updatePlaybook(
+            @AuthenticationPrincipal AuthPrincipal principal,
+            @PathVariable("id") String playbookId,
+            @RequestBody(required = false) Map<String, Object> body
+    ) {
+        return workspaceService.updatePlaybook(principal.userId(), playbookId, body);
+    }
+
+    @DeleteMapping("/playbook/{id}")
+    public Map<String, Object> deletePlaybook(
+            @AuthenticationPrincipal AuthPrincipal principal,
+            @PathVariable("id") String playbookId
+    ) {
+        return workspaceService.deletePlaybook(principal.userId(), playbookId);
+    }
+}
