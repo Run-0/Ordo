@@ -2,17 +2,21 @@ package com.ordo.security;
 
 import com.ordo.common.ApiException;
 import com.ordo.common.OrdoProperties;
+import jakarta.mail.MessagingException;
+import jakarta.mail.internet.MimeMessage;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.http.HttpStatus;
-import org.springframework.mail.SimpleMailMessage;
+import org.springframework.mail.MailException;
 import org.springframework.mail.javamail.JavaMailSender;
+import org.springframework.mail.javamail.MimeMessageHelper;
 import org.springframework.stereotype.Service;
 
 import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
+import java.io.UnsupportedEncodingException;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.SecureRandom;
@@ -68,6 +72,11 @@ public class MailOtpService {
                     "RATE_LIMITED"
             );
         }
+    }
+
+    public void releaseCooldown(String purpose, String email) {
+        String key = COOLDOWN_PREFIX + purpose + ":" + email;
+        redisTemplate.delete(key);
     }
 
     public void issueAndSendCode(String email, String purpose) {
@@ -141,14 +150,34 @@ public class MailOtpService {
         if ("smtp".equals(mode)) {
             JavaMailSender sender = mailSenderProvider.getIfAvailable();
             if (sender == null) {
-                throw new ApiException(HttpStatus.INTERNAL_SERVER_ERROR, "邮件服务未配置完成，请联系管理员检查 SMTP 参数。");
+                throw new ApiException(HttpStatus.INTERNAL_SERVER_ERROR, "邮件服务未配置完成，请检查 SMTP 参数。", "MAIL_NOT_CONFIGURED");
             }
-            SimpleMailMessage msg = new SimpleMailMessage();
-            msg.setFrom(properties.mail().from());
-            msg.setTo(to);
-            msg.setSubject(subject);
-            msg.setText(body);
-            sender.send(msg);
+            String fromAddress = properties.mail().from() == null ? "" : properties.mail().from().trim();
+            String fromName = properties.mail().fromName() == null ? "Ordo" : properties.mail().fromName().trim();
+            if (fromAddress.isEmpty() || "no-reply@ordo.local".equalsIgnoreCase(fromAddress)) {
+                throw new ApiException(HttpStatus.INTERNAL_SERVER_ERROR, "发件人邮箱（MAIL_FROM）尚未配置，请填写与 SMTP 账号一致的邮箱地址。", "MAIL_NOT_CONFIGURED");
+            }
+            try {
+                MimeMessage mimeMessage = sender.createMimeMessage();
+                MimeMessageHelper helper = new MimeMessageHelper(mimeMessage, false, StandardCharsets.UTF_8.name());
+                if (fromName.isEmpty()) {
+                    helper.setFrom(fromAddress);
+                } else {
+                    helper.setFrom(fromAddress, fromName);
+                }
+                helper.setTo(to);
+                helper.setSubject(subject);
+                helper.setText(body, false);
+                sender.send(mimeMessage);
+                log.info("[SMTP MAIL] sent purpose={} to={}", purpose, maskEmail(to));
+            } catch (MailException | MessagingException | UnsupportedEncodingException ex) {
+                log.warn("[SMTP MAIL] failed purpose={} to={} error={}", purpose, maskEmail(to), ex.getClass().getSimpleName());
+                throw new ApiException(
+                        HttpStatus.BAD_GATEWAY,
+                        "验证码邮件发送失败，请稍后重试；若持续失败请检查 SMTP 服务器、端口（如 465 SSL）与授权码配置。",
+                        "MAIL_SEND_FAILED"
+                );
+            }
         } else {
             log.info("[DEV MAIL] to={} purpose={} code={} (valid 10m)", to, purpose, code);
             Map<String, Object> record = new LinkedHashMap<>();
@@ -164,6 +193,17 @@ public class MailOtpService {
                 }
             }
         }
+    }
+
+    private String maskEmail(String email) {
+        if (email == null || email.isBlank()) {
+            return "***";
+        }
+        int at = email.indexOf('@');
+        if (at <= 1) {
+            return "***" + (at >= 0 ? email.substring(at) : "");
+        }
+        return email.charAt(0) + "***" + email.substring(at);
     }
 
     private String hashOtpCode(String email, String purpose, String code) {

@@ -108,8 +108,11 @@ services:
       DEV_ENDPOINTS_ENABLED: ${DEV_ENDPOINTS_ENABLED:-true}
       MAIL_MODE: ${MAIL_MODE:-console}
       MAIL_FROM: ${MAIL_FROM:-no-reply@ordo.local}
+      MAIL_FROM_NAME: ${MAIL_FROM_NAME:-Ordo}
       SMTP_HOST: ${SMTP_HOST:-localhost}
       SMTP_PORT: ${SMTP_PORT:-587}
+      SMTP_SSL: ${SMTP_SSL:-false}
+      SMTP_STARTTLS: ${SMTP_STARTTLS:-true}
       SMTP_USER: ${SMTP_USER:-}
       SMTP_PASS: ${SMTP_PASS:-}
       DEFAULT_DAILY_LIMIT_CNY: ${DEFAULT_DAILY_LIMIT_CNY:-5.0}

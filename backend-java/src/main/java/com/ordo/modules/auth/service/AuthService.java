@@ -125,7 +125,12 @@ public class AuthService {
             }
         }
 
-        mailOtpService.issueAndSendCode(email, purpose);
+        try {
+            mailOtpService.issueAndSendCode(email, purpose);
+        } catch (RuntimeException ex) {
+            mailOtpService.releaseCooldown(purpose, email);
+            throw ex;
+        }
         return Map.of("ok", true, "message", "验证码已发送，请查收邮箱（10 分钟内有效）。");
     }
 

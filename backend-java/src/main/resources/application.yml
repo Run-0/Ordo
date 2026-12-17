@@ -12,9 +12,14 @@ spring:
     port: ${SMTP_PORT:587}
     username: ${SMTP_USER:}
     password: ${SMTP_PASS:}
+    default-encoding: UTF-8
     properties:
       mail.smtp.auth: ${SMTP_AUTH:true}
       mail.smtp.starttls.enable: ${SMTP_STARTTLS:true}
+      mail.smtp.ssl.enable: ${SMTP_SSL:false}
+      mail.smtp.connectiontimeout: ${SMTP_CONNECT_TIMEOUT_MS:8000}
+      mail.smtp.timeout: ${SMTP_READ_TIMEOUT_MS:10000}
+      mail.smtp.writetimeout: ${SMTP_WRITE_TIMEOUT_MS:10000}
   datasource:
     url: jdbc:postgresql://${POSTGRES_HOST:127.0.0.1}:${POSTGRES_PORT:5432}/${POSTGRES_DB:ordo_v2}
     username: ${POSTGRES_USER:ordo}
@@ -54,6 +59,7 @@ ordo:
   mail:
     mode: ${MAIL_MODE:console}
     from: ${MAIL_FROM:no-reply@ordo.local}
+    from-name: ${MAIL_FROM_NAME:Ordo}
   guard:
     default-daily-limit-cny: ${DEFAULT_DAILY_LIMIT_CNY:5.0}
     timezone: ${ORDO_TIMEZONE:Asia/Shanghai}

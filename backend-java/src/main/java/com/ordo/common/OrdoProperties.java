@@ -30,7 +30,7 @@ public record OrdoProperties(
             );
         }
         if (mail == null) {
-            mail = new Mail("console", "no-reply@ordo.local");
+            mail = new Mail("console", "no-reply@ordo.local", "Ordo");
         }
         if (guard == null) {
             guard = new Guard(new BigDecimal("5.0000"), "Asia/Shanghai", false, 500L);
@@ -58,8 +58,20 @@ public record OrdoProperties(
 
     public record Mail(
             String mode,
-            String from
+            String from,
+            String fromName
     ) {
+        public Mail {
+            if (mode == null || mode.isBlank()) {
+                mode = "console";
+            }
+            if (from == null || from.isBlank()) {
+                from = "no-reply@ordo.local";
+            }
+            if (fromName == null || fromName.isBlank()) {
+                fromName = "Ordo";
+            }
+        }
     }
 
     public record Guard(
