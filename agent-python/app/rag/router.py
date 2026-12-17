@@ -4,6 +4,11 @@ from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.db import get_connection
+from app.rag.evidence_gate import (
+    SOURCE_TYPE_KNOWLEDGE,
+    build_evidence_pack_from_db,
+    evaluate_evidence_gate,
+)
 from app.rag.hybrid_search import hybrid_search
 from app.rag.indexer import IndexingFailedError, SourceNotFoundError, index_source
 
@@ -27,6 +32,21 @@ class HybridSearchRequest(BaseModel):
     top_k: int = Field(default=8, alias="topK", ge=1, le=30)
     candidate_k: int = Field(default=20, alias="candidateK", ge=1, le=100)
     ensure_indexed: bool = Field(default=False, alias="ensureIndexed")
+
+
+class EvidencePackRequest(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
+    user_id: int = Field(..., alias="userId", gt=0)
+    queries: list[str] = Field(..., min_length=1, max_length=8)
+    purpose: str = Field(default="draft", max_length=32)
+    bound_source_ids: list[str] | None = Field(default=None, alias="boundSourceIds")
+    subject_text: str = Field(default="", alias="subjectText", max_length=500)
+    source_type: str = Field(default=SOURCE_TYPE_KNOWLEDGE, alias="sourceType", max_length=32)
+    ensure_indexed: bool = Field(default=True, alias="ensureIndexed")
+    allow_weak_evidence: bool = Field(default=False, alias="allowWeakEvidence")
+    top_k: int = Field(default=8, alias="topK", ge=1, le=30)
+    candidate_k: int = Field(default=20, alias="candidateK", ge=1, le=100)
 
 
 @router.post("/index-source")
@@ -98,5 +118,43 @@ def hybrid_search_endpoint(payload: HybridSearchRequest, request: Request):
             }
             for h in result.hits
         ],
+        "traceId": getattr(request.state, "trace_id", ""),
+    }
+
+
+@router.post("/evidence-pack")
+def evidence_pack_endpoint(payload: EvidencePackRequest, request: Request):
+    with get_connection() as conn:
+        pack = build_evidence_pack_from_db(
+            conn,
+            user_id=payload.user_id,
+            queries=payload.queries,
+            purpose=payload.purpose,
+            bound_source_ids=payload.bound_source_ids,
+            subject_text=payload.subject_text,
+            source_type=payload.source_type,
+            ensure_indexed=payload.ensure_indexed,
+            top_k=payload.top_k,
+            candidate_k=payload.candidate_k,
+        )
+
+    decision = evaluate_evidence_gate(
+        pack,
+        item_title=payload.subject_text,
+        allow_weak_evidence=payload.allow_weak_evidence,
+    )
+    return {
+        "ok": True,
+        "pack": pack,
+        "decision": {
+            "allowed": decision.allowed,
+            "action": decision.action,
+            "httpStatus": decision.http_status,
+            "code": decision.code,
+            "groundedness": decision.groundedness,
+            "canProceedWithWeakEvidence": decision.can_proceed_with_weak_evidence,
+            "message": decision.message,
+            "details": decision.details,
+        },
         "traceId": getattr(request.state, "trace_id", ""),
     }
