@@ -1,5 +1,12 @@
 name: ordo-v2
 
+# 本地完整一键启动（WSL2 Docker）：
+#   cd deploy && docker compose up -d --build
+# 混合开发模式（只启基础中间件，本机跑 Maven / uv）：
+#   cd deploy && docker compose up -d postgres redis
+# 2C4G 云服务器生产部署：
+#   cd deploy && docker compose -f docker-compose.yml -f docker-compose.prod.yml --env-file .env up -d --build
+
 services:
   postgres:
     image: pgvector/pgvector:pg16
@@ -36,6 +43,88 @@ services:
       timeout: 3s
       retries: 10
 
+  agent-python:
+    build:
+      context: ../agent-python
+      dockerfile: Dockerfile
+    container_name: ordo-v2-agent-python
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      APP_ENV: ${APP_ENV:-dev}
+      AGENT_PORT: 8001
+      UVICORN_WORKERS: ${UVICORN_WORKERS:-1}
+      INTERNAL_TOKEN: ${INTERNAL_TOKEN:-ordo-dev-internal-token-change-me}
+      DATABASE_URL: postgresql://${POSTGRES_USER:-ordo}:${POSTGRES_PASSWORD:-ordo_dev_pass}@postgres:5432/${POSTGRES_DB:-ordo_v2}
+      EMBEDDING_PROVIDER: ${EMBEDDING_PROVIDER:-local_fastembed}
+      EMBEDDING_MODEL: ${EMBEDDING_MODEL:-BAAI/bge-small-zh-v1.5}
+      EMBEDDING_DIM: ${EMBEDDING_DIM:-512}
+      EMBEDDING_CACHE_DIR: /data/fastembed_cache
+      HF_ENDPOINT: ${HF_ENDPOINT:-https://hf-mirror.com}
+      ALLOW_LOCAL_HTTP: ${ALLOW_LOCAL_HTTP:-false}
+    ports:
+      - "${AGENT_PORT:-8001}:8001"
+    volumes:
+      - ordo_v2_fastembed:/data/fastembed_cache
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS -H \"X-Internal-Token: $${INTERNAL_TOKEN}\" http://127.0.0.1:8001/internal/health || exit 1"]
+      interval: 10s
+      timeout: 5s
+      start_period: 20s
+      retries: 10
+
+  backend-java:
+    build:
+      context: ..
+      dockerfile: backend-java/Dockerfile
+    container_name: ordo-v2-backend-java
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      agent-python:
+        condition: service_healthy
+    environment:
+      SERVER_PORT: 8080
+      JAVA_OPTS: ${JAVA_OPTS:--Xms256m -Xmx512m -XX:+UseG1GC}
+      POSTGRES_HOST: postgres
+      POSTGRES_PORT: 5432
+      POSTGRES_DB: ${POSTGRES_DB:-ordo_v2}
+      POSTGRES_USER: ${POSTGRES_USER:-ordo}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-ordo_dev_pass}
+      REDIS_HOST: redis
+      REDIS_PORT: 6379
+      PYTHON_AGENT_URL: http://agent-python:8001
+      INTERNAL_TOKEN: ${INTERNAL_TOKEN:-ordo-dev-internal-token-change-me}
+      JWT_SECRET: ${JWT_SECRET:-ordo-v2-dev-jwt-secret-key-must-be-at-least-32-bytes-long}
+      EMAIL_OTP_SECRET: ${EMAIL_OTP_SECRET:-ordo-v2-dev-otp-secret-key-must-be-at-least-32-bytes}
+      MASTER_KEY: ${MASTER_KEY:-0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef}
+      COOKIE_SECURE_MODE: ${COOKIE_SECURE_MODE:-auto}
+      TRUST_PROXY: ${TRUST_PROXY:-false}
+      DEV_ENDPOINTS_ENABLED: ${DEV_ENDPOINTS_ENABLED:-true}
+      MAIL_MODE: ${MAIL_MODE:-console}
+      MAIL_FROM: ${MAIL_FROM:-no-reply@ordo.local}
+      SMTP_HOST: ${SMTP_HOST:-localhost}
+      SMTP_PORT: ${SMTP_PORT:-587}
+      SMTP_USER: ${SMTP_USER:-}
+      SMTP_PASS: ${SMTP_PASS:-}
+      DEFAULT_DAILY_LIMIT_CNY: ${DEFAULT_DAILY_LIMIT_CNY:-5.0}
+      ALLOW_LOCAL_HTTP: ${ALLOW_LOCAL_HTTP:-false}
+      ORDO_TIMEZONE: Asia/Shanghai
+    ports:
+      - "${SERVER_PORT:-8080}:8080"
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:8080/api/health || exit 1"]
+      interval: 10s
+      timeout: 5s
+      start_period: 25s
+      retries: 10
+
 volumes:
   ordo_v2_pgdata:
   ordo_v2_redisdata:
+  ordo_v2_fastembed:

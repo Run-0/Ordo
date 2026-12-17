@@ -1,0 +1,31 @@
+{$ORDO_DOMAIN:localhost} {
+    # 安全响应头
+    header {
+        X-Content-Type-Options "nosniff"
+        X-Frame-Options "DENY"
+        Referrer-Policy "strict-origin-when-cross-origin"
+        -Server
+    }
+
+    # SSE 流式端点：强制 flush_interval -1 禁止代理缓冲，保障逐字首字直达浏览器
+    @sse {
+        path /api/items/*/ai-draft /api/items/*/ai-refine
+    }
+    handle @sse {
+        reverse_proxy backend-java:8080 {
+            flush_interval -1
+            transport http {
+                read_timeout 180s
+                write_timeout 180s
+            }
+        }
+    }
+
+    # 普通 API 与前端静态资源
+    handle {
+        encode zstd gzip
+        reverse_proxy backend-java:8080 {
+            flush_interval -1
+        }
+    }
+}

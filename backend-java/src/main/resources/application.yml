@@ -4,6 +4,17 @@ server:
 spring:
   application:
     name: ordo-backend
+  web:
+    resources:
+      static-locations: ${STATIC_LOCATIONS:file:../frontend/dist/,file:./frontend/dist/,classpath:/static/}
+  mail:
+    host: ${SMTP_HOST:localhost}
+    port: ${SMTP_PORT:587}
+    username: ${SMTP_USER:}
+    password: ${SMTP_PASS:}
+    properties:
+      mail.smtp.auth: ${SMTP_AUTH:true}
+      mail.smtp.starttls.enable: ${SMTP_STARTTLS:true}
   datasource:
     url: jdbc:postgresql://${POSTGRES_HOST:127.0.0.1}:${POSTGRES_PORT:5432}/${POSTGRES_DB:ordo_v2}
     username: ${POSTGRES_USER:ordo}

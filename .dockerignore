@@ -1,0 +1,14 @@
+.git
+.gitignore
+frontend/node_modules
+frontend/dist
+backend-java/target
+agent-python/.venv
+agent-python/.pytest_cache
+agent-python/__pycache__
+**/__pycache__
+**/*.pyc
+docs
+evaluation
+*.md
+!frontend/package*.json

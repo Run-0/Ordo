@@ -107,6 +107,15 @@ def index_source(
 
         with conn.transaction():
             with conn.cursor() as cur:
+                # Serialize concurrent indexing of the same source (e.g. Java AFTER_COMMIT async vs read-time catch-up)
+                cur.execute(
+                    "SELECT 1 FROM sources WHERE user_id = %s AND id = %s FOR UPDATE",
+                    (user_id, source_id),
+                )
+                if cur.fetchone() is None:
+                    raise SourceNotFoundError(
+                        f"Source deleted during indexing: user_id={user_id}, source_id={source_id}"
+                    )
                 cur.execute(
                     "DELETE FROM source_chunks WHERE user_id = %s AND source_id = %s",
                     (user_id, source_id),

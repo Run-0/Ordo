@@ -1,0 +1,83 @@
+# 2C4G 云服务器生产覆盖配置（叠加 deploy/docker-compose.yml 使用）
+# 用法：
+#   cd deploy && docker compose -f docker-compose.yml -f docker-compose.prod.yml --env-file .env up -d --build
+#
+# 资源预算（2 vCPU / 4 GB RAM，预留 ~1.4 GB 给 OS 与 page cache）：
+#   postgres:     768m (shared_buffers=256MB, work_mem=8MB, max_connections=60)
+#   redis:        192m (maxmemory 128mb, noeviction 保障锁与预算键不被驱逐)
+#   agent-python: 768m (1 uvicorn worker, ONNX 向量模型常驻内存)
+#   backend-java: 768m (JVM -Xms256m -Xmx512m)
+#   caddy:        128m (自动 HTTPS + SSE 零缓冲反代)
+
+services:
+  postgres:
+    ports: !reset []
+    command:
+      - "postgres"
+      - "-c"
+      - "shared_buffers=256MB"
+      - "-c"
+      - "effective_cache_size=512MB"
+      - "-c"
+      - "work_mem=8MB"
+      - "-c"
+      - "max_connections=60"
+    mem_limit: 768m
+
+  redis:
+    ports: !reset []
+    command:
+      - "redis-server"
+      - "--appendonly"
+      - "yes"
+      - "--maxmemory"
+      - "128mb"
+      - "--maxmemory-policy"
+      - "noeviction"
+    mem_limit: 192m
+
+  agent-python:
+    ports: !reset []
+    environment:
+      APP_ENV: prod
+      UVICORN_WORKERS: 1
+      ALLOW_LOCAL_HTTP: "false"
+      INTERNAL_TOKEN: ${INTERNAL_TOKEN:?INTERNAL_TOKEN must be set in .env}
+    mem_limit: 768m
+
+  backend-java:
+    ports: !reset []
+    environment:
+      JAVA_OPTS: "-Xms256m -Xmx512m -XX:+UseG1GC -XX:MaxGCPauseMillis=100"
+      INTERNAL_TOKEN: ${INTERNAL_TOKEN:?INTERNAL_TOKEN must be set in .env}
+      JWT_SECRET: ${JWT_SECRET:?JWT_SECRET must be set in .env (min 32 bytes)}
+      EMAIL_OTP_SECRET: ${EMAIL_OTP_SECRET:?EMAIL_OTP_SECRET must be set in .env (min 32 bytes)}
+      MASTER_KEY: ${MASTER_KEY:?MASTER_KEY must be set in .env (64 hex chars / 32 bytes)}
+      DEV_ENDPOINTS_ENABLED: "false"
+      ALLOW_LOCAL_HTTP: "false"
+      TRUST_PROXY: "true"
+      COOKIE_SECURE_MODE: "true"
+      MAIL_MODE: ${MAIL_MODE:-smtp}
+    mem_limit: 768m
+
+  caddy:
+    image: caddy:2-alpine
+    container_name: ordo-v2-caddy
+    restart: unless-stopped
+    depends_on:
+      backend-java:
+        condition: service_healthy
+    environment:
+      ORDO_DOMAIN: ${ORDO_DOMAIN:?ORDO_DOMAIN must be set in .env (e.g. ordo.example.com)}
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - ordo_v2_caddy_data:/data
+      - ordo_v2_caddy_config:/config
+    mem_limit: 128m
+
+volumes:
+  ordo_v2_caddy_data:
+  ordo_v2_caddy_config:
