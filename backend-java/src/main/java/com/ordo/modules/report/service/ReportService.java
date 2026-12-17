@@ -197,6 +197,36 @@ public class ReportService {
         return workspaceRepository.loadState(userId);
     }
 
+    @Transactional
+    public Map<String, Object> createDiagnosis(long userId, Map<String, Object> body) {
+        if (body == null) {
+            throw ApiException.badRequest("请求内容必须是一个对象。");
+        }
+        workspaceRepository.ensureUserWorkspaceInitialized(userId);
+        Set<String> sourcesSet = new HashSet<>();
+        for (Map<String, Object> s : workspaceRepository.listSources(userId)) {
+            sourcesSet.add(String.valueOf(s.get("id")));
+        }
+        Map<String, Object> record = WorkspaceValidation.buildDiagnosisRecord(body, sourcesSet);
+        workspaceRepository.insertDiagnosisAndPrune(userId, record);
+        workspaceRepository.appendEvent(
+                userId,
+                "diagnose",
+                "已完成 AI 诊断（基于 " + record.get("measuredCount") + " 篇已发布数据），结果已保留在最近记录中。"
+        );
+        return workspaceRepository.loadState(userId);
+    }
+
+    @Transactional
+    public Map<String, Object> deleteDiagnosis(long userId, String diagnosisId) {
+        workspaceRepository.ensureUserWorkspaceInitialized(userId);
+        workspaceRepository.findDiagnosis(userId, diagnosisId)
+                .orElseThrow(() -> ApiException.notFound("找不到这条诊断记录。"));
+        workspaceRepository.deleteDiagnosis(userId, diagnosisId);
+        workspaceRepository.appendEvent(userId, "diagnose", "已删除一条历史 AI 诊断记录。");
+        return workspaceRepository.loadState(userId);
+    }
+
     @SuppressWarnings("unchecked")
     private static void validateApprovedReviewForPublish(Map<String, Object> item, String title) {
         Object reviewObj = item.get("review");

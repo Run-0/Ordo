@@ -324,6 +324,374 @@ public class WorkspaceRepository {
         );
     }
 
+    public Optional<Map<String, Object>> findDiagnosis(long userId, String id) {
+        List<Map<String, Object>> rows = jdbcTemplate.query(
+                "SELECT id, payload_json, created_at FROM diagnoses WHERE user_id = ? AND id = ?",
+                (rs, rowNum) -> {
+                    Map<String, Object> parsed = readJsonMap(rs.getString("payload_json"));
+                    if (parsed == null) {
+                        parsed = new LinkedHashMap<>();
+                    }
+                    parsed.putIfAbsent("id", rs.getString("id"));
+                    Timestamp ts = rs.getTimestamp("created_at");
+                    if (ts != null) {
+                        parsed.putIfAbsent("createdAt", WorkspaceValidation.formatIso(ts.toInstant()));
+                    }
+                    return parsed;
+                },
+                userId,
+                id
+        );
+        return rows.isEmpty() ? Optional.empty() : Optional.of(rows.get(0));
+    }
+
+    public void insertDiagnosisAndPrune(long userId, Map<String, Object> record) {
+        String id = String.valueOf(record.get("id"));
+        String summary = String.valueOf(record.getOrDefault("coreConclusion", ""));
+        Instant createdAt = WorkspaceValidation.parseInstantOrNull(record.get("createdAt"));
+        Timestamp ts = Timestamp.from(createdAt != null ? createdAt : Instant.now());
+        jdbcTemplate.update(
+                """
+                INSERT INTO diagnoses (user_id, id, summary, payload_json, created_at)
+                VALUES (?, ?, ?, ?::jsonb, ?)
+                """,
+                userId,
+                id,
+                summary,
+                writeJson(record),
+                ts
+        );
+        jdbcTemplate.update(
+                """
+                DELETE FROM diagnoses
+                WHERE user_id = ?
+                  AND id NOT IN (
+                      SELECT id FROM diagnoses WHERE user_id = ? ORDER BY created_at DESC, id DESC LIMIT ?
+                  )
+                """,
+                userId,
+                userId,
+                WorkspaceValidation.MAX_DIAGNOSES
+        );
+    }
+
+    public int deleteDiagnosis(long userId, String id) {
+        return jdbcTemplate.update(
+                "DELETE FROM diagnoses WHERE user_id = ? AND id = ?",
+                userId,
+                id
+        );
+    }
+
+    public List<String> listItemSourceIds(long userId, String itemId) {
+        return jdbcTemplate.query(
+                "SELECT source_id FROM item_sources WHERE user_id = ? AND item_id = ? ORDER BY position ASC",
+                (rs, rowNum) -> rs.getString("source_id"),
+                userId,
+                itemId
+        );
+    }
+
+    public void replaceItemSources(long userId, String itemId, List<String> sourceIds) {
+        jdbcTemplate.update(
+                "DELETE FROM item_sources WHERE user_id = ? AND item_id = ?",
+                userId,
+                itemId
+        );
+        if (sourceIds == null || sourceIds.isEmpty()) {
+            return;
+        }
+        for (int i = 0; i < sourceIds.size(); i++) {
+            jdbcTemplate.update(
+                    """
+                    INSERT INTO item_sources (user_id, item_id, source_id, position)
+                    VALUES (?, ?, ?, ?)
+                    """,
+                    userId,
+                    itemId,
+                    sourceIds.get(i),
+                    i
+            );
+        }
+    }
+
+    public int updateItemReview(long userId, String itemId, int expectedRevision, Map<String, Object> review) {
+        return jdbcTemplate.update(
+                """
+                UPDATE items
+                SET review_json = ?::jsonb, status = 'reviewed', updated_at = NOW()
+                WHERE user_id = ? AND id = ? AND revision = ? AND status <> 'published'
+                """,
+                writeJson(review),
+                userId,
+                itemId,
+                expectedRevision
+        );
+    }
+
+    public int updateItemStatusAtRevision(long userId, String itemId, int expectedRevision, String expectedStatus, String nextStatus) {
+        return jdbcTemplate.update(
+                """
+                UPDATE items
+                SET status = ?, updated_at = NOW()
+                WHERE user_id = ? AND id = ? AND revision = ? AND status = ?
+                """,
+                nextStatus,
+                userId,
+                itemId,
+                expectedRevision,
+                expectedStatus
+        );
+    }
+
+    public int markItemPublished(long userId, String itemId, int expectedRevision, String publishedTitle, Instant publishedAt) {
+        return jdbcTemplate.update(
+                """
+                UPDATE items
+                SET status = 'published', published_url = NULL, published_title = ?, published_at = ?, updated_at = NOW()
+                WHERE user_id = ? AND id = ? AND revision = ? AND status = 'approved'
+                """,
+                publishedTitle,
+                Timestamp.from(publishedAt),
+                userId,
+                itemId,
+                expectedRevision
+        );
+    }
+
+    public int updateItemPublishedTitle(long userId, String itemId, String publishedTitle) {
+        return jdbcTemplate.update(
+                """
+                UPDATE items
+                SET published_title = ?, updated_at = NOW()
+                WHERE user_id = ? AND id = ? AND status = 'published'
+                """,
+                publishedTitle,
+                userId,
+                itemId
+        );
+    }
+
+    public int updateItemMetrics(long userId, String itemId, Map<String, Object> metrics, String noteFormat) {
+        return jdbcTemplate.update(
+                """
+                UPDATE items
+                SET metrics_json = ?::jsonb, note_format = ?, updated_at = NOW()
+                WHERE user_id = ? AND id = ? AND status = 'published'
+                """,
+                writeJson(metrics),
+                noteFormat,
+                userId,
+                itemId
+        );
+    }
+
+    public int updateItemArchived(long userId, String itemId, boolean archived) {
+        if (archived) {
+            return jdbcTemplate.update(
+                    """
+                    UPDATE items
+                    SET archived = TRUE, updated_at = NOW()
+                    WHERE user_id = ? AND id = ? AND status <> 'published'
+                    """,
+                    userId,
+                    itemId
+            );
+        }
+        return jdbcTemplate.update(
+                """
+                UPDATE items
+                SET archived = FALSE, updated_at = NOW()
+                WHERE user_id = ? AND id = ?
+                """,
+                userId,
+                itemId
+        );
+    }
+
+    @SuppressWarnings("unchecked")
+    public List<String> replaceAllWorkspaceData(long userId, Map<String, Object> restoredState) {
+        // Delete in FK-safe order (item_sources -> items -> sources [cascades source_chunks] -> playbooks -> diagnoses -> events)
+        jdbcTemplate.update("DELETE FROM item_sources WHERE user_id = ?", userId);
+        jdbcTemplate.update("DELETE FROM items WHERE user_id = ?", userId);
+        jdbcTemplate.update("DELETE FROM sources WHERE user_id = ?", userId);
+        jdbcTemplate.update("DELETE FROM playbooks WHERE user_id = ?", userId);
+        jdbcTemplate.update("DELETE FROM diagnoses WHERE user_id = ?", userId);
+        jdbcTemplate.update("DELETE FROM events WHERE user_id = ?", userId);
+
+        Map<String, Object> profile = (Map<String, Object>) restoredState.get("profile");
+        jdbcTemplate.update(
+                """
+                INSERT INTO profiles (user_id, name, audience, positioning, platform, tone, writing_rules, weekly_hours, goal, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NOW())
+                ON CONFLICT (user_id) DO UPDATE SET
+                    name = EXCLUDED.name,
+                    audience = EXCLUDED.audience,
+                    positioning = EXCLUDED.positioning,
+                    platform = EXCLUDED.platform,
+                    tone = EXCLUDED.tone,
+                    writing_rules = EXCLUDED.writing_rules,
+                    weekly_hours = EXCLUDED.weekly_hours,
+                    goal = EXCLUDED.goal,
+                    updated_at = NOW()
+                """,
+                userId,
+                profile.get("name"),
+                profile.get("audience"),
+                profile.get("positioning"),
+                profile.get("platform"),
+                profile.get("tone"),
+                profile.get("writingRules") == null ? "" : profile.get("writingRules"),
+                ((Number) profile.get("weeklyHours")).intValue(),
+                profile.get("goal")
+        );
+
+        List<String> importedSourceIds = new ArrayList<>();
+        List<Map<String, Object>> sources = (List<Map<String, Object>>) restoredState.get("sources");
+        for (Map<String, Object> source : sources) {
+            String sid = String.valueOf(source.get("id"));
+            String sourceType = source.get("sourceType") instanceof String st ? st : "text";
+            Instant createdAt = WorkspaceValidation.parseInstantOrNull(source.get("createdAt"));
+            jdbcTemplate.update(
+                    """
+                    INSERT INTO sources (user_id, id, title, content, url, source_type, kind, index_status, indexed_at, created_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', NULL, ?)
+                    """,
+                    userId,
+                    sid,
+                    source.get("title"),
+                    source.get("content"),
+                    source.get("url") == null ? "" : source.get("url"),
+                    sourceType,
+                    source.get("kind"),
+                    Timestamp.from(createdAt != null ? createdAt : Instant.now())
+            );
+            importedSourceIds.add(sid);
+        }
+
+        List<Map<String, Object>> items = (List<Map<String, Object>>) restoredState.get("items");
+        for (Map<String, Object> item : items) {
+            String itemId = String.valueOf(item.get("id"));
+            Instant pubAt = WorkspaceValidation.parseInstantOrNull(item.get("publishedAt"));
+            Instant createdAt = WorkspaceValidation.parseInstantOrNull(item.get("createdAt"));
+            Instant updatedAt = WorkspaceValidation.parseInstantOrNull(item.get("updatedAt"));
+            jdbcTemplate.update(
+                    """
+                    INSERT INTO items (
+                        user_id, id, title, angle, reason, estimated_minutes, status, body, revision,
+                        review_json, ai_json, versions_json, published_url, published_at, published_title,
+                        metrics_json, external_record, note_format, archived, created_at, updated_at
+                    )
+                    VALUES (
+                        ?, ?, ?, ?, ?, ?, ?, ?, ?,
+                        ?::jsonb, ?::jsonb, ?::jsonb, ?, ?, ?,
+                        ?::jsonb, ?, ?, ?, ?, ?
+                    )
+                    """,
+                    userId,
+                    itemId,
+                    item.get("title"),
+                    item.get("angle"),
+                    item.get("reason"),
+                    ((Number) item.get("estimatedMinutes")).intValue(),
+                    item.get("status"),
+                    item.get("body"),
+                    ((Number) item.get("revision")).intValue(),
+                    writeJson(item.get("review")),
+                    writeJson(item.get("ai")),
+                    writeJson(item.get("versions")),
+                    item.get("publishedUrl"),
+                    pubAt == null ? null : Timestamp.from(pubAt),
+                    item.get("publishedTitle"),
+                    writeJson(item.get("metrics")),
+                    Boolean.TRUE.equals(item.get("externalRecord")),
+                    item.get("noteFormat"),
+                    Boolean.TRUE.equals(item.get("archived")),
+                    Timestamp.from(createdAt != null ? createdAt : Instant.now()),
+                    Timestamp.from(updatedAt != null ? updatedAt : Instant.now())
+            );
+            if (item.get("sourceIds") instanceof List<?> rawSids) {
+                int pos = 0;
+                for (Object sidObj : rawSids) {
+                    jdbcTemplate.update(
+                            """
+                            INSERT INTO item_sources (user_id, item_id, source_id, position)
+                            VALUES (?, ?, ?, ?)
+                            ON CONFLICT (user_id, item_id, source_id) DO NOTHING
+                            """,
+                            userId,
+                            itemId,
+                            String.valueOf(sidObj),
+                            pos++
+                    );
+                }
+            }
+        }
+
+        if (restoredState.get("playbook") instanceof List<?> rawPlaybook) {
+            for (Object obj : rawPlaybook) {
+                Map<String, Object> pb = (Map<String, Object>) obj;
+                Instant createdAt = WorkspaceValidation.parseInstantOrNull(pb.get("createdAt"));
+                Instant updatedAt = WorkspaceValidation.parseInstantOrNull(pb.get("updatedAt"));
+                List<String> scope = (List<String>) pb.get("scope");
+                jdbcTemplate.update(
+                        """
+                        INSERT INTO playbooks (user_id, id, rule, scope, enabled, source_label, created_at, updated_at)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        userId,
+                        pb.get("id"),
+                        pb.get("rule"),
+                        WorkspaceValidation.serializePlaybookScope(scope),
+                        Boolean.TRUE.equals(pb.get("enabled")),
+                        pb.get("evidence") == null ? "" : pb.get("evidence"),
+                        Timestamp.from(createdAt != null ? createdAt : Instant.now()),
+                        Timestamp.from(updatedAt != null ? updatedAt : Instant.now())
+                );
+            }
+        }
+
+        if (restoredState.get("diagnoses") instanceof List<?> rawDiagnoses) {
+            for (Object obj : rawDiagnoses) {
+                Map<String, Object> diag = (Map<String, Object>) obj;
+                Instant createdAt = WorkspaceValidation.parseInstantOrNull(diag.get("createdAt"));
+                jdbcTemplate.update(
+                        """
+                        INSERT INTO diagnoses (user_id, id, summary, payload_json, created_at)
+                        VALUES (?, ?, ?, ?::jsonb, ?)
+                        """,
+                        userId,
+                        diag.get("id"),
+                        diag.get("coreConclusion") == null ? "" : String.valueOf(diag.get("coreConclusion")),
+                        writeJson(diag),
+                        Timestamp.from(createdAt != null ? createdAt : Instant.now())
+                );
+            }
+        }
+
+        // Insert events in reverse order (oldest first -> newest last) so ORDER BY seq DESC returns exact order
+        if (restoredState.get("events") instanceof List<?> rawEvents) {
+            for (int i = rawEvents.size() - 1; i >= 0; i--) {
+                Map<String, Object> ev = (Map<String, Object>) rawEvents.get(i);
+                Instant createdAt = WorkspaceValidation.parseInstantOrNull(ev.get("createdAt"));
+                jdbcTemplate.update(
+                        """
+                        INSERT INTO events (user_id, id, type, message, created_at)
+                        VALUES (?, ?, ?, ?, ?)
+                        ON CONFLICT (user_id, id) DO NOTHING
+                        """,
+                        userId,
+                        ev.get("id"),
+                        ev.get("type"),
+                        ev.get("message"),
+                        Timestamp.from(createdAt != null ? createdAt : Instant.now())
+                );
+            }
+        }
+
+        return importedSourceIds;
+    }
+
     public List<Map<String, Object>> listItems(long userId) {
         Map<String, List<String>> itemSourcesMap = new LinkedHashMap<>();
         jdbcTemplate.query(

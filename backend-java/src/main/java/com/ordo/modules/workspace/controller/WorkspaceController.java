@@ -1,7 +1,10 @@
 package com.ordo.modules.workspace.controller;
 
+import com.ordo.modules.workspace.service.WorkspaceBackupService;
 import com.ordo.modules.workspace.service.WorkspaceService;
 import com.ordo.security.AuthPrincipal;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -12,6 +15,8 @@ import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
+import java.time.LocalDate;
+import java.time.ZoneOffset;
 import java.util.Map;
 
 @RestController
@@ -19,14 +24,32 @@ import java.util.Map;
 public class WorkspaceController {
 
     private final WorkspaceService workspaceService;
+    private final WorkspaceBackupService workspaceBackupService;
 
-    public WorkspaceController(WorkspaceService workspaceService) {
+    public WorkspaceController(WorkspaceService workspaceService, WorkspaceBackupService workspaceBackupService) {
         this.workspaceService = workspaceService;
+        this.workspaceBackupService = workspaceBackupService;
     }
 
     @GetMapping("/state")
     public Map<String, Object> state(@AuthenticationPrincipal AuthPrincipal principal) {
         return workspaceService.getState(principal.userId());
+    }
+
+    @GetMapping("/export")
+    public ResponseEntity<Map<String, Object>> exportWorkspace(@AuthenticationPrincipal AuthPrincipal principal) {
+        String date = LocalDate.now(ZoneOffset.UTC).toString();
+        return ResponseEntity.ok()
+                .header(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=\"solo-workspace-" + date + ".json\"")
+                .body(workspaceBackupService.exportWorkspace(principal.userId()));
+    }
+
+    @PostMapping("/import-backup")
+    public Map<String, Object> importBackup(
+            @AuthenticationPrincipal AuthPrincipal principal,
+            @RequestBody(required = false) Map<String, Object> body
+    ) {
+        return workspaceBackupService.importBackup(principal.userId(), body);
     }
 
     @PostMapping("/profile")

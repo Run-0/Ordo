@@ -6,6 +6,7 @@ import com.ordo.modules.importer.controller.ImportController;
 import com.ordo.modules.importer.service.DocumentImporterService;
 import com.ordo.modules.report.controller.ReportController;
 import com.ordo.modules.report.service.ReportService;
+import com.ordo.modules.workspace.service.WorkspaceBackupService;
 import com.ordo.modules.workspace.service.WorkspaceService;
 import com.ordo.security.AuthPrincipal;
 import com.ordo.security.JwtAuthenticationFilter;
@@ -51,6 +52,9 @@ class WorkspaceAndReportControllerTest {
 
     @MockitoBean
     private WorkspaceService workspaceService;
+
+    @MockitoBean
+    private WorkspaceBackupService workspaceBackupService;
 
     @MockitoBean
     private DocumentImporterService documentImporterService;

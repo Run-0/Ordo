@@ -48,6 +48,22 @@ public final class WorkspaceValidation {
         return instant == null ? null : instant.toString();
     }
 
+    public static Instant parseInstantOrNull(Object value) {
+        if (!(value instanceof String s) || s.isBlank()) {
+            return null;
+        }
+        String clean = s.trim();
+        try {
+            return OffsetDateTime.parse(clean).toInstant();
+        } catch (Exception ex) {
+            try {
+                return Instant.parse(clean);
+            } catch (Exception ignored) {
+                return null;
+            }
+        }
+    }
+
     public static String beijingDayKey(Instant instant) {
         return DAY_FMT.format(instant == null ? Instant.now() : instant);
     }
@@ -392,6 +408,210 @@ public final class WorkspaceValidation {
         snapshot.put("recordedAt", recordedAt);
         snapshot.put("history", history);
         return snapshot;
+    }
+
+    public static Map<String, Object> calculateTimeBudget(Map<String, Object> profile, List<Map<String, Object>> items) {
+        int weeklyHours = profile != null && profile.get("weeklyHours") instanceof Number n ? n.intValue() : 3;
+        int usedMinutes = 0;
+        int activeCount = 0;
+        if (items != null) {
+            for (Map<String, Object> item : items) {
+                boolean published = "published".equals(item.get("status"));
+                boolean archived = Boolean.TRUE.equals(item.get("archived"));
+                if (!published && !archived) {
+                    activeCount++;
+                    if (item.get("estimatedMinutes") instanceof Number m) {
+                        usedMinutes += m.intValue();
+                    }
+                }
+            }
+        }
+        int totalMinutes = weeklyHours * 60;
+        int remainingMinutes = Math.max(0, totalMinutes - usedMinutes);
+        Map<String, Object> budget = new LinkedHashMap<>();
+        budget.put("totalMinutes", totalMinutes);
+        budget.put("usedMinutes", usedMinutes);
+        budget.put("remainingMinutes", remainingMinutes);
+        budget.put("activeCount", activeCount);
+        return budget;
+    }
+
+    @SuppressWarnings("unchecked")
+    public static Map<String, Object> buildDiagnosisRecord(Map<String, Object> body, Set<String> sourcesSet) {
+        if (body == null) {
+            throw ApiException.badRequest("诊断记录格式无效。");
+        }
+        String question = body.containsKey("question") && body.get("question") != null
+                ? text(body.get("question"), "提问内容", 1200, false)
+                : "";
+        int measuredCount = requireInt(body.get("measuredCount"), "诊断样本数", 1, 100000);
+        String model = body.containsKey("model") && body.get("model") != null
+                ? text(body.get("model"), "模型名称", 80, false)
+                : "";
+        String provider = body.containsKey("provider") && body.get("provider") != null
+                ? text(body.get("provider"), "模型渠道", 60, false)
+                : "";
+        String directAnswer = requireText(body.get("directAnswer"), "直接回答", 600);
+        String coreConclusion = requireText(body.get("coreConclusion"), "核心诊断结论", 240);
+
+        if (!(body.get("comparisons") instanceof List<?> rawComparisons) || rawComparisons.isEmpty() || rawComparisons.size() > 4) {
+            throw ApiException.badRequest("好坏对比条目数量须在 1 到 4 条之间。");
+        }
+        List<Map<String, Object>> comparisons = new ArrayList<>();
+        for (int i = 0; i < rawComparisons.size(); i++) {
+            if (!(rawComparisons.get(i) instanceof Map<?, ?> entry)) {
+                throw ApiException.badRequest("第 " + (i + 1) + " 条对比格式无效。");
+            }
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("label", requireText(entry.get("label"), "第 " + (i + 1) + " 条对比标题", 40));
+            m.put("detail", requireText(entry.get("detail"), "第 " + (i + 1) + " 条对比说明", 320));
+            comparisons.add(m);
+        }
+
+        if (!(body.get("concreteFixes") instanceof List<?> rawFixes) || rawFixes.isEmpty() || rawFixes.size() > 4) {
+            throw ApiException.badRequest("可抄改法条目数量须在 1 到 4 条之间。");
+        }
+        List<Map<String, Object>> concreteFixes = new ArrayList<>();
+        for (int i = 0; i < rawFixes.size(); i++) {
+            if (!(rawFixes.get(i) instanceof Map<?, ?> entry)) {
+                throw ApiException.badRequest("第 " + (i + 1) + " 条改法格式无效。");
+            }
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("area", requireText(entry.get("area"), "第 " + (i + 1) + " 条改法位置", 40));
+            String beforeOrIssue = entry.containsKey("beforeOrIssue") && entry.get("beforeOrIssue") != null
+                    ? text(entry.get("beforeOrIssue"), "第 " + (i + 1) + " 条原写法", 200, false)
+                    : "";
+            m.put("beforeOrIssue", beforeOrIssue);
+            m.put("suggestion", requireText(entry.get("suggestion"), "第 " + (i + 1) + " 条改写建议", 360));
+            concreteFixes.add(m);
+        }
+
+        if (!(body.get("nextTopics") instanceof List<?> rawTopics) || rawTopics.isEmpty() || rawTopics.size() > 3) {
+            throw ApiException.badRequest("下篇选题数量须在 1 到 3 条之间。");
+        }
+        List<Map<String, Object>> nextTopics = new ArrayList<>();
+        for (int i = 0; i < rawTopics.size(); i++) {
+            if (!(rawTopics.get(i) instanceof Map<?, ?> topic)) {
+                throw ApiException.badRequest("第 " + (i + 1) + " 个选题格式无效。");
+            }
+            Set<String> dedupSourceIds = new LinkedHashSet<>();
+            if (topic.get("sourceIds") instanceof List<?> rawIds) {
+                for (Object sid : rawIds) {
+                    if (sid instanceof String s && sourcesSet.contains(s)) {
+                        dedupSourceIds.add(s);
+                    }
+                }
+            }
+            List<String> sourceIds = new ArrayList<>(dedupSourceIds);
+
+            List<Map<String, Object>> similarItems = new ArrayList<>();
+            if (topic.get("similarItems") instanceof List<?> rawSimilar) {
+                int simLimit = Math.min(rawSimilar.size(), 2);
+                for (int j = 0; j < simLimit; j++) {
+                    if (rawSimilar.get(j) instanceof Map<?, ?> sim
+                            && sim.get("title") instanceof String st && !st.trim().isEmpty()) {
+                        Map<String, Object> sMap = new LinkedHashMap<>();
+                        String simId = sim.get("id") instanceof String sid ? (sid.length() > 100 ? sid.substring(0, 100) : sid) : "";
+                        String simTitle = st.trim();
+                        if (simTitle.length() > 80) {
+                            simTitle = simTitle.substring(0, 80);
+                        }
+                        String simStatus = sim.get("status") instanceof String ss
+                                ? (ss.length() > 20 ? ss.substring(0, 20) : ss)
+                                : "published";
+                        int similarity = 0;
+                        if (sim.get("similarity") instanceof Number num && Double.isFinite(num.doubleValue())) {
+                            similarity = Math.max(0, Math.min(100, (int) Math.round(num.doubleValue())));
+                        }
+                        sMap.put("id", simId);
+                        sMap.put("title", simTitle);
+                        sMap.put("status", simStatus);
+                        sMap.put("similarity", similarity);
+                        similarItems.add(sMap);
+                    }
+                }
+            }
+
+            String rawGrade = topic.get("evidenceGrade") instanceof String g ? g : null;
+            String evidenceGrade = ("strong".equals(rawGrade) || "weak".equals(rawGrade) || "none".equals(rawGrade))
+                    ? rawGrade
+                    : (sourceIds.isEmpty() ? "none" : "strong");
+            String evidenceReason = topic.get("evidenceReason") instanceof String er
+                    ? (er.trim().length() > 260 ? er.trim().substring(0, 260) : er.trim())
+                    : "";
+            Object estObj = topic.get("estimatedMinutes") != null ? topic.get("estimatedMinutes") : 35;
+
+            Map<String, Object> tMap = new LinkedHashMap<>();
+            tMap.put("title", requireText(topic.get("title"), "第 " + (i + 1) + " 个选题标题", 120));
+            tMap.put("angle", requireText(topic.get("angle"), "第 " + (i + 1) + " 个选题角度", 320));
+            tMap.put("reason", requireText(topic.get("reason"), "第 " + (i + 1) + " 个选题依据", 420));
+            tMap.put("estimatedMinutes", requireInt(estObj, "第 " + (i + 1) + " 个选题用时", 20, 180));
+            tMap.put("sourceIds", sourceIds);
+            tMap.put("needsMaterials", sourceIds.isEmpty());
+            tMap.put("evidenceGrade", evidenceGrade);
+            tMap.put("evidenceSourceType", "knowledge");
+            tMap.put("evidenceReason", evidenceReason);
+            tMap.put("duplicateRisk", Boolean.TRUE.equals(topic.get("duplicateRisk")));
+            tMap.put("similarItems", similarItems);
+            tMap.put("autoMatchedSources", Boolean.TRUE.equals(topic.get("autoMatchedSources")));
+            nextTopics.add(tMap);
+        }
+
+        List<Map<String, Object>> suggestedRules = new ArrayList<>();
+        Object rawRulesObj = body.get("suggestedRules");
+        if (rawRulesObj != null) {
+            if (!(rawRulesObj instanceof List<?> rawRules) || rawRules.size() > 2) {
+                throw ApiException.badRequest("经验卡建议最多 2 条。");
+            }
+            for (int i = 0; i < rawRules.size(); i++) {
+                if (!(rawRules.get(i) instanceof Map<?, ?> entry)) {
+                    throw ApiException.badRequest("第 " + (i + 1) + " 条经验卡建议格式无效。");
+                }
+                Map<String, Object> rMap = new LinkedHashMap<>();
+                rMap.put("rule", requireText(entry.get("rule"), "第 " + (i + 1) + " 条经验规则", 120));
+                rMap.put("evidence", entry.containsKey("evidence") && entry.get("evidence") != null
+                        ? text(entry.get("evidence"), "第 " + (i + 1) + " 条经验依据", 160, false)
+                        : "");
+                rMap.put("reason", entry.containsKey("reason") && entry.get("reason") != null
+                        ? text(entry.get("reason"), "第 " + (i + 1) + " 条推荐理由", 200, false)
+                        : "");
+                suggestedRules.add(rMap);
+            }
+        }
+
+        List<Map<String, Object>> staleRuleHints = new ArrayList<>();
+        Object rawStaleObj = body.get("staleRuleHints");
+        if (rawStaleObj != null) {
+            if (!(rawStaleObj instanceof List<?> rawStale) || rawStale.size() > 3) {
+                throw ApiException.badRequest("旧经验淘汰提醒最多 3 条。");
+            }
+            for (int i = 0; i < rawStale.size(); i++) {
+                if (!(rawStale.get(i) instanceof Map<?, ?> entry)) {
+                    throw ApiException.badRequest("第 " + (i + 1) + " 条旧经验提醒格式无效。");
+                }
+                Map<String, Object> hMap = new LinkedHashMap<>();
+                hMap.put("ruleId", requireText(entry.get("ruleId"), "第 " + (i + 1) + " 条旧经验编号", 100));
+                hMap.put("ruleText", requireText(entry.get("ruleText"), "第 " + (i + 1) + " 条旧经验内容", 120));
+                hMap.put("advice", requireText(entry.get("advice"), "第 " + (i + 1) + " 条调整建议", 220));
+                staleRuleHints.add(hMap);
+            }
+        }
+
+        Map<String, Object> record = new LinkedHashMap<>();
+        record.put("id", java.util.UUID.randomUUID().toString());
+        record.put("createdAt", nowIso());
+        record.put("question", question);
+        record.put("measuredCount", measuredCount);
+        record.put("model", model);
+        record.put("provider", provider);
+        record.put("directAnswer", directAnswer);
+        record.put("coreConclusion", coreConclusion);
+        record.put("comparisons", comparisons);
+        record.put("concreteFixes", concreteFixes);
+        record.put("nextTopics", nextTopics);
+        record.put("suggestedRules", suggestedRules);
+        record.put("staleRuleHints", staleRuleHints);
+        return record;
     }
 
     private static Integer existingInt(Map<String, Object> map, String key) {
