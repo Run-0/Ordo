@@ -1,3 +1,4 @@
+from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 import hmac
 import logging
@@ -8,6 +9,8 @@ from fastapi import Depends, FastAPI, Header, HTTPException, Request
 from fastapi.responses import JSONResponse
 
 from app.config import settings
+from app.db import close_db_pool
+from app.rag.router import router as rag_router
 
 logging.basicConfig(
     level=logging.INFO,
@@ -15,11 +18,19 @@ logging.basicConfig(
 )
 logger = logging.getLogger("ordo.agent")
 
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    yield
+    close_db_pool()
+
+
 app = FastAPI(
     title="Ordo v2 Agent Service",
     version="0.1.0",
     docs_url="/docs" if settings.app_env == "dev" else None,
     redoc_url=None,
+    lifespan=lifespan,
 )
 
 
@@ -73,3 +84,6 @@ async def internal_health(request: Request):
         "traceId": request.state.trace_id,
         "timestamp": datetime.now(timezone.utc).isoformat(),
     }
+
+
+app.include_router(rag_router, dependencies=[Depends(verify_internal_token)])
