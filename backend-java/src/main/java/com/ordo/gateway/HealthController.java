@@ -1,5 +1,6 @@
 package com.ordo.gateway;
 
+import com.ordo.common.OrdoProperties;
 import com.ordo.common.TraceIdFilter;
 import jakarta.servlet.http.HttpServletRequest;
 import org.slf4j.Logger;
@@ -25,15 +26,18 @@ public class HealthController {
     private final JdbcTemplate jdbcTemplate;
     private final StringRedisTemplate redisTemplate;
     private final PythonAgentHealthClient pythonAgentHealthClient;
+    private final OrdoProperties properties;
 
     public HealthController(
             JdbcTemplate jdbcTemplate,
             StringRedisTemplate redisTemplate,
-            PythonAgentHealthClient pythonAgentHealthClient
+            PythonAgentHealthClient pythonAgentHealthClient,
+            OrdoProperties properties
     ) {
         this.jdbcTemplate = jdbcTemplate;
         this.redisTemplate = redisTemplate;
         this.pythonAgentHealthClient = pythonAgentHealthClient;
+        this.properties = properties;
     }
 
     @GetMapping("/api/health")
@@ -44,9 +48,9 @@ public class HealthController {
         Map<String, Object> redis = checkRedis();
         Map<String, Object> pythonAgent = pythonAgentHealthClient.checkHealth(traceId);
 
-        boolean allUp = Boolean.TRUE.equals(postgres.get("ok"))
-                && Boolean.TRUE.equals(redis.get("ok"))
-                && Boolean.TRUE.equals(pythonAgent.get("ok"));
+        boolean coreUp = Boolean.TRUE.equals(postgres.get("ok"))
+                && Boolean.TRUE.equals(redis.get("ok"));
+        boolean allUp = coreUp && Boolean.TRUE.equals(pythonAgent.get("ok"));
 
         Map<String, Object> checks = new LinkedHashMap<>();
         checks.put("postgres", postgres);
@@ -54,9 +58,13 @@ public class HealthController {
         checks.put("pythonAgent", pythonAgent);
 
         Map<String, Object> body = new LinkedHashMap<>();
-        body.put("ok", allUp);
+        body.put("ok", coreUp);
+        body.put("authMode", "multi_tenant");
+        body.put("mailMode", properties.mail().mode());
+        body.put("mode", "template");
+        body.put("platformConnected", false);
         body.put("service", "ordo-backend");
-        body.put("status", allUp ? "up" : "degraded");
+        body.put("status", allUp ? "up" : (coreUp ? "degraded" : "down"));
         body.put("traceId", traceId);
         body.put("timestamp", Instant.now().toString());
         body.put("checks", checks);
@@ -65,7 +73,7 @@ public class HealthController {
                 body.get("status"), postgres.get("status"), redis.get("status"), pythonAgent.get("status"));
 
         return ResponseEntity
-                .status(allUp ? HttpStatus.OK : HttpStatus.SERVICE_UNAVAILABLE)
+                .status(coreUp ? HttpStatus.OK : HttpStatus.SERVICE_UNAVAILABLE)
                 .body(body);
     }
 
