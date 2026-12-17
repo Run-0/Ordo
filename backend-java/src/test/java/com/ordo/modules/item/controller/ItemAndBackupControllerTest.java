@@ -2,6 +2,7 @@ package com.ordo.modules.item.controller;
 
 import com.ordo.common.GlobalExceptionHandler;
 import com.ordo.modules.auth.mapper.UserMapper;
+import com.ordo.modules.ai.service.AiWorkflowService;
 import com.ordo.modules.item.service.ItemService;
 import com.ordo.modules.report.controller.ReportController;
 import com.ordo.modules.report.service.ReportService;
@@ -55,6 +56,9 @@ class ItemAndBackupControllerTest {
 
     @MockitoBean
     private ItemService itemService;
+
+    @MockitoBean
+    private AiWorkflowService aiWorkflowService;
 
     @MockitoBean
     private WorkspaceService workspaceService;

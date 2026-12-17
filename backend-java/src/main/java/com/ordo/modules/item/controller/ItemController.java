@@ -1,5 +1,7 @@
 package com.ordo.modules.item.controller;
 
+import com.ordo.common.ApiException;
+import com.ordo.modules.ai.service.AiWorkflowService;
 import com.ordo.modules.item.service.ItemService;
 import com.ordo.security.AuthPrincipal;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
@@ -18,9 +20,11 @@ import java.util.Map;
 public class ItemController {
 
     private final ItemService itemService;
+    private final AiWorkflowService aiWorkflowService;
 
-    public ItemController(ItemService itemService) {
+    public ItemController(ItemService itemService, AiWorkflowService aiWorkflowService) {
         this.itemService = itemService;
+        this.aiWorkflowService = aiWorkflowService;
     }
 
     @PostMapping("/plan")
@@ -72,6 +76,18 @@ public class ItemController {
             @PathVariable("id") String itemId,
             @RequestBody(required = false) Map<String, Object> body
     ) {
+        Map<String, Object> input = body == null ? Map.of() : body;
+        for (String key : input.keySet()) {
+            if (!"aiVerify".equals(key)) {
+                throw ApiException.badRequest("检查请求参数无效。");
+            }
+        }
+        if (input.containsKey("aiVerify") && input.get("aiVerify") != null && !(input.get("aiVerify") instanceof Boolean)) {
+            throw ApiException.badRequest("aiVerify 参数必须是布尔值。");
+        }
+        if (Boolean.TRUE.equals(input.get("aiVerify"))) {
+            return aiWorkflowService.reviewItemWithAi(principal.userId(), itemId);
+        }
         return itemService.reviewItem(principal.userId(), itemId, body);
     }
 
@@ -132,6 +148,9 @@ public class ItemController {
             @PathVariable("id") String itemId,
             @RequestBody(required = false) Map<String, Object> body
     ) {
+        if (body != null && "ai".equals(body.get("mode"))) {
+            return aiWorkflowService.generateAiVideoStoryboard(principal.userId(), itemId, body);
+        }
         return itemService.videoStoryboard(principal.userId(), itemId, body);
     }
 }

@@ -6,6 +6,7 @@ import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.core.ParameterizedTypeReference;
 import org.springframework.stereotype.Component;
+import org.springframework.web.reactive.function.client.ExchangeStrategies;
 import org.springframework.web.reactive.function.client.WebClient;
 
 import java.time.Duration;
@@ -15,10 +16,16 @@ import java.util.Map;
 @Configuration
 class WebClientConfig {
 
+    private static final int MAX_IN_MEMORY_BYTES = 8 * 1024 * 1024;
+
     @Bean
     WebClient pythonAgentWebClient(WebClient.Builder builder, OrdoProperties properties) {
+        ExchangeStrategies strategies = ExchangeStrategies.builder()
+                .codecs(configurer -> configurer.defaultCodecs().maxInMemorySize(MAX_IN_MEMORY_BYTES))
+                .build();
         return builder
                 .baseUrl(properties.pythonAgent().baseUrl())
+                .exchangeStrategies(strategies)
                 .build();
     }
 }

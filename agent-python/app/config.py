@@ -32,5 +32,11 @@ class Settings(BaseSettings):
     rag_child_overlap: int = 50
     rag_rrf_k: int = 60
 
+    # LLM & TTS guardrails
+    allow_local_http: bool = False
+    llm_timeout_sec: float = 65.0
+    llm_reasoner_timeout_sec: float = 120.0
+    tts_timeout_sec: float = 15.0
+
 
 settings = Settings()

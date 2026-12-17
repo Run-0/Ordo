@@ -1,0 +1,445 @@
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+import ipaddress
+import json
+import logging
+import re
+import socket
+import time
+from typing import Any
+from urllib.parse import urlparse
+import uuid
+
+import httpx
+
+from app.config import settings
+
+logger = logging.getLogger("ordo.llm")
+
+MAX_REQUEST_BYTES = 12_000
+MAX_OUTPUT_TOKENS = 1_600
+MIN_ACCOUNT_BALANCE_CNY = 1.0
+
+_REASONER_RE = re.compile(r"reasoner|r1|qwq|^o[134]", re.IGNORECASE)
+_MIMO_RE = re.compile(r"(^|[^a-z])mimo([^a-z]|$)", re.IGNORECASE)
+_OBFUSCATED_IP_RE = re.compile(r"^(?:\d+|0x[0-9a-f]+)$", re.IGNORECASE)
+_DECIMAL_RE = re.compile(r"^\d+(?:\.\d+)?$")
+
+
+@dataclass(frozen=True)
+class LlmConfig:
+    provider_id: str
+    provider_name: str
+    base_url: str
+    model: str
+    api_key: str = ""
+    allow_local_http: bool = False
+    check_balance: bool = True
+
+
+@dataclass
+class LlmChatResult:
+    content: str
+    finish_reason: str
+    usage: dict[str, int]
+    estimated_cny: float
+    request_id: str
+    provider: str
+    model: str
+    latency_ms: int
+
+
+class WorkflowError(Exception):
+    def __init__(
+        self,
+        message: str,
+        *,
+        status_code: int = 400,
+        code: str | None = None,
+        gap: dict[str, Any] | None = None,
+        details: dict[str, Any] | None = None,
+        usage_records: list[dict[str, Any]] | None = None,
+    ):
+        super().__init__(message)
+        self.message = message
+        self.status_code = status_code
+        self.code = code
+        self.gap = gap
+        self.details = details
+        self.usage_records = list(usage_records or [])
+
+
+class LlmError(WorkflowError):
+    pass
+
+
+def _is_forbidden_ip(ip_obj: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+    if isinstance(ip_obj, ipaddress.IPv6Address) and ip_obj.ipv4_mapped is not None:
+        ip_obj = ip_obj.ipv4_mapped
+    if (
+        ip_obj.is_private
+        or ip_obj.is_loopback
+        or ip_obj.is_link_local
+        or ip_obj.is_multicast
+        or ip_obj.is_reserved
+        or ip_obj.is_unspecified
+    ):
+        return True
+    if isinstance(ip_obj, ipaddress.IPv4Address):
+        octets = ip_obj.packed
+        # CGNAT / Alibaba metadata 100.64.0.0/10
+        if octets[0] == 100 and 64 <= octets[1] <= 127:
+            return True
+    return False
+
+
+def is_private_or_local_hostname(raw_host: str) -> bool:
+    host = str(raw_host or "").strip().lower().strip("[]")
+    if not host:
+        return True
+    if (
+        host == "localhost"
+        or host.endswith(".localhost")
+        or host.endswith(".local")
+        or host.endswith(".internal")
+        or host.endswith(".localdomain")
+    ):
+        return True
+    if _OBFUSCATED_IP_RE.match(host):
+        return True
+    try:
+        ip_obj = ipaddress.ip_address(host)
+        return _is_forbidden_ip(ip_obj)
+    except ValueError:
+        return False
+
+
+def normalize_and_validate_base_url(
+    raw_url: str,
+    *,
+    allow_local_http: bool = False,
+    resolve_dns: bool = False,
+) -> str:
+    trimmed = str(raw_url or "").strip().rstrip("/")
+    trimmed = re.sub(r"/chat/completions$", "", trimmed, flags=re.IGNORECASE)
+    if not trimmed:
+        raise LlmError("请填写有效的接口地址（Base URL）。", status_code=400)
+    parsed = urlparse(trimmed)
+    if parsed.scheme not in ("http", "https") or not parsed.hostname:
+        raise LlmError("接口地址格式无效，请填写完整的 http(s):// 地址。", status_code=400)
+    if parsed.username or parsed.password or parsed.query or parsed.fragment:
+        raise LlmError("接口地址不能包含账号密码、查询参数或锚点。", status_code=400)
+
+    host_lower = parsed.hostname.lower()
+    is_local_host = host_lower in ("localhost", "127.0.0.1", "::1")
+    if allow_local_http:
+        if parsed.scheme != "https" and not (parsed.scheme == "http" and is_local_host):
+            raise LlmError("远程接口必须使用 https://，仅本机（localhost / 127.0.0.1）允许 http://。", status_code=400)
+    else:
+        if parsed.scheme != "https":
+            raise LlmError("公网多租户模式要求模型接口必须使用 https://，不允许 http:// 本地或内网地址。", status_code=400)
+        if is_private_or_local_hostname(host_lower):
+            raise LlmError("公网多租户模式禁止访问本机或内网私有地址，请填写公网模型服务地址。", status_code=400)
+        if resolve_dns:
+            try:
+                infos = socket.getaddrinfo(host_lower, parsed.port or 443, proto=socket.IPPROTO_TCP)
+                for info in infos:
+                    sock_ip = info[4][0]
+                    ip_obj = ipaddress.ip_address(sock_ip)
+                    if _is_forbidden_ip(ip_obj):
+                        raise LlmError("目标域名解析到内网或本机保留地址，已拦截（SSRF 防护）。", status_code=400)
+            except LlmError:
+                raise
+            except OSError:
+                # Let HTTP client surface normal network/DNS error if resolution fails
+                pass
+    return trimmed
+
+
+def estimate_usage_cny(provider: str, _model: str, usage: dict[str, Any] | None) -> float:
+    if not isinstance(usage, dict):
+        return 0.0
+    prompt_tokens = usage.get("prompt_tokens")
+    completion_tokens = usage.get("completion_tokens")
+    p_tok = prompt_tokens if isinstance(prompt_tokens, int) and not isinstance(prompt_tokens, bool) and prompt_tokens >= 0 else 0
+    c_tok = completion_tokens if isinstance(completion_tokens, int) and not isinstance(completion_tokens, bool) and completion_tokens >= 0 else 0
+    cache_hit = usage.get("prompt_cache_hit_tokens")
+    if provider == "DeepSeek" and isinstance(cache_hit, int) and not isinstance(cache_hit, bool) and cache_hit >= 0:
+        hit = min(p_tok, cache_hit)
+        miss = p_tok - hit
+        raw = (miss * 2.0 + hit * 0.04 + c_tok * 8.0) / 1_000_000.0
+    else:
+        raw = (p_tok * 2.0 + c_tok * 8.0) / 1_000_000.0
+    return round(raw, 6)
+
+
+def _extract_remote_error_detail(response: httpx.Response) -> str:
+    try:
+        data = response.json()
+        if isinstance(data, dict):
+            err = data.get("error")
+            if isinstance(err, dict) and isinstance(err.get("message"), str):
+                return err["message"].strip()[:160]
+            if isinstance(err, str):
+                return err.strip()[:160]
+            if isinstance(data.get("message"), str):
+                return data["message"].strip()[:160]
+    except Exception:
+        pass
+    text = (response.text or "").strip()
+    return text[:160] if text else ""
+
+
+def _parse_decimal(val: Any) -> float | None:
+    if val is None:
+        return None
+    s = str(val).strip()
+    if not _DECIMAL_RE.match(s):
+        return None
+    return float(s)
+
+
+def _verify_deepseek_balance(payload: Any) -> None:
+    if not isinstance(payload, dict) or payload.get("is_available") is not True:
+        raise LlmError("无法确认可用余额，已暂停模型生成。", status_code=400)
+    infos = payload.get("balance_infos")
+    cny = None
+    if isinstance(infos, list):
+        for entry in infos:
+            if isinstance(entry, dict) and entry.get("currency") == "CNY":
+                cny = entry
+                break
+    if not isinstance(cny, dict):
+        raise LlmError("无法确认可用余额，已暂停模型生成。", status_code=400)
+    granted = _parse_decimal(cny.get("granted_balance"))
+    topped = _parse_decimal(cny.get("topped_up_balance"))
+    if granted is None or topped is None:
+        raise LlmError("无法确认可用余额，已暂停模型生成。", status_code=400)
+    if (granted + topped) < MIN_ACCOUNT_BALANCE_CNY:
+        raise LlmError(
+            f"可用账户余额不足 ¥{MIN_ACCOUNT_BALANCE_CNY:.2f}，已停止，不会自动充值。",
+            status_code=400,
+        )
+
+
+class AsyncLlmClient:
+    """Hardened async OpenAI-compatible LLM client with zero auto-retry, SSRF guard, 12KB & 1600-token caps."""
+
+    def __init__(
+        self,
+        config: LlmConfig,
+        *,
+        trace_id: str = "",
+        transport: httpx.AsyncBaseTransport | None = None,
+    ):
+        self.config = config
+        self.trace_id = trace_id
+        self._transport = transport
+        self.usage_records: list[dict[str, Any]] = []
+        self._allow_local = bool(config.allow_local_http or settings.allow_local_http)
+        self.clean_base_url = normalize_and_validate_base_url(
+            config.base_url,
+            allow_local_http=self._allow_local,
+            resolve_dns=(transport is None and not self._allow_local),
+        )
+
+    def _build_client(self, timeout_sec: float) -> httpx.AsyncClient:
+        kwargs: dict[str, Any] = {
+            "timeout": httpx.Timeout(timeout_sec),
+            "follow_redirects": False,
+        }
+        if self._transport is not None:
+            kwargs["transport"] = self._transport
+        return httpx.AsyncClient(**kwargs)
+
+    async def _check_deepseek_balance(self) -> None:
+        if self.config.provider_id != "DeepSeek" or not self.config.check_balance:
+            return
+        headers = {"Accept": "application/json"}
+        if self.config.api_key:
+            headers["Authorization"] = f"Bearer {self.config.api_key}"
+        try:
+            async with self._build_client(15.0) as client:
+                resp = await client.get(f"{self.clean_base_url}/user/balance", headers=headers)
+        except httpx.TimeoutException as exc:
+            raise LlmError("查询模型账户余额超时，已暂停调用（未自动重试）。", status_code=503) from exc
+        except httpx.HTTPError as exc:
+            raise LlmError(f"查询模型账户余额失败：{exc}", status_code=502) from exc
+        if resp.status_code >= 400:
+            detail = _extract_remote_error_detail(resp)
+            suffix = f" · {detail}" if detail else ""
+            raise LlmError(f"模型余额检查失败（HTTP {resp.status_code}{suffix}），未发起生成。", status_code=400)
+        try:
+            data = resp.json()
+        except Exception as exc:
+            raise LlmError("模型余额返回不是有效 JSON，已暂停调用。", status_code=502) from exc
+        _verify_deepseek_balance(data)
+
+    async def chat(
+        self,
+        messages: list[dict[str, Any]],
+        *,
+        response_format: dict[str, Any] | None = None,
+        task_label: str = "AI 调用",
+    ) -> LlmChatResult:
+        effective_model = (self.config.model or "").strip() or "deepseek-chat"
+        is_deepseek = self.config.provider_id == "DeepSeek"
+        is_mimo = self.config.provider_id == "MiMo" or bool(_MIMO_RE.search(effective_model))
+        is_reasoner = bool(_REASONER_RE.search(effective_model))
+
+        payload: dict[str, Any] = {
+            "model": effective_model,
+            "messages": messages,
+            "stream": False,
+            "max_tokens": MAX_OUTPUT_TOKENS,
+        }
+        if response_format is not None:
+            payload["response_format"] = response_format
+        if (is_deepseek or is_mimo) and not is_reasoner:
+            payload["thinking"] = {"type": "disabled"}
+
+        # Guardrail verification: immutable caps
+        if payload["max_tokens"] != MAX_OUTPUT_TOKENS or payload["stream"] is not False:
+            raise LlmError("模型请求超出已授权参数范围。", status_code=400, usage_records=self.usage_records)
+
+        serialized = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+        payload_bytes = len(serialized.encode("utf-8"))
+        if payload_bytes > MAX_REQUEST_BYTES:
+            raise LlmError(
+                f"本次资料过长，超过单次费用保护上限（{MAX_REQUEST_BYTES} 字节）。请缩短资料后重试。",
+                status_code=400,
+                usage_records=self.usage_records,
+            )
+
+        await self._check_deepseek_balance()
+
+        request_id = str(uuid.uuid4())
+        started = time.perf_counter()
+        timeout_sec = settings.llm_reasoner_timeout_sec if is_reasoner else settings.llm_timeout_sec
+        headers = {"Content-Type": "application/json"}
+        if self.config.api_key:
+            headers["Authorization"] = f"Bearer {self.config.api_key}"
+
+        endpoint = f"{self.clean_base_url}/chat/completions"
+
+        def _record_failure(error_msg: str) -> None:
+            latency = max(1, round((time.perf_counter() - started) * 1000))
+            self.usage_records.append(
+                {
+                    "requestId": request_id,
+                    "provider": self.config.provider_id,
+                    "model": effective_model,
+                    "status": "failed",
+                    "promptTokens": 0,
+                    "completionTokens": 0,
+                    "totalTokens": 0,
+                    "estimatedCny": 0.0,
+                    "taskLabel": task_label,
+                    "errorMessage": error_msg[:300],
+                    "latencyMs": latency,
+                    "ttftMs": None,
+                }
+            )
+
+        try:
+            async with self._build_client(timeout_sec) as client:
+                response = await client.post(endpoint, headers=headers, content=serialized.encode("utf-8"))
+        except httpx.TimeoutException as exc:
+            msg = "模型请求超时。没有自动重试，也没有覆盖或替换原稿。"
+            _record_failure(msg)
+            raise LlmError(msg, status_code=504, usage_records=self.usage_records) from exc
+        except httpx.HTTPError as exc:
+            msg = f"模型网络请求失败（{type(exc).__name__}）。没有自动重试，也没有覆盖或替换原稿。"
+            _record_failure(msg)
+            raise LlmError(msg, status_code=502, usage_records=self.usage_records) from exc
+
+        latency_ms = max(1, round((time.perf_counter() - started) * 1000))
+
+        if response.status_code >= 400:
+            detail = _extract_remote_error_detail(response)
+            suffix = f" · {detail}" if detail else ""
+            msg = f"模型生成未成功（HTTP {response.status_code}{suffix}）。没有自动重试，也没有覆盖或替换原稿。"
+            _record_failure(msg)
+            raise LlmError(msg, status_code=502 if response.status_code >= 500 else 400, usage_records=self.usage_records)
+
+        try:
+            body = response.json()
+        except Exception as exc:
+            msg = "模型返回内容不是有效 JSON，未保存生成结果。"
+            _record_failure(msg)
+            raise LlmError(msg, status_code=502, usage_records=self.usage_records) from exc
+
+        choices = body.get("choices") if isinstance(body, dict) else None
+        choice = choices[0] if isinstance(choices, list) and choices else None
+        message = choice.get("message") if isinstance(choice, dict) else None
+        finish_reason = choice.get("finish_reason") if isinstance(choice, dict) else None
+        usage = body.get("usage") if isinstance(body, dict) else None
+
+        if not isinstance(message, dict) or finish_reason not in ("stop", "tool_calls"):
+            msg = "模型返回内容不完整或被截断，未保存为草稿。"
+            _record_failure(msg)
+            raise LlmError(msg, status_code=502, usage_records=self.usage_records)
+
+        p_tok = usage.get("prompt_tokens") if isinstance(usage, dict) else None
+        c_tok = usage.get("completion_tokens") if isinstance(usage, dict) else None
+        if (
+            not isinstance(p_tok, int)
+            or isinstance(p_tok, bool)
+            or p_tok < 0
+            or not isinstance(c_tok, int)
+            or isinstance(c_tok, bool)
+            or c_tok < 0
+        ):
+            msg = "模型没有返回可核对的用量信息，未保存生成结果。"
+            _record_failure(msg)
+            raise LlmError(msg, status_code=502, usage_records=self.usage_records)
+
+        t_tok_raw = usage.get("total_tokens")
+        t_tok = t_tok_raw if isinstance(t_tok_raw, int) and not isinstance(t_tok_raw, bool) and t_tok_raw >= 0 else (p_tok + c_tok)
+        estimated_cny = estimate_usage_cny(self.config.provider_id, effective_model, usage)
+
+        self.usage_records.append(
+            {
+                "requestId": request_id,
+                "provider": self.config.provider_id,
+                "model": effective_model,
+                "status": "success",
+                "promptTokens": p_tok,
+                "completionTokens": c_tok,
+                "totalTokens": t_tok,
+                "estimatedCny": estimated_cny,
+                "taskLabel": task_label,
+                "errorMessage": None,
+                "latencyMs": latency_ms,
+                "ttftMs": None,
+            }
+        )
+
+        logger.info(
+            "trace_id=%s llm_call provider=%s model=%s task=%s bytes=%d prompt=%d completion=%d cny=%.6f latency_ms=%d",
+            self.trace_id,
+            self.config.provider_id,
+            effective_model,
+            task_label,
+            payload_bytes,
+            p_tok,
+            c_tok,
+            estimated_cny,
+            latency_ms,
+        )
+
+        return LlmChatResult(
+            content=str(message.get("content") or ""),
+            finish_reason=str(finish_reason),
+            usage={
+                "prompt_tokens": p_tok,
+                "completion_tokens": c_tok,
+                "total_tokens": t_tok,
+            },
+            estimated_cny=estimated_cny,
+            request_id=request_id,
+            provider=self.config.provider_id,
+            model=effective_model,
+            latency_ms=latency_ms,
+        )

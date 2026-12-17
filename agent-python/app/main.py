@@ -10,7 +10,10 @@ from fastapi.responses import JSONResponse
 
 from app.config import settings
 from app.db import close_db_pool
+from app.llm.client import WorkflowError
 from app.rag.router import router as rag_router
+from app.tts.router import router as tts_router
+from app.workflows.router import router as workflows_router
 
 logging.basicConfig(
     level=logging.INFO,
@@ -53,6 +56,28 @@ async def trace_id_middleware(request: Request, call_next):
     return response
 
 
+@app.exception_handler(WorkflowError)
+async def workflow_error_handler(request: Request, exc: WorkflowError):
+    trace_id = getattr(request.state, "trace_id", "")
+    body: dict[str, object] = {
+        "ok": False,
+        "error": exc.message,
+        "traceId": trace_id,
+        "usageRecords": exc.usage_records,
+    }
+    if exc.code:
+        body["code"] = exc.code
+    if exc.gap is not None:
+        body["gap"] = exc.gap
+    if exc.details is not None:
+        body["details"] = exc.details
+    return JSONResponse(
+        status_code=exc.status_code,
+        content=body,
+        headers={"X-Trace-Id": trace_id} if trace_id else None,
+    )
+
+
 @app.exception_handler(HTTPException)
 async def http_exception_handler(request: Request, exc: HTTPException):
     trace_id = getattr(request.state, "trace_id", "")
@@ -87,3 +112,5 @@ async def internal_health(request: Request):
 
 
 app.include_router(rag_router, dependencies=[Depends(verify_internal_token)])
+app.include_router(tts_router, dependencies=[Depends(verify_internal_token)])
+app.include_router(workflows_router, dependencies=[Depends(verify_internal_token)])
