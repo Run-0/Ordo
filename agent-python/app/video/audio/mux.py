@@ -1,0 +1,306 @@
+from __future__ import annotations
+
+import os
+from pathlib import Path
+import shutil
+import subprocess
+from typing import Any, Sequence
+
+from app.video.audio.bgm_catalog import get_bgm_info, synthesize_procedural_bgm_wav
+from app.video.audio.sfx import synthesize_sfx_wav
+
+
+def resolve_ffmpeg_bin() -> str:
+    env_bin = os.environ.get("FFMPEG_BIN", "").strip()
+    if env_bin and Path(env_bin).exists():
+        return env_bin
+    found = shutil.which("ffmpeg")
+    if found:
+        return found
+    # Fallback to bundled ffmpeg-static inside render-worker-node for local dev
+    repo_root = Path(__file__).resolve().parents[4]
+    candidates = [
+        repo_root / "render-worker-node" / "node_modules" / "ffmpeg-static" / "ffmpeg.exe",
+        repo_root / "render-worker-node" / "node_modules" / "ffmpeg-static" / "ffmpeg",
+    ]
+    for c in candidates:
+        if c.exists():
+            return str(c)
+    return "ffmpeg"
+
+
+def _fmt_srt_time(ms: int) -> str:
+    safe_ms = max(0, int(round(ms)))
+    hrs = safe_ms // 3_600_000
+    mins = (safe_ms % 3_600_000) // 60_000
+    secs = (safe_ms % 60_000) // 1_000
+    rem = safe_ms % 1_000
+    return f"{hrs:02d}:{mins:02d}:{secs:02d},{rem:03d}"
+
+
+def generate_srt_content(scenes: Sequence[dict[str, Any]]) -> str:
+    """Builds millisecond-aligned SRT subtitles from per-scene audioWords[] or narration."""
+    blocks: list[str] = []
+    idx = 1
+    cursor_ms = 0
+
+    for scene in scenes:
+        dur_ms = int(round(float(scene.get("durationSec") or 4.0) * 1000))
+        words = scene.get("audioWords") or []
+        if isinstance(words, list) and words:
+            cur_text = ""
+            cur_start = 0
+            cur_end = 0
+            for w in words:
+                txt = str(w.get("text") or "").strip()
+                if not txt:
+                    continue
+                s_ms = int(w.get("offsetMs", w.get("startMs", 0)))
+                e_ms = s_ms + int(w.get("durationMs", 240))
+                if not cur_text:
+                    cur_text, cur_start, cur_end = txt, s_ms, e_ms
+                elif len(cur_text) + len(txt) <= 16 and (s_ms - cur_end) < 450:
+                    cur_text += txt
+                    cur_end = max(cur_end, e_ms)
+                else:
+                    blocks.append(
+                        f"{idx}\n{_fmt_srt_time(cursor_ms + cur_start)} --> {_fmt_srt_time(cursor_ms + cur_end)}\n{cur_text}\n"
+                    )
+                    idx += 1
+                    cur_text, cur_start, cur_end = txt, s_ms, e_ms
+            if cur_text:
+                blocks.append(
+                    f"{idx}\n{_fmt_srt_time(cursor_ms + cur_start)} --> {_fmt_srt_time(cursor_ms + min(dur_ms, cur_end + 120))}\n{cur_text}\n"
+                )
+                idx += 1
+        else:
+            caption = str(scene.get("narration") or scene.get("caption") or "").strip()
+            if caption:
+                blocks.append(
+                    f"{idx}\n{_fmt_srt_time(cursor_ms + 80)} --> {_fmt_srt_time(cursor_ms + max(400, dur_ms - 80))}\n{caption}\n"
+                )
+                idx += 1
+        cursor_ms += dur_ms
+
+    return "\n".join(blocks).strip() + ("\n" if blocks else "")
+
+
+def concat_scenes_lossless(clip_paths: Sequence[Path], out_video_path: Path, ffmpeg_bin: str | None = None) -> Path:
+    """
+    Zero-reencode lossless scene concatenation (`-c:v copy`).
+    All scenes share identical Skia/FFmpeg H.264 parameters so re-muxing after single-scene edits takes < 1s.
+    """
+    if not clip_paths:
+        raise ValueError("clip_paths 不能为空")
+    ff = ffmpeg_bin or resolve_ffmpeg_bin()
+    out_video_path.parent.mkdir(parents=True, exist_ok=True)
+    concat_file = out_video_path.parent / f"{out_video_path.stem}_concat.txt"
+    lines = []
+    for p in clip_paths:
+        escaped = str(p.resolve()).replace("\\", "/").replace("'", "'\\''")
+        lines.append(f"file '{escaped}'")
+    concat_file.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+    cmd = [
+        ff, "-y",
+        "-f", "concat",
+        "-safe", "0",
+        "-i", str(concat_file),
+        "-c:v", "copy",
+        "-an",
+        "-movflags", "+faststart",
+        str(out_video_path),
+    ]
+    subprocess.run(cmd, capture_output=True, check=True, timeout=45)
+    return out_video_path
+
+
+def mux_final_video(
+    *,
+    scenes: Sequence[dict[str, Any]],
+    output_mp4_path: Path,
+    output_srt_path: Path,
+    audio_mode: str = "beat_sync",
+    bgm_id: str | None = None,
+    bgm_path: Path | None = None,
+    bgm_bpm: int | None = None,
+    bgm_beat_offset_ms: int = 0,
+    work_dir: Path | None = None,
+    ffmpeg_bin: str | None = None,
+) -> dict[str, Any]:
+    """
+    Layer 4 final muxer:
+    1. Lossless `-c:v copy` concat of all rendered scene clips.
+    2. Mixes audio (`beat_sync`: BGM + SFX; `narrated`: per-scene voiceover + sidechaincompress ducked BGM + SFX).
+    3. Writes millisecond-aligned SRT file.
+    """
+    ff = ffmpeg_bin or resolve_ffmpeg_bin()
+    tmp = (work_dir or output_mp4_path.parent).resolve()
+    tmp.mkdir(parents=True, exist_ok=True)
+
+    clip_paths = [Path(s["clipPath"]) for s in scenes]
+    total_duration = sum(float(s.get("durationSec") or 4.0) for s in scenes)
+
+    # 1. Generate SRT
+    output_srt_path.parent.mkdir(parents=True, exist_ok=True)
+    srt_content = generate_srt_content(scenes)
+    output_srt_path.write_text(srt_content, encoding="utf-8")
+
+    # 2. Lossless video concat
+    video_only = tmp / "concat_video_only.mp4"
+    concat_scenes_lossless(clip_paths, video_only, ffmpeg_bin=ff)
+
+    # 3. Prepare BGM track (optional: empty/none means no BGM)
+    bgm_disabled = (bgm_path is None) and (not bgm_id or str(bgm_id).strip().lower() in ("none", ""))
+    resolved_bgm: Path | None = None
+    if bgm_path and bgm_path.exists():
+        resolved_bgm = bgm_path
+    elif not bgm_disabled:
+        bgm_meta = get_bgm_info(bgm_id)
+        effective_bpm = int(bgm_bpm or bgm_meta["bpm"])
+        resolved_bgm = synthesize_procedural_bgm_wav(
+            tmp / f"bgm_{bgm_meta['id']}_{effective_bpm}.wav",
+            duration_sec=total_duration + 1.5,
+            bpm=effective_bpm,
+            mood=str(bgm_meta.get("mood") or "tech_minimal"),
+        )
+
+    # 4. Collect global SFX events
+    sfx_dir = tmp / "sfx_cache"
+    global_sfx: list[tuple[int, Path, float]] = []
+    cursor_sec = 0.0
+    for scene in scenes:
+        for ev in scene.get("sfxEvents") or []:
+            at_sec = cursor_sec + float(ev.get("at", 0.0))
+            delay_ms = max(0, int(round(at_sec * 1000)))
+            kind = str(ev.get("type") or "tick")
+            gain = max(0.05, min(0.85, float(ev.get("gain", 0.45))))
+            wav = synthesize_sfx_wav(kind, sfx_dir / f"{kind}.wav")
+            global_sfx.append((delay_ms, wav, gain))
+        cursor_sec += float(scene.get("durationSec") or 4.0)
+    # Cap SFX inputs to avoid huge FFmpeg filtergraph
+    global_sfx = global_sfx[:24]
+
+    # 5. Build FFmpeg audio mix + `-c:v copy` mux command
+    inputs: list[str] = ["-i", str(video_only)]
+    filter_parts: list[str] = []
+
+    # Input #1: BGM (or silent base track if user selected "无配乐")
+    offset_sec = max(0.0, (int(bgm_beat_offset_ms or 0)) / 1000.0)
+    if resolved_bgm is not None:
+        if offset_sec > 0.005:
+            inputs.extend(["-ss", f"{offset_sec:.3f}"])
+        inputs.extend(["-stream_loop", "-1", "-t", f"{total_duration:.3f}", "-i", str(resolved_bgm)])
+    else:
+        inputs.extend(["-f", "lavfi", "-t", f"{total_duration:.3f}", "-i", "anullsrc=r=44100:cl=stereo"])
+    bgm_input_idx = 1
+    next_idx = 2
+
+    voice_input_idx: int | None = None
+    if audio_mode == "narrated":
+        # Build per-scene aligned voiceover track (pad/silence missing scenes so timestamps never drift)
+        voice_segments: list[Path] = []
+        for i, scene in enumerate(scenes):
+            dur = float(scene.get("durationSec") or 4.0)
+            seg_wav = tmp / f"voice_seg_{i}.wav"
+            a_path = Path(scene["audioPath"]) if scene.get("audioPath") else None
+            if a_path and a_path.exists():
+                subprocess.run(
+                    [
+                        ff, "-y", "-i", str(a_path),
+                        "-af", f"apad=whole_dur={dur:.3f}",
+                        "-t", f"{dur:.3f}",
+                        "-ar", "44100", "-ac", "2",
+                        str(seg_wav),
+                    ],
+                    capture_output=True, check=True, timeout=30,
+                )
+            else:
+                subprocess.run(
+                    [
+                        ff, "-y", "-f", "lavfi",
+                        "-i", "anullsrc=r=44100:cl=stereo",
+                        "-t", f"{dur:.3f}",
+                        str(seg_wav),
+                    ],
+                    capture_output=True, check=True, timeout=20,
+                )
+            voice_segments.append(seg_wav)
+
+        voice_list = tmp / "voice_concat.txt"
+        voice_list.write_text(
+            "\n".join(f"file '{str(p.resolve()).replace(chr(92), '/')}'" for p in voice_segments) + "\n",
+            encoding="utf-8",
+        )
+        voice_full = tmp / "voice_full.wav"
+        subprocess.run(
+            [ff, "-y", "-f", "concat", "-safe", "0", "-i", str(voice_list), "-c", "copy", str(voice_full)],
+            capture_output=True, check=True, timeout=30,
+        )
+        inputs.extend(["-i", str(voice_full)])
+        voice_input_idx = next_idx
+        next_idx += 1
+
+    # Add SFX inputs
+    sfx_labels: list[str] = []
+    for k, (delay_ms, wav_path, gain) in enumerate(global_sfx):
+        inputs.extend(["-i", str(wav_path)])
+        lbl = f"sfx{k}"
+        vol = gain * (0.45 if audio_mode == "narrated" else 0.65)
+        filter_parts.append(
+            f"[{next_idx}:a]aformat=sample_rates=44100:channel_layouts=stereo,volume={vol:.3f},adelay={delay_ms}|{delay_ms}[{lbl}]"
+        )
+        sfx_labels.append(f"[{lbl}]")
+        next_idx += 1
+
+    if audio_mode == "narrated" and voice_input_idx is not None:
+        # Sidechaincompress: duck BGM ~10-12 dB whenever voiceover is active
+        filter_parts.append(
+            f"[{bgm_input_idx}:a]aformat=sample_rates=44100:channel_layouts=stereo,volume=0.28[bgm_base]"
+        )
+        filter_parts.append(
+            f"[{voice_input_idx}:a]aformat=sample_rates=44100:channel_layouts=stereo,asplit=2[v_main][v_sc]"
+        )
+        filter_parts.append(
+            "[bgm_base][v_sc]sidechaincompress=threshold=0.02:ratio=6:attack=25:release=260[bgm_ducked]"
+        )
+        mix_inputs = ["[v_main]", "[bgm_ducked]", *sfx_labels]
+        filter_parts.append(
+            f"{''.join(mix_inputs)}amix=inputs={len(mix_inputs)}:duration=longest:dropout_transition=0:normalize=0,alimiter=limit=0.95[aout]"
+        )
+    else:
+        filter_parts.append(
+            f"[{bgm_input_idx}:a]aformat=sample_rates=44100:channel_layouts=stereo,volume=0.72[bgm_main]"
+        )
+        mix_inputs = ["[bgm_main]", *sfx_labels]
+        if len(mix_inputs) == 1:
+            filter_parts.append("[bgm_main]alimiter=limit=0.95[aout]")
+        else:
+            filter_parts.append(
+                f"{''.join(mix_inputs)}amix=inputs={len(mix_inputs)}:duration=first:dropout_transition=0:normalize=0,alimiter=limit=0.95[aout]"
+            )
+
+    output_mp4_path.parent.mkdir(parents=True, exist_ok=True)
+    cmd = [
+        ff, "-y",
+        *inputs,
+        "-filter_complex", ";".join(filter_parts),
+        "-map", "0:v:0",
+        "-map", "[aout]",
+        "-c:v", "copy",
+        "-c:a", "aac",
+        "-b:a", "192k",
+        "-shortest",
+        "-movflags", "+faststart",
+        str(output_mp4_path),
+    ]
+    subprocess.run(cmd, capture_output=True, check=True, timeout=90)
+
+    return {
+        "outputMp4Path": str(output_mp4_path),
+        "outputSrtPath": str(output_srt_path),
+        "totalDurationSec": round(total_duration, 3),
+        "sceneCount": len(scenes),
+        "audioMode": audio_mode,
+        "losslessVideoCopy": True,
+    }

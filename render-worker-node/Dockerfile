@@ -1,0 +1,32 @@
+FROM node:22-slim
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    ffmpeg \
+    fonts-noto-cjk \
+    fonts-jetbrains-mono \
+    ca-certificates \
+    curl \
+ && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /app
+
+COPY package.json ./
+RUN npm install --omit=dev --no-audit --no-fund
+
+COPY core ./core
+COPY server.mjs ./
+
+RUN mkdir -p /data/video_tmp /app/fonts && chown -R node:node /app /data/video_tmp
+USER node
+
+ENV NODE_ENV=production \
+    RENDER_WORKER_PORT=8002 \
+    FFMPEG_BIN=/usr/bin/ffmpeg \
+    VIDEO_TMP_DIR=/data/video_tmp
+
+EXPOSE 8002
+
+HEALTHCHECK --interval=10s --timeout=5s --start-period=10s --retries=6 \
+  CMD curl -fsS -H "X-Internal-Token: ${INTERNAL_TOKEN:-ordo-dev-internal-token-change-me}" http://127.0.0.1:8002/internal/health || exit 1
+
+CMD ["node", "server.mjs"]

@@ -1,0 +1,265 @@
+package com.ordo.modules.video;
+
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.ordo.common.ApiException;
+import com.ordo.common.OrdoProperties;
+import com.ordo.gateway.PythonVideoClient;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.springframework.http.HttpStatus;
+
+import java.math.BigDecimal;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.ArgumentMatchers.anyMap;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+
+class VideoServiceTest {
+
+    private VideoRepository repository;
+    private PythonVideoClient pythonVideoClient;
+    private VideoProgressHub progressHub;
+    private VideoService service;
+
+    @BeforeEach
+    void setUp() {
+        repository = mock(VideoRepository.class);
+        pythonVideoClient = mock(PythonVideoClient.class);
+        progressHub = new VideoProgressHub(new ObjectMapper(), null);
+        OrdoProperties props = new OrdoProperties(
+                "dev-internal-token",
+                null,
+                null,
+                null,
+                new OrdoProperties.Guard(new BigDecimal("5.0000"), "Asia/Shanghai", true, 500L)
+        );
+        service = new VideoService(repository, pythonVideoClient, progressHub, props);
+    }
+
+    @Test
+    void createProjectRejectsMissingKnowledgeModeWith400() {
+        assertThatThrownBy(() -> service.createProject(1L, Map.of("topic", "AI 视频架构")))
+                .isInstanceOf(ApiException.class)
+                .satisfies(ex -> {
+                    ApiException apiEx = (ApiException) ex;
+                    assertThat(apiEx.getStatus()).isEqualTo(HttpStatus.BAD_REQUEST);
+                    assertThat(apiEx.getCode()).isEqualTo("KNOWLEDGE_MODE_REQUIRED");
+                });
+    }
+
+    @Test
+    void createProjectInterceptsEmptyKnowledgeBaseWith422() {
+        when(repository.countKnowledgeSources(1L)).thenReturn(0);
+        assertThatThrownBy(() -> service.createProject(1L, Map.of(
+                "topic", "基于我的知识库讲 RAG",
+                "knowledgeMode", "KB"
+        )))
+                .isInstanceOf(ApiException.class)
+                .satisfies(ex -> {
+                    ApiException apiEx = (ApiException) ex;
+                    assertThat(apiEx.getStatus()).isEqualTo(HttpStatus.UNPROCESSABLE_ENTITY);
+                    assertThat(apiEx.getCode()).isEqualTo("EMPTY_KNOWLEDGE_BASE");
+                });
+    }
+
+    @Test
+    void createProjectRejectsPhase3FpsAndAspectRatio() {
+        assertThatThrownBy(() -> service.createProject(1L, Map.of(
+                "topic", "测试 120fps",
+                "knowledgeMode", "NONE",
+                "targetFps", 120
+        )))
+                .isInstanceOf(ApiException.class)
+                .hasMessageContaining("30fps");
+
+        assertThatThrownBy(() -> service.createProject(1L, Map.of(
+                "topic", "测试横屏",
+                "knowledgeMode", "NONE",
+                "aspectRatio", "16:9"
+        )))
+                .isInstanceOf(ApiException.class)
+                .hasMessageContaining("9:16");
+    }
+
+    @Test
+    void importStyleCompilesAndPersistsRawPlusCompiled() {
+        when(pythonVideoClient.compileStyle(anyMap(), anyString())).thenReturn(Map.of(
+                "name", "极简杂志风",
+                "compiledStyleMarkdown", "# Ordo Style Spec: 极简杂志风",
+                "adaptNotes", List.of("已将 Three.js 转译为 Canvas 2D"),
+                "meta", Map.of("accent", "#F59E0B", "defaultBpm", 120)
+        ));
+        when(repository.findStyleAccessible(eq(1L), anyString())).thenReturn(Optional.of(Map.of(
+                "id", "style_custom1",
+                "name", "极简杂志风",
+                "compiledStyleMarkdown", "# Ordo Style Spec: 极简杂志风"
+        )));
+
+        Map<String, Object> out = service.importStyle(1L, Map.of(
+                "name", "极简杂志风",
+                "rawInput", "想要杂志感加一点 Three.js 纵深"
+        ));
+        assertThat(out.get("ok")).isEqualTo(true);
+        verify(repository).insertStyle(
+                anyString(), eq(1L), anyString(), eq("极简杂志风"),
+                anyString(), eq("imported_md"), anyString(), anyString(), any(), anyMap()
+        );
+    }
+
+    @Test
+    void regenerateSceneCodePersistsQcWarnAndPreviewClip() {
+        when(repository.findScene(1L, "vsc_1")).thenReturn(Optional.of(Map.of(
+                "id", "vsc_1",
+                "projectId", "vproj_1",
+                "sceneOrder", 1,
+                "durationSec", 4.0
+        )));
+        when(repository.findProject(1L, "vproj_1")).thenReturn(Optional.of(Map.of(
+                "id", "vproj_1",
+                "styleId", "style_builtin_swiss",
+                "audioMode", "beat_sync",
+                "burnSubtitles", true
+        )));
+        when(repository.findStyleAccessible(1L, "style_builtin_swiss")).thenReturn(Optional.of(Map.of(
+                "id", "style_builtin_swiss",
+                "slug", "ordo-swiss-cinema",
+                "compiledStyleMarkdown", "# spec",
+                "meta", Map.of("accent", "#F59E0B")
+        )));
+        when(pythonVideoClient.generateSceneCode(anyMap(), anyString())).thenReturn(Map.of(
+                "code", "export default { render() {} };",
+                "status", "QC_WARN",
+                "sfxEvents", List.of(),
+                "qcReport", Map.of("level1", Map.of("passed", true)),
+                "previewFrames", List.of("/api/video/media/u_1/kf_0.png"),
+                "previewClipUrl", "/api/video/media/u_1/preview_30fps.mp4"
+        ));
+
+        Map<String, Object> out = service.regenerateSceneCode(1L, "vsc_1", Map.of("instruction", "换成天平对比"));
+        assertThat(out.get("ok")).isEqualTo(true);
+        verify(repository).updateSceneCodeAndPreview(
+                eq(1L), eq("vsc_1"), anyString(), any(), anyMap(), any(),
+                eq("/api/video/media/u_1/preview_30fps.mp4"), eq("QC_WARN")
+        );
+        verify(repository).updateJobStatus(anyString(), eq("DONE"), eq(100), eq(""), anyMap());
+    }
+
+    @Test
+    void mediaEndpointBlocksCrossTenantAccess() {
+        assertThatThrownBy(() -> service.resolveAuthorizedMediaFile(1L, "u_2/projects/p1/output.mp4"))
+                .isInstanceOf(ApiException.class)
+                .satisfies(ex -> assertThat(((ApiException) ex).getStatus()).isEqualTo(HttpStatus.FORBIDDEN));
+
+        assertThatThrownBy(() -> service.resolveAuthorizedMediaFile(1L, "u_1/../../etc/passwd"))
+                .isInstanceOf(ApiException.class)
+                .satisfies(ex -> assertThat(((ApiException) ex).getStatus()).isEqualTo(HttpStatus.FORBIDDEN));
+
+        assertThatThrownBy(() -> service.resolveMediaFileWithAuthOrSignature(null, "u_1/projects/p1/output.mp4", null, null))
+                .isInstanceOf(ApiException.class)
+                .satisfies(ex -> assertThat(((ApiException) ex).getStatus()).isEqualTo(HttpStatus.UNAUTHORIZED));
+
+        assertThatThrownBy(() -> service.resolveMediaFileWithAuthOrSignature(null, "u_1/projects/p1/output.mp4", 9999999999L, "bad-sig"))
+                .isInstanceOf(ApiException.class)
+                .satisfies(ex -> assertThat(((ApiException) ex).getStatus()).isEqualTo(HttpStatus.FORBIDDEN));
+
+        String signed = service.signMediaUrl("/api/video/media/u_1/projects/p1/output.mp4");
+        assertThat(signed).contains("?exp=").contains("&sig=");
+    }
+
+    @Test
+    void internalCallbackRejectsWrongToken() {
+        assertThatThrownBy(() -> service.handleInternalCallback("wrong-token", "vjob_1", Map.of("status", "DONE")))
+                .isInstanceOf(ApiException.class)
+                .satisfies(ex -> assertThat(((ApiException) ex).getStatus()).isEqualTo(HttpStatus.UNAUTHORIZED));
+
+        Map<String, Object> ok = service.handleInternalCallback(
+                "dev-internal-token",
+                "vjob_1",
+                Map.of("status", "RUNNING", "progress", 50, "message", "渲染中")
+        );
+        assertThat(ok.get("ok")).isEqualTo(true);
+        verify(repository).updateJobStatus(eq("vjob_1"), eq("RUNNING"), eq(50), eq(""), anyMap());
+    }
+
+    @Test
+    void switchProjectStyleRerendersActivePreviewZeroTokensAndAsyncRenderReturnsJobId() {
+        when(repository.findProject(1L, "vproj_1")).thenReturn(Optional.of(Map.of(
+                "id", "vproj_1",
+                "styleId", "style_builtin_swiss",
+                "audioMode", "beat_sync",
+                "burnSubtitles", true,
+                "targetFps", 60,
+                "bgmId", "",
+                "bgmBpm", 120,
+                "bgmBeatOffsetMs", 0
+        )));
+        when(repository.findStyleAccessible(1L, "style_builtin_paper")).thenReturn(Optional.of(Map.of(
+                "id", "style_builtin_paper",
+                "slug", "ordo-paper-explainer",
+                "compiledStyleMarkdown", "# paper",
+                "meta", Map.of("accent", "#DC2626")
+        )));
+        when(repository.listScenes(1L, "vproj_1")).thenReturn(List.of(Map.of(
+                "id", "vsc_1",
+                "projectId", "vproj_1",
+                "sceneOrder", 1,
+                "durationSec", 3.0,
+                "beats", List.of(0.0, 0.5),
+                "codeContent", "export default { render() {} };"
+        )));
+        when(pythonVideoClient.previewSceneOnly(anyMap(), anyString())).thenReturn(Map.of(
+                "ok", true,
+                "previewFrames", List.of("/api/video/media/u_1/kf_0.png"),
+                "previewClipUrl", "/api/video/media/u_1/preview_30fps.mp4",
+                "qcReport", Map.of("level1", Map.of("passed", true))
+        ));
+
+        Map<String, Object> sw = service.switchProjectStyle(1L, "vproj_1", Map.of(
+                "styleId", "style_builtin_paper",
+                "previewSceneId", "vsc_1"
+        ));
+        assertThat(sw.get("ok")).isEqualTo(true);
+        verify(repository).updateScenePreviewOnly(eq(1L), eq("vsc_1"), any(), eq("/api/video/media/u_1/preview_30fps.mp4"), anyMap());
+
+        Map<String, Object> asyncOut = service.renderProject(1L, "vproj_1", Map.of("fps", 60, "async", true));
+        assertThat(asyncOut.get("ok")).isEqualTo(true);
+        assertThat(asyncOut.get("async")).isEqualTo(true);
+        assertThat(String.valueOf(asyncOut.get("jobId"))).startsWith("vjob_");
+    }
+
+    @Test
+    void buildFullPreviewStitches30fpsClipsAndReturnsSignedUrl() {
+        when(repository.findProject(1L, "vproj_1")).thenReturn(Optional.of(Map.of(
+                "id", "vproj_1",
+                "audioMode", "beat_sync",
+                "bgmId", "",
+                "bgmBpm", 120,
+                "bgmBeatOffsetMs", 0,
+                "previewVideoUrl", "/api/video/media/u_1/projects/vproj_1/preview_full_30fps.mp4"
+        )));
+        when(repository.listScenes(1L, "vproj_1")).thenReturn(List.of(
+                Map.of("id", "vsc_1", "sceneOrder", 1, "previewClipUrl", "/api/video/media/u_1/s1.mp4"),
+                Map.of("id", "vsc_2", "sceneOrder", 2, "previewClipUrl", "/api/video/media/u_1/s2.mp4")
+        ));
+        when(pythonVideoClient.previewMuxProject(anyMap(), anyString())).thenReturn(Map.of(
+                "ok", true,
+                "previewVideoUrl", "/api/video/media/u_1/projects/vproj_1/preview_full_30fps.mp4"
+        ));
+
+        Map<String, Object> out = service.buildFullPreview(1L, "vproj_1");
+        assertThat(out.get("ok")).isEqualTo(true);
+        assertThat(String.valueOf(out.get("previewVideoUrl"))).contains("?exp=").contains("&sig=");
+        verify(repository).updateProjectPreviewVideo(1L, "vproj_1", "/api/video/media/u_1/projects/vproj_1/preview_full_30fps.mp4");
+    }
+}

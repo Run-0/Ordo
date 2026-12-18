@@ -1,0 +1,464 @@
+/**
+ * Short-lived isolated child process for executing LLM-generated scene JS.
+ *
+ * Security layers:
+ * 1. Static token scan rejects module imports, require, process, fs, net, eval, Function, constructor escapes.
+ * 2. Executes inside a fresh `vm.createContext` with frozen minimal safe intrinsics and zero Node globals.
+ * 3. Deterministic `Math.random` override inside the VM so no frame ever flickers.
+ * 4. Process exits immediately after finishing a single scene, releasing all Skia memory.
+ */
+
+import fs from 'node:fs';
+import path from 'node:path';
+import vm from 'node:vm';
+import { spawn } from 'node:child_process';
+import { createCanvas } from '@napi-rs/canvas';
+import ffmpegStatic from 'ffmpeg-static';
+
+import {
+  createLib,
+  buildBeats,
+  mulberry32,
+  resolveStyleTokens,
+  clamp,
+  clamp01,
+  lerp,
+  invLerp,
+  remap,
+  smoothstep,
+  degToRad,
+  radToDeg,
+  seg,
+  easeInQuad,
+  easeOutQuad,
+  easeInOutQuad,
+  easeInCubic,
+  easeOutCubic,
+  easeInOutCubic,
+  easeOutQuart,
+  easeInOutQuart,
+  easeOutExpo,
+  easeOutBack,
+  spring,
+} from './lib.js';
+import { wrapContextForTextCapture, transformRect } from './ctx_proxy.js';
+import { computeRgbaDiffRatio, evaluateReadcheck, buildContactSheetPng } from './readcheck.js';
+import { ensureFontsRegistered } from './fonts.mjs';
+
+const FORBIDDEN_PATTERNS = [
+  { re: /\bimport\s*\(/, reason: '禁止动态 import()' },
+  { re: /^\s*import\s+/m, reason: '禁止外部 ES import（请直接使用入参 lib）' },
+  { re: /\brequire\s*\(/, reason: '禁止调用 require()' },
+  { re: /\bprocess\b/, reason: '禁止访问 process 对象' },
+  { re: /\bchild_process\b/, reason: '禁止访问 child_process' },
+  { re: /\bglobalThis\b|\bglobal\b|\bwindow\b|\bdocument\b/, reason: '禁止访问全局宿主对象（window/document/globalThis）' },
+  { re: /\bfetch\s*\(|\bXMLHttpRequest\b|\bWebSocket\b/, reason: '禁止网络请求' },
+  { re: /\beval\s*\(|\bnew\s+Function\b/, reason: '禁止动态代码执行（eval / new Function）' },
+  { re: /\b__proto__\b|\bconstructor\s*\.\s*constructor\b|\[\s*['"]constructor['"]\s*\]/, reason: '禁止原型链逃逸' },
+  { re: /\bsetTimeout\b|\bsetInterval\b|\bsetImmediate\b/, reason: '禁止异步定时器（画面必须由纯函数 render(t) 决定）' },
+];
+
+export function validateSceneCodeSafety(code) {
+  const src = String(code || '');
+  if (!src.trim()) {
+    throw new Error('单幕代码不能为空。');
+  }
+  if (src.length > 48_000) {
+    throw new Error('单幕代码超过 48KB 上限。');
+  }
+  for (const rule of FORBIDDEN_PATTERNS) {
+    if (rule.re.test(src)) {
+      throw new Error(`安全沙箱拦截：${rule.reason}`);
+    }
+  }
+}
+
+function normalizeSceneModuleSource(code) {
+  let src = String(code || '').trim();
+  // Strip optional markdown fences if caller forgot
+  src = src.replace(/^```(?:js|javascript|mjs)?\s*/i, '').replace(/\s*```$/, '').trim();
+  // Rewrite `export default` into a return statement inside the isolated IIFE
+  if (/\bexport\s+default\b/.test(src)) {
+    src = src.replace(/\bexport\s+default\b/, 'const __ordo_scene__ =');
+    return `${src}\n;return __ordo_scene__;`;
+  }
+  return `${src}\n;return (typeof scene !== 'undefined' ? scene : null);`;
+}
+
+export function compileSceneInSandbox(code) {
+  validateSceneCodeSafety(code);
+  const body = normalizeSceneModuleSource(code);
+
+  // Deterministic Math clone (prevents Math.random() flicker)
+  const rng = mulberry32(20260418);
+  const safeMath = Object.create(null);
+  for (const key of Object.getOwnPropertyNames(Math)) {
+    safeMath[key] = Math[key];
+  }
+  safeMath.random = () => rng();
+  Object.freeze(safeMath);
+
+  const sandbox = Object.create(null);
+  sandbox.Math = safeMath;
+  sandbox.Number = Number;
+  sandbox.String = String;
+  sandbox.Boolean = Boolean;
+  sandbox.Array = Array;
+  sandbox.Object = Object;
+  sandbox.JSON = JSON;
+  sandbox.Map = Map;
+  sandbox.Set = Set;
+  sandbox.Float32Array = Float32Array;
+  sandbox.Uint8Array = Uint8Array;
+  sandbox.Int32Array = Int32Array;
+  sandbox.isNaN = Number.isNaN;
+  sandbox.isFinite = Number.isFinite;
+  sandbox.parseInt = Number.parseInt;
+  sandbox.parseFloat = Number.parseFloat;
+  sandbox.console = Object.freeze({ log() {}, warn() {}, error() {} });
+  // Safe deterministic animation math & easing globals (prevents LLM `clamp01 is not a function` runtime errors)
+  sandbox.clamp = clamp;
+  sandbox.clamp01 = clamp01;
+  sandbox.lerp = lerp;
+  sandbox.invLerp = invLerp;
+  sandbox.remap = remap;
+  sandbox.smoothstep = smoothstep;
+  sandbox.degToRad = degToRad;
+  sandbox.radToDeg = radToDeg;
+  sandbox.seg = seg;
+  sandbox.easeInQuad = easeInQuad;
+  sandbox.easeOutQuad = easeOutQuad;
+  sandbox.easeInOutQuad = easeInOutQuad;
+  sandbox.easeInCubic = easeInCubic;
+  sandbox.easeOutCubic = easeOutCubic;
+  sandbox.easeInOutCubic = easeInOutCubic;
+  sandbox.easeOutQuart = easeOutQuart;
+  sandbox.easeInOutQuart = easeInOutQuart;
+  sandbox.easeOutExpo = easeOutExpo;
+  sandbox.easeOutBack = easeOutBack;
+  sandbox.spring = spring;
+  sandbox.PI = Math.PI;
+  sandbox.TAU = Math.PI * 2;
+
+  const ctx = vm.createContext(sandbox, {
+    codeGeneration: { strings: false, wasm: false },
+  });
+
+  const wrapped = `'use strict';\n(() => {\n${body}\n})();`;
+  const script = new vm.Script(wrapped, { filename: 'scene_sandbox.js' });
+  const exported = script.runInContext(ctx, { timeout: 1500 });
+
+  if (!exported || typeof exported.render !== 'function') {
+    throw new Error('单幕模块必须 export default { render(ctx, t, duration, lib, beats), sfxEvents(...) }。');
+  }
+  return {
+    render: exported.render,
+    sfxEvents: typeof exported.sfxEvents === 'function' ? exported.sfxEvents : () => [],
+  };
+}
+
+function resolveFfmpegBin() {
+  if (process.env.FFMPEG_BIN && fs.existsSync(process.env.FFMPEG_BIN)) {
+    return process.env.FFMPEG_BIN;
+  }
+  if (ffmpegStatic && fs.existsSync(ffmpegStatic)) {
+    return ffmpegStatic;
+  }
+  return 'ffmpeg';
+}
+
+function renderMp4ViaPipe({
+  scene,
+  width,
+  height,
+  renderScale = 1,
+  fps,
+  duration,
+  beats,
+  styleMeta,
+  reserveSubtitleBand,
+  burnSubtitles,
+  audioWords,
+  outputPath,
+  crf = 20,
+  preset = 'veryfast',
+  fontFamilies,
+}) {
+  return new Promise((resolve, reject) => {
+    fs.mkdirSync(path.dirname(outputPath), { recursive: true });
+    const outW = Math.max(2, Math.round((width * renderScale) / 2) * 2);
+    const outH = Math.max(2, Math.round((height * renderScale) / 2) * 2);
+    const ffmpegBin = resolveFfmpegBin();
+    const args = [
+      '-y',
+      '-f', 'rawvideo',
+      '-pix_fmt', 'rgba',
+      '-s', `${outW}x${outH}`,
+      '-r', String(fps),
+      '-i', 'pipe:0',
+      '-c:v', 'libx264',
+      '-profile:v', 'high',
+      '-level:v', '4.2',
+      '-pix_fmt', 'yuv420p',
+      '-preset', preset,
+      '-crf', String(crf),
+      '-movflags', '+faststart',
+      '-r', String(fps),
+      outputPath,
+    ];
+
+    const ff = spawn(ffmpegBin, args, { stdio: ['pipe', 'ignore', 'pipe'] });
+    let stderr = '';
+    ff.stderr.on('data', (chunk) => {
+      if (stderr.length < 4000) stderr += chunk.toString('utf8');
+    });
+
+    ff.on('error', (err) => reject(new Error(`启动 FFmpeg 失败: ${err.message}`)));
+
+    const totalFrames = Math.max(1, Math.round(duration * fps));
+    const canvas = createCanvas(outW, outH);
+    const realCtx = canvas.getContext('2d');
+    const styleTokens = resolveStyleTokens(styleMeta);
+    const lib = createLib({
+      width,
+      height,
+      createCanvas,
+      reserveSubtitleBand,
+      fontFamilies,
+      styleMeta,
+    });
+
+    let failed = false;
+    ff.on('close', (code) => {
+      if (failed) return;
+      if (code !== 0) {
+        reject(new Error(`FFmpeg 编码失败 (exit=${code}): ${stderr.slice(-500)}`));
+      } else {
+        resolve({ outputPath, totalFrames, fps, width: outW, height: outH });
+      }
+    });
+
+    (async () => {
+      try {
+        for (let f = 0; f < totalFrames; f++) {
+          const t = Math.min(duration, f / fps);
+          realCtx.save();
+          realCtx.setTransform(renderScale, 0, 0, renderScale, 0, 0);
+          realCtx.globalAlpha = 1;
+          realCtx.clearRect(0, 0, width, height);
+          scene.render(realCtx, t, duration, lib, beats, styleTokens);
+          realCtx.restore();
+
+          if (burnSubtitles && Array.isArray(audioWords) && audioWords.length > 0) {
+            realCtx.save();
+            realCtx.setTransform(renderScale, 0, 0, renderScale, 0, 0);
+            lib.drawSubtitleOverlay(realCtx, t, audioWords);
+            realCtx.restore();
+          }
+
+          // Zero-copy raw RGBA Buffer direct to FFmpeg stdin
+          const frameBuf = canvas.data();
+          if (!ff.stdin.write(frameBuf)) {
+            await new Promise((r) => ff.stdin.once('drain', r));
+          }
+        }
+        ff.stdin.end();
+      } catch (err) {
+        failed = true;
+        try {
+          ff.kill('SIGKILL');
+        } catch {}
+        reject(err);
+      }
+    })();
+  });
+}
+
+export async function runSandboxJob(job) {
+  const fontFamilies = ensureFontsRegistered();
+  const mode = job.mode || 'qc';
+  const width = Number(job.width) || 1080;
+  const height = Number(job.height) || 1920;
+  const duration = Math.max(0.5, Math.min(60, Number(job.duration) || 4.0));
+  const fps = Number(job.fps) || (mode === 'render' ? 60 : 30);
+  const reserveSubtitleBand = Boolean(job.reserveSubtitleBand);
+  const burnSubtitles = Boolean(job.burnSubtitles);
+  const audioWords = Array.isArray(job.audioWords) ? job.audioWords : [];
+  const beats = Array.isArray(job.beats) && job.beats.length > 0
+    ? job.beats
+    : buildBeats(duration, Number(job.bpm) || 120, Number(job.beatOffsetMs) || 0);
+  const styleMeta = job.styleMeta && typeof job.styleMeta === 'object' ? job.styleMeta : {};
+  const styleTokens = resolveStyleTokens(styleMeta);
+
+  const scene = compileSceneInSandbox(job.code);
+  const rawSfx = scene.sfxEvents(duration, beats);
+  const sfxEvents = Array.isArray(rawSfx)
+    ? rawSfx
+        .filter((e) => e && typeof e.at === 'number' && Number.isFinite(e.at))
+        .slice(0, 32)
+        .map((e) => ({
+          at: Math.max(0, Math.min(duration, Number(e.at))),
+          type: String(e.type || 'tick').slice(0, 24),
+          gain: Math.max(0.05, Math.min(1.0, Number(e.gain ?? 0.5))),
+        }))
+    : [];
+
+  if (mode === 'render') {
+    if (!job.outputPath) throw new Error('render 模式必须提供 outputPath');
+    const info = await renderMp4ViaPipe({
+      scene,
+      width,
+      height,
+      fps,
+      duration,
+      beats,
+      styleMeta,
+      reserveSubtitleBand,
+      burnSubtitles,
+      audioWords,
+      outputPath: job.outputPath,
+      crf: Number(job.crf) || (fps <= 30 ? 24 : 19),
+      preset: job.preset || (fps <= 30 ? 'ultrafast' : 'veryfast'),
+      fontFamilies,
+    });
+    return { ok: true, mode, sfxEvents, ...info };
+  }
+
+  // QC mode (and optional qc_and_preview)
+  const sampleFractions = [0.12, 0.2, 0.35, 0.5, 0.65, 0.8, 0.88];
+  const keyframeFractions = new Set([0.2, 0.5, 0.8]);
+  const samples = [];
+  const keyframeBuffers = {};
+  const keyframeCanvases = [];
+
+  const canvas = createCanvas(width, height);
+  const realCtx = canvas.getContext('2d');
+
+  let activeBoxes = [];
+  const recordBox = (box, matrix = null) => {
+    const finalBox = matrix ? { ...box, ...transformRect(box.x, box.y, box.w, box.h, matrix) } : box;
+    activeBoxes.push(finalBox);
+  };
+
+  const lib = createLib({
+    width,
+    height,
+    createCanvas,
+    reserveSubtitleBand,
+    fontFamilies,
+    onTextBox: recordBox,
+    styleMeta,
+  });
+  const proxiedCtx = wrapContextForTextCapture(realCtx, (box) => activeBoxes.push(box));
+
+  for (const frac of sampleFractions) {
+    const t = Number((duration * frac).toFixed(4));
+    activeBoxes = [];
+    realCtx.save();
+    realCtx.setTransform(1, 0, 0, 1, 0, 0);
+    realCtx.globalAlpha = 1;
+    realCtx.clearRect(0, 0, width, height);
+    scene.render(proxiedCtx, t, duration, lib, beats, styleTokens);
+    realCtx.restore();
+
+    if (burnSubtitles && audioWords.length > 0) {
+      realCtx.save();
+      realCtx.setTransform(1, 0, 0, 1, 0, 0);
+      lib.drawSubtitleOverlay(realCtx, t, audioWords);
+      realCtx.restore();
+    }
+
+    samples.push({ t, frac, boxes: activeBoxes });
+
+    if (keyframeFractions.has(frac)) {
+      keyframeBuffers[frac] = Buffer.from(canvas.data());
+      const copyCanvas = createCanvas(width, height);
+      copyCanvas.getContext('2d').drawImage(canvas, 0, 0);
+      keyframeCanvases.push(copyCanvas);
+    }
+  }
+
+  const freezeDiffs = {
+    diff02_05: Number(computeRgbaDiffRatio(keyframeBuffers[0.2], keyframeBuffers[0.5]).toFixed(5)),
+    diff05_08: Number(computeRgbaDiffRatio(keyframeBuffers[0.5], keyframeBuffers[0.8]).toFixed(5)),
+    diff02_08: Number(computeRgbaDiffRatio(keyframeBuffers[0.2], keyframeBuffers[0.8]).toFixed(5)),
+  };
+
+  const qcReport = evaluateReadcheck({
+    samples,
+    safeRect: lib.safeRect({ reserveSubtitleBand }),
+    duration,
+    freezeDiffs,
+    midFrameBuf: keyframeBuffers[0.5] || null,
+    width,
+    height,
+  });
+
+  const savedKeyframes = [];
+  let contactSheetPath = '';
+  if (job.outputDir) {
+    fs.mkdirSync(job.outputDir, { recursive: true });
+    const labels = ['kf_20.png', 'kf_50.png', 'kf_80.png'];
+    for (let i = 0; i < keyframeCanvases.length; i++) {
+      const p = path.join(job.outputDir, labels[i]);
+      fs.writeFileSync(p, keyframeCanvases[i].toBuffer('image/png'));
+      savedKeyframes.push(p);
+    }
+    contactSheetPath = path.join(job.outputDir, 'contact_sheet.png');
+    fs.writeFileSync(contactSheetPath, buildContactSheetPng(createCanvas, keyframeCanvases, ['20%', '50%', '80%']));
+  }
+
+  let previewClip = null;
+  if (mode === 'qc_and_preview' && job.previewOutputPath && (qcReport.passed || job.forcePreview)) {
+    previewClip = await renderMp4ViaPipe({
+      scene,
+      width,
+      height,
+      renderScale: 0.5, // 540x960 low-bitrate preview -> 4x faster preview rendering
+      fps: Number(job.previewFps) || 30,
+      duration,
+      beats,
+      styleMeta,
+      reserveSubtitleBand,
+      burnSubtitles,
+      audioWords,
+      outputPath: job.previewOutputPath,
+      crf: 26,
+      preset: 'ultrafast',
+      fontFamilies,
+    });
+  }
+
+  return {
+    ok: true,
+    mode,
+    qcReport,
+    sfxEvents,
+    keyframes: savedKeyframes,
+    contactSheetPath,
+    previewClip,
+  };
+}
+
+// CLI entrypoint when invoked as short-lived child process
+const isMain = process.argv[1] && path.resolve(process.argv[1]) === path.resolve(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1'));
+if (isMain) {
+  let raw = '';
+  process.stdin.setEncoding('utf8');
+  process.stdin.on('data', (chunk) => { raw += chunk; });
+  process.stdin.on('end', async () => {
+    try {
+      const job = JSON.parse(raw || '{}');
+      const result = await runSandboxJob(job);
+      process.stdout.write(JSON.stringify(result));
+      process.exit(0);
+    } catch (err) {
+      process.stdout.write(JSON.stringify({
+        ok: false,
+        error: err?.message || String(err),
+        code: 'SANDBOX_EXECUTION_ERROR',
+      }));
+      process.exit(1);
+    }
+  });
+}

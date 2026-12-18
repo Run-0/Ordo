@@ -43,6 +43,27 @@ services:
       timeout: 3s
       retries: 10
 
+  render-worker-node:
+    build:
+      context: ../render-worker-node
+      dockerfile: Dockerfile
+    container_name: ordo-v2-render-worker
+    restart: unless-stopped
+    environment:
+      RENDER_WORKER_PORT: 8002
+      INTERNAL_TOKEN: ${INTERNAL_TOKEN:-ordo-dev-internal-token-change-me}
+      VIDEO_TMP_DIR: /data/video_tmp
+    networks:
+      - render_internal
+    volumes:
+      - ordo_v2_video_tmp:/data/video_tmp
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS -H \"X-Internal-Token: $${INTERNAL_TOKEN}\" http://127.0.0.1:8002/internal/health || exit 1"]
+      interval: 10s
+      timeout: 5s
+      start_period: 10s
+      retries: 6
+
   agent-python:
     build:
       context: ../agent-python
@@ -52,22 +73,32 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
+      render-worker-node:
+        condition: service_healthy
     environment:
       APP_ENV: ${APP_ENV:-dev}
       AGENT_PORT: 8001
       UVICORN_WORKERS: ${UVICORN_WORKERS:-1}
       INTERNAL_TOKEN: ${INTERNAL_TOKEN:-ordo-dev-internal-token-change-me}
       DATABASE_URL: postgresql://${POSTGRES_USER:-ordo}:${POSTGRES_PASSWORD:-ordo_dev_pass}@postgres:5432/${POSTGRES_DB:-ordo_v2}
+      RENDER_WORKER_URL: http://render-worker-node:8002
+      VIDEO_TMP_DIR: /data/video_tmp
+      VIDEO_MEDIA_DIR: /data/video_media
       EMBEDDING_PROVIDER: ${EMBEDDING_PROVIDER:-local_fastembed}
       EMBEDDING_MODEL: ${EMBEDDING_MODEL:-BAAI/bge-small-zh-v1.5}
       EMBEDDING_DIM: ${EMBEDDING_DIM:-512}
       EMBEDDING_CACHE_DIR: /data/fastembed_cache
       HF_ENDPOINT: ${HF_ENDPOINT:-https://hf-mirror.com}
       ALLOW_LOCAL_HTTP: ${ALLOW_LOCAL_HTTP:-false}
+    networks:
+      - default
+      - render_internal
     ports:
       - "${AGENT_PORT:-8001}:8001"
     volumes:
       - ordo_v2_fastembed:/data/fastembed_cache
+      - ordo_v2_video_tmp:/data/video_tmp
+      - ordo_v2_video_media:/data/video_media
     healthcheck:
       test: ["CMD-SHELL", "curl -fsS -H \"X-Internal-Token: $${INTERNAL_TOKEN}\" http://127.0.0.1:8001/internal/health || exit 1"]
       interval: 10s
@@ -118,6 +149,9 @@ services:
       DEFAULT_DAILY_LIMIT_CNY: ${DEFAULT_DAILY_LIMIT_CNY:-5.0}
       ALLOW_LOCAL_HTTP: ${ALLOW_LOCAL_HTTP:-false}
       ORDO_TIMEZONE: Asia/Shanghai
+      VIDEO_MEDIA_DIR: /data/video_media
+    volumes:
+      - ordo_v2_video_media:/data/video_media
     ports:
       - "${SERVER_PORT:-8080}:8080"
     healthcheck:
@@ -127,7 +161,13 @@ services:
       start_period: 25s
       retries: 10
 
+networks:
+  render_internal:
+    internal: true
+
 volumes:
   ordo_v2_pgdata:
   ordo_v2_redisdata:
   ordo_v2_fastembed:
+  ordo_v2_video_tmp:
+  ordo_v2_video_media:

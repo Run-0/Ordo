@@ -4,6 +4,10 @@ server:
 spring:
   application:
     name: ordo-backend
+  servlet:
+    multipart:
+      max-file-size: 25MB
+      max-request-size: 25MB
   web:
     resources:
       static-locations: ${STATIC_LOCATIONS:file:../frontend/dist/,file:./frontend/dist/,classpath:/static/}

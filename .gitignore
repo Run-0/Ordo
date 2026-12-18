@@ -4,8 +4,9 @@
 .local/
 *.dpapi.json
 
-# Frontend
+# Frontend & Node render worker
 frontend/node_modules/
+render-worker-node/node_modules/
 frontend/dist/
 dist/
 

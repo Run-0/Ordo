@@ -20,6 +20,7 @@ logger = logging.getLogger("ordo.llm")
 
 MAX_REQUEST_BYTES = 12_000
 MAX_OUTPUT_TOKENS = 1_600
+MAX_VIDEO_CODE_OUTPUT_TOKENS = 3_200
 MIN_ACCOUNT_BALANCE_CNY = 1.0
 
 _REASONER_RE = re.compile(r"reasoner|r1|qwq|^o[134]", re.IGNORECASE)
@@ -284,17 +285,27 @@ class AsyncLlmClient:
         *,
         response_format: dict[str, Any] | None = None,
         task_label: str = "AI 调用",
+        max_output_tokens: int | None = None,
     ) -> LlmChatResult:
         effective_model = (self.config.model or "").strip() or "deepseek-chat"
         is_deepseek = self.config.provider_id == "DeepSeek"
         is_mimo = self.config.provider_id == "MiMo" or bool(_MIMO_RE.search(effective_model))
         is_reasoner = bool(_REASONER_RE.search(effective_model))
 
+        effective_max_tokens = MAX_OUTPUT_TOKENS if max_output_tokens is None else int(max_output_tokens)
+        allowed_ceiling = (
+            MAX_VIDEO_CODE_OUTPUT_TOKENS
+            if str(task_label or "").startswith("video_scene_code")
+            else MAX_OUTPUT_TOKENS
+        )
+        if effective_max_tokens < 1 or effective_max_tokens > allowed_ceiling:
+            raise LlmError("模型请求超出已授权参数范围。", status_code=400, usage_records=self.usage_records)
+
         payload: dict[str, Any] = {
             "model": effective_model,
             "messages": messages,
             "stream": False,
-            "max_tokens": MAX_OUTPUT_TOKENS,
+            "max_tokens": effective_max_tokens,
         }
         if response_format is not None:
             payload["response_format"] = response_format
@@ -302,7 +313,7 @@ class AsyncLlmClient:
             payload["thinking"] = {"type": "disabled"}
 
         # Guardrail verification: immutable caps
-        if payload["max_tokens"] != MAX_OUTPUT_TOKENS or payload["stream"] is not False:
+        if payload["max_tokens"] != effective_max_tokens or payload["stream"] is not False:
             raise LlmError("模型请求超出已授权参数范围。", status_code=400, usage_records=self.usage_records)
 
         serialized = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))

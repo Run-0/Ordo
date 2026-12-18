@@ -29,6 +29,7 @@
 | **结构感知弹性父子切片** | 长文档按固定 620/240 字硬切会腰斩表格/代码/例题并丢失多级目录语境，纯全篇语义切分成本高且块长失控 | 升级 `chunker.py` 为多级标题树栈 + 原子块保护（代码/公式/表格拆表补表头/列表/例题解析对）+ 按文档长度自适应弹性窗口（>2500 字自动放宽至 ~850/1150）+ 零费用面包屑上下文向量化 + 超长无分段 TextTiling 词法谷底与过渡/指代词断点 + `draft_graph.py` 11.2KB 优雅保底裁剪 | 不额外消耗 LLM 摘要或句级嵌入费用；后续若需极限精排可再独立扩展可选 Rerank 模块 |
 | **跨服务索引一致性** | Java 写库与 Python 建索引异步解耦，存在延迟与并发覆写风险 | `AFTER_COMMIT` 异步触发 + Python 读时同步兜底（`ensure_sources_indexed`）+ PG 行锁 `SELECT ... FOR UPDATE` + 外键级联删除 | 首次未索引资料查询略有补建耗时；无需引入 Kafka/MQ 等额外重型中间件 |
 | **2C4G 轻量云部署方案** | 需同时控制服务器成本与 SSE 实时体验 | `docker-compose.prod.yml` 对 5 服务严格限额（总计 ~2.6GB），Caddy 配 `flush_interval -1` 零缓冲透传 HTTPS/SSE | 单机单 Worker 适合个人与小团队并发；未来扩容可独立水平扩展 Java/Python 无状态层 |
+| **原生 Skia 服务端视频引擎（Canvas 2D）** | 旧前端 6 模板死板且浏览器端 720p 渲染不稳定；若上 Headless Chromium + 多生态（GSAP/Three.js）则内存重、易闪帧 | 收口至纯 Canvas 2D（`core/lib.js`）+ Node `@napi-rs/canvas` 原生 Skia 直推 FFmpeg `rawvideo` 管道；`render-worker-node` 跑在 Docker `internal:true` 无公网内网并用短生命周期受限子进程隔离 LLM JS；废除手写 `texts()` 改为 Skia 运行期自动采集真实边界框 + 轻量 VLM 三联图终审（`QC_WARN` 放行）；前端直接播放服务端 30fps 预览片消除 XSS 与字体下载；单幕首尾动效 + `-c:v copy` 秒级无损重拼；Phase 1–2 锁定 9:16 30/60fps | 放弃 3D/DOM 混排，Phase 3 按需扩展 16:9 / 120fps / 商用 TTS；本地无系统 FFmpeg 时由 `ffmpeg-static` 兜底 |
 
 ---
 
@@ -41,11 +42,13 @@
 - **后端 Python (`agent-python/pyproject.toml`)**：FastAPI (MIT)、LangGraph (MIT)、Pydantic (MIT)、HTTPX (BSD-3-Clause)、psycopg 3 (LGPL-3.0)、jieba (MIT)、fastembed (Apache-2.0，默认模型 `BAAI/bge-small-zh-v1.5` MIT)、edge-tts (LGPL-3.0)。
 - **前端 (`frontend/package.json`)**：Vue `^3.5.46` (MIT)、Naive UI `^2.45.3` (MIT)、Vite `^8.4.1` (MIT)、`pdfjs-dist@^6.5.438` (Apache-2.0)、`@webav/av-cliper@^1.2.8` (Apache-2.0)、`@wxperia/liquid-glass-vue@^1.0.9` (MIT)。
 - **基础设施 (`deploy/`)**：PostgreSQL 16 + pgvector (PostgreSQL License)、Redis 7、Caddy 2 (Apache-2.0)。
+- **视频原生渲染服务 (`render-worker-node/package.json`)**：`@napi-rs/canvas@^0.1.78` (MIT，Google Skia 原生 2D 引擎)、`ffmpeg-static@^5.2.0` (GPL-3.0 静态构建包装，仅用于本地无系统 `ffmpeg` 时开发兜底，Docker 生产镜像使用 Debian 系统 `ffmpeg`)。
 
 ### 3.2 公开思路调研（未复制第三方源码）
 - **多租户与 BYOK 审计思路**：参考 Memos（租户隔离与简洁存储契约）、LibreChat / Open WebUI（BYOK 密钥托管与周期用量审计）与 OWASP 认证/加密实践，全部原创实现。
 - **工作流与交互参考**：参考 CRAG / RAG（证据分级与早停思想）、Open Canvas（划选局部微调交互）、Ant Design X（思考过程可视化反馈）与公开内容运营工作流分析，均结合本系统业务闭环独立设计实现。
 - **用户级嵌入模型切换与重建交互参考**：调研 Dify（切换确认与后台异步迁移进度/失败单篇重试）、Cherry Studio（`/models` 名称特征筛选嵌入候选 + 强前置验证）与 AnythingLLM（独立 Embedder 偏好区块），未复制第三方源码，结合本系统 `sources` 原文持久与 BM25 混合检索能力独立实现。
+- **代码驱动知识视频视觉与风格体系参考**：调研 `HeyChengC/vibe-knowledge-film`（夜曲/寓言双母版调性、三层视差舞台、80% 纯净画面与底部极简单行电影字幕）、`lemomo-ai/lemo-opuscar`（`DIRECTOR` 镜头语言与长篇 `STYLE.md` 视觉规范解耦）与 `andyhuo520/vibe-knowledge`（知识溯源与渲染期画面质检），未复制第三方源码，结合本系统服务端原生 Skia（`@napi-rs/canvas`）与多租户安全沙箱完全原创实现。
 
 ---
 

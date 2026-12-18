@@ -36,6 +36,11 @@ services:
       - "noeviction"
     mem_limit: 192m
 
+  render-worker-node:
+    environment:
+      INTERNAL_TOKEN: ${INTERNAL_TOKEN:?INTERNAL_TOKEN must be set in .env}
+    mem_limit: 384m
+
   agent-python:
     ports: !reset []
     environment:

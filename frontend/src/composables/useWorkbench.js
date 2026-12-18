@@ -500,18 +500,21 @@ export function useWorkbench() {
     const controller = new AbortController();
     const method = options.method || 'GET';
     const requestBody = options.body === undefined && ['POST', 'PATCH', 'DELETE'].includes(method) ? {} : options.body;
-    const isLongAiCall = method === 'POST' && (
+    const isLongAiCall = (method === 'POST' || method === 'PUT') && (
       /^\/api\/items\/[^/]+\/(?:ai-draft|ai-refine|review)$/.test(path)
+      || /^\/api\/video\//.test(path)
       || path === '/api/plan/ai-suggest'
       || path === '/api/plan/evaluate-idea'
       || path === '/api/report/ai-diagnose'
     );
-    const timeout = window.setTimeout(() => controller.abort(), isLongAiCall ? 150000 : 20000);
+    const timeoutMs = Number.isFinite(options.timeoutMs) ? options.timeoutMs : (isLongAiCall ? 150000 : 20000);
+    const timeout = window.setTimeout(() => controller.abort(), timeoutMs);
     const perform = () => {
+      const isFormData = typeof FormData !== 'undefined' && requestBody instanceof FormData;
       const headers = {
         Accept: options.accept || 'application/json',
         ...authHeaders(),
-        ...(requestBody === undefined ? {} : { 'Content-Type': 'application/json' }),
+        ...(requestBody === undefined || isFormData ? {} : { 'Content-Type': 'application/json' }),
       };
       return fetch(path, {
         method,
@@ -519,7 +522,7 @@ export function useWorkbench() {
         cache: 'no-store',
         signal: controller.signal,
         headers,
-        body: requestBody === undefined ? undefined : JSON.stringify(requestBody),
+        body: requestBody === undefined ? undefined : (isFormData ? requestBody : JSON.stringify(requestBody)),
       });
     };
     try {
@@ -558,6 +561,52 @@ export function useWorkbench() {
       throw failure;
     }
     return data;
+  }
+
+  async function streamSseGet(path, onEvent) {
+    const response = await rawFetch(path, {
+      method: 'GET',
+      accept: 'text/event-stream',
+      timeoutMs: 360000,
+    });
+    if (!response.ok || !response.body) {
+      throw new Error('进度流连接失败。');
+    }
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder('utf-8');
+    let buffer = '';
+    const dispatch = block => {
+      if (!block.trim()) return;
+      let eventName = 'message';
+      const dataLines = [];
+      for (const rawLine of block.split(/\r?\n/)) {
+        if (rawLine.startsWith('event:')) eventName = rawLine.slice(6).trim();
+        else if (rawLine.startsWith('data:')) dataLines.push(rawLine.slice(5).trim());
+      }
+      if (!dataLines.length) return;
+      try {
+        const parsed = JSON.parse(dataLines.join('\n'));
+        if (typeof onEvent === 'function') onEvent(eventName, parsed);
+      } catch {
+        // Ignore keepalive / malformed chunk
+      }
+    };
+    try {
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        let idx;
+        while ((idx = buffer.indexOf('\n\n')) !== -1) {
+          const block = buffer.slice(0, idx);
+          buffer = buffer.slice(idx + 2);
+          dispatch(block);
+        }
+      }
+      if (buffer.trim()) dispatch(buffer);
+    } finally {
+      reader.releaseLock();
+    }
   }
 
   async function requestSse(path, { body = {}, onStatus = null, onDelta = null } = {}) {
@@ -1211,6 +1260,7 @@ export function useWorkbench() {
     registerNotifier,
     request,
     requestSse,
+    streamSseGet,
     writeState,
     applyServerState,
     runAction,
