@@ -94,6 +94,7 @@ class DraftState(TypedDict, total=False):
     item: dict[str, Any]
     allow_weak_evidence: bool
     llm_client: Any
+    embedding_provider: Any
     on_status: Any
     on_stream: Any
     # Computed fields
@@ -231,6 +232,7 @@ async def _retrieve_and_gate_node(state: DraftState) -> DraftState:
 
     if sync_db and isinstance(user_id, int) and user_id > 0:
         try:
+            emb_provider = state.get("embedding_provider")
             with get_connection() as conn:
                 evidence_pack = build_evidence_pack_from_db(
                     conn,
@@ -241,6 +243,25 @@ async def _retrieve_and_gate_node(state: DraftState) -> DraftState:
                     subject_text=subject_text,
                     source_type=EVIDENCE_SOURCE_TYPES["KNOWLEDGE"],
                     ensure_indexed=True,
+                    provider=emb_provider,
+                )
+            hs_meta = evidence_pack.get("hybridSearch") if isinstance(evidence_pack, Mapping) else None
+            emb_usage = hs_meta.get("embeddingUsage") if isinstance(hs_meta, Mapping) else None
+            if isinstance(emb_usage, Mapping) and emb_usage.get("totalTokens", 0) > 0:
+                client.usage_records.append(
+                    {
+                        "id": f"emb_search_{int(datetime.now(timezone.utc).timestamp() * 1000)}",
+                        "provider": str(emb_usage.get("provider") or "custom"),
+                        "model": str(emb_usage.get("model") or ""),
+                        "status": "success",
+                        "promptTokens": int(emb_usage.get("promptTokens") or 0),
+                        "completionTokens": 0,
+                        "totalTokens": int(emb_usage.get("totalTokens") or 0),
+                        "estimatedCny": float(emb_usage.get("estimatedCny") or 0.0),
+                        "errorMessage": None,
+                        "taskLabel": "embedding_search",
+                        "latencyMs": int(emb_usage.get("latencyMs") or 0),
+                    }
                 )
         except Exception as exc:
             logger.warning("draft_graph DB hybrid retrieval fallback to in-memory: %s", exc)
@@ -309,7 +330,12 @@ async def _stream_draft_node(state: DraftState) -> DraftState:
 
     draft_playbook = pack_active_playbook(snapshot, "draft", 850)
 
-    def build_second_payload(with_playbook: bool, rules_limit: int = 600) -> str:
+    def build_second_payload(
+        with_playbook: bool,
+        rules_limit: int = 600,
+        chunks_override: list[dict[str, Any]] | None = None,
+        selected_override: list[dict[str, Any]] | None = None,
+    ) -> str:
         obj: dict[str, Any] = {**base}
         if rules_limit > 0 and writing_rules:
             obj["writingRules"] = writing_rules[:rules_limit]
@@ -321,8 +347,8 @@ async def _stream_draft_node(state: DraftState) -> DraftState:
                 "绝不编造未出现的参数、原题答案、统计数字或个人经历；缺依据处仅作克制的通用思路表述，"
                 "并在 cautions 中明确列出待人工核实项。"
             )
-        obj["retrieved"] = selected
-        obj["retrievedChunks"] = numbered_chunks
+        obj["retrieved"] = selected if selected_override is None else selected_override
+        obj["retrievedChunks"] = numbered_chunks if chunks_override is None else chunks_override
         if with_playbook and draft_playbook:
             obj["accountPlaybook"] = draft_playbook
         obj["retrieval"] = (
@@ -340,6 +366,20 @@ async def _stream_draft_node(state: DraftState) -> DraftState:
         second_user_content = build_second_payload(False, 240)
     if len(second_user_content.encode("utf-8")) > 11_200:
         second_user_content = build_second_payload(False, 0)
+    # Graceful byte-budget safeguard for elastic long-doc parent chunks: drop lower-ranked tail chunks first
+    if len(second_user_content.encode("utf-8")) > 11_200 and len(numbered_chunks) > 1:
+        trimmed_chunks = list(numbered_chunks)
+        while len(trimmed_chunks) > 1 and len(second_user_content.encode("utf-8")) > 11_200:
+            trimmed_chunks.pop()
+            second_user_content = build_second_payload(False, 0, chunks_override=trimmed_chunks)
+        if len(second_user_content.encode("utf-8")) > 11_200 and selected:
+            compact_selected = [
+                {k: v for k, v in s.items() if k != "excerpt"} if isinstance(s, Mapping) else s
+                for s in selected
+            ]
+            second_user_content = build_second_payload(
+                False, 0, chunks_override=trimmed_chunks, selected_override=compact_selected
+            )
 
     last_title = ""
     last_body = ""
@@ -613,6 +653,7 @@ async def run_draft_workflow(
     allow_weak_evidence: bool = False,
     user_id: int | None = None,
     sync_db: bool = True,
+    embedding_provider: Any = None,
     on_status: Callable[[str], Any] | None = None,
     on_stream: Callable[[dict[str, str]], Any] | None = None,
 ) -> dict[str, Any]:
@@ -624,6 +665,7 @@ async def run_draft_workflow(
             "item": item,
             "allow_weak_evidence": allow_weak_evidence,
             "llm_client": client,
+            "embedding_provider": embedding_provider,
             "on_status": on_status,
             "on_stream": on_stream,
         }

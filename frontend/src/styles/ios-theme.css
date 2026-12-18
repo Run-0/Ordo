@@ -528,14 +528,15 @@
     color 0.18s ease;
 }
 
-:root[data-glass="liquid"] .n-button:not(.n-button--disabled):not(.n-button--primary-type):not(.n-button--info-type):not(.n-button--success-type):not(.n-button--warning-type):not(.n-button--error-type):not(.n-button--quaternary-type) {
+/* 仅对默认次级/带边框按钮施加液态玻璃半透明胶囊底；保留语义实心按钮、透明 quaternary/text、ghost 与自定义色按钮的原色对比度 */
+:root[data-glass="liquid"] .n-button.n-button--default-type:is(.n-button--secondary, :has(.n-button__border)):not(.n-button--disabled):not(.n-button--ghost):not(.n-button--color) {
   background: linear-gradient(155deg, rgba(255, 255, 255, 0.72) 0%, rgba(242, 246, 252, 0.56) 100%) !important;
   backdrop-filter: blur(12px) saturate(185%);
   -webkit-backdrop-filter: blur(12px) saturate(185%);
   box-shadow: inset 0 1.5px 1px rgba(255, 255, 255, 0.92), 0 2px 8px rgba(15, 23, 42, 0.06);
 }
 
-:root[data-theme="dark"][data-glass="liquid"] .n-button:not(.n-button--disabled):not(.n-button--primary-type):not(.n-button--info-type):not(.n-button--success-type):not(.n-button--warning-type):not(.n-button--error-type):not(.n-button--quaternary-type) {
+:root[data-theme="dark"][data-glass="liquid"] .n-button.n-button--default-type:is(.n-button--secondary, :has(.n-button__border)):not(.n-button--disabled):not(.n-button--ghost):not(.n-button--color) {
   background: linear-gradient(155deg, rgba(255, 255, 255, 0.14) 0%, rgba(255, 255, 255, 0.06) 100%) !important;
   box-shadow: inset 0 1.5px 1px rgba(255, 255, 255, 0.24), 0 4px 12px rgba(0, 0, 0, 0.32);
 }
@@ -603,6 +604,10 @@
 :root[data-glass="liquid"] .lg-btn-hover {
   transform: translate3d(var(--btn-tx, 0px), var(--btn-ty, 0px), 0) scale(var(--btn-sx, 1.018), var(--btn-sy, 1.018));
   box-shadow: var(--lg-btn-rim-shadow);
+}
+
+:root[data-glass="liquid"] .n-button:not(.n-button--secondary):not(:has(.n-button__border)).lg-btn-hover {
+  box-shadow: none;
 }
 
 :root[data-glass="liquid"] .n-base-selection.lg-btn-hover {

@@ -455,6 +455,8 @@ public class ConnectionService {
             entry.encryptedApiKey = null;
             entry.keyHint = "";
             entry.verifiedAt = null;
+            entry.models = new ArrayList<>();
+            entry.selectedModels = null;
             repository.upsertProvider(userId, entry.toRow());
         }
 
@@ -537,6 +539,47 @@ public class ConnectionService {
                 ? bundle.activeModel()
                 : (!entry.models.isEmpty() ? entry.models.get(0) : PresetProviders.DEFAULT_MODEL);
         return new ResolvedLlmConfig(entry.id, entry.name, cleanBaseUrl, model, apiKey);
+    }
+
+    /**
+     * Resolves decrypted credentials for any specific user-configured provider (e.g. for custom Embedding API).
+     * Returns null if provider does not exist or is not ready (key cleared / unverified).
+     */
+    public ResolvedProviderCredential resolveProviderCredential(long userId, String providerId) {
+        if (providerId == null || providerId.isBlank()) {
+            return null;
+        }
+        UserBundle bundle = loadUserBundle(userId);
+        ProviderState entry = bundle.providers().get(providerId.trim());
+        if (!isEntryReady(entry)) {
+            return null;
+        }
+        boolean allowLocal = properties.guard().allowLocalHttp();
+        String cleanBaseUrl = ssrfGuard.normalizeAndValidateBaseUrl(entry.baseUrl, allowLocal);
+        String apiKey = decryptKey(userId, entry);
+        return new ResolvedProviderCredential(
+                entry.id,
+                entry.name,
+                cleanBaseUrl,
+                apiKey,
+                entry.noKeyNeeded,
+                new ArrayList<>(entry.models)
+        );
+    }
+
+    public List<ProviderCatalogInfo> listProviderCatalogs(long userId) {
+        UserBundle bundle = loadUserBundle(userId);
+        List<ProviderCatalogInfo> out = new ArrayList<>();
+        for (ProviderState entry : bundle.providers().values()) {
+            out.add(new ProviderCatalogInfo(
+                    entry.id,
+                    entry.name,
+                    isEntryReady(entry),
+                    entry.noKeyNeeded,
+                    new ArrayList<>(entry.models)
+            ));
+        }
+        return out;
     }
 
     private UserBundle loadUserBundle(long userId) {
@@ -820,6 +863,25 @@ public class ConnectionService {
             String baseUrl,
             String model,
             String apiKey
+    ) {
+    }
+
+    public record ResolvedProviderCredential(
+            String providerId,
+            String providerName,
+            String baseUrl,
+            String apiKey,
+            boolean noKeyNeeded,
+            List<String> models
+    ) {
+    }
+
+    public record ProviderCatalogInfo(
+            String id,
+            String name,
+            boolean ready,
+            boolean noKeyNeeded,
+            List<String> models
     ) {
     }
 }

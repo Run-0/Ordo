@@ -1,0 +1,113 @@
+package com.ordo.modules.connection.service;
+
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.ordo.common.CryptoService;
+import com.ordo.common.OrdoProperties;
+import com.ordo.common.SsrfGuard;
+import com.ordo.guard.AiConcurrencyLockService;
+import com.ordo.guard.AiDailyBudgetService;
+import com.ordo.modules.connection.model.PresetProviders;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
+
+import java.math.BigDecimal;
+import java.util.List;
+import java.util.Map;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+
+class ConnectionServiceTest {
+
+    private ConnectionRepository repository;
+    private ConnectionService service;
+
+    @BeforeEach
+    void setUp() {
+        repository = mock(ConnectionRepository.class);
+        CryptoService cryptoService = mock(CryptoService.class);
+        SsrfGuard ssrfGuard = mock(SsrfGuard.class);
+        ProviderHttpClient providerHttpClient = mock(ProviderHttpClient.class);
+        AiConcurrencyLockService lockService = mock(AiConcurrencyLockService.class);
+        AiDailyBudgetService budgetService = mock(AiDailyBudgetService.class);
+        OrdoProperties props = new OrdoProperties(
+                "dev-token",
+                null,
+                null,
+                null,
+                new OrdoProperties.Guard(new BigDecimal("5.0000"), "Asia/Shanghai", true, 500L)
+        );
+
+        when(budgetService.currentDbDayKey()).thenReturn("2026-12-18");
+        when(repository.getUsageSummary(1L, "2026-12-18")).thenReturn(Map.of("unlimited", false, "dailyLimitCny", 5.0, "todaySpentCny", 0.0));
+        when(lockService.inspectLock(1L)).thenReturn(null);
+
+        service = new ConnectionService(
+                repository,
+                cryptoService,
+                ssrfGuard,
+                providerHttpClient,
+                lockService,
+                budgetService,
+                props,
+                new ObjectMapper()
+        );
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void unconfiguredPresetsReturnEmptyModelLists() {
+        when(repository.getUserMeta(1L)).thenReturn(Map.of());
+        when(repository.listUserProviders(1L)).thenReturn(List.of());
+
+        Map<String, Object> status = service.getStatus(1L);
+        List<Map<String, Object>> providers = (List<Map<String, Object>>) status.get("providers");
+
+        assertThat(providers).isNotEmpty();
+        assertThat(providers).allSatisfy(p -> {
+            assertThat((List<String>) p.get("models")).isEmpty();
+            assertThat((List<String>) p.get("visibleModels")).isEmpty();
+            assertThat(p.get("hasKey")).isEqualTo(false);
+        });
+        assertThat(PresetProviders.ALL.values()).allSatisfy(p -> assertThat(p.seedModels()).isEmpty());
+    }
+
+    @Test
+    void clearKeyAlsoClearsCachedAndSelectedModels() {
+        ConnectionRepository.ProviderRow savedOpenAi = new ConnectionRepository.ProviderRow(
+                "OpenAI",
+                "OpenAI",
+                false,
+                false,
+                "https://api.openai.com/v1",
+                "https://platform.openai.com/api-keys",
+                List.of("gpt-5", "o4-mini"),
+                List.of("gpt-5"),
+                "enc-secret",
+                "sk-***1234",
+                "2026-12-18T00:00:00Z"
+        );
+        when(repository.getUserMeta(1L)).thenReturn(Map.of(
+                "active_provider_id", "OpenAI",
+                "active_model", "gpt-5"
+        ));
+        when(repository.listUserProviders(1L)).thenReturn(List.of(savedOpenAi));
+
+        service.clearProviderOrDelete(1L, "OpenAI", "clearKey");
+
+        ArgumentCaptor<ConnectionRepository.ProviderRow> captor = ArgumentCaptor.forClass(ConnectionRepository.ProviderRow.class);
+        verify(repository).upsertProvider(eq(1L), captor.capture());
+        ConnectionRepository.ProviderRow cleared = captor.getValue();
+        assertThat(cleared.encryptedApiKey()).isNull();
+        assertThat(cleared.keyHint()).isEmpty();
+        assertThat(cleared.verifiedAt()).isNull();
+        assertThat(cleared.models()).isEmpty();
+        assertThat(cleared.selectedModels()).isNull();
+        verify(repository).upsertUserMeta(eq(1L), eq("active_provider_id"), any());
+    }
+}

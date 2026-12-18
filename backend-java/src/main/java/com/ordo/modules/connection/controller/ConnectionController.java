@@ -2,7 +2,10 @@ package com.ordo.modules.connection.controller;
 
 import com.ordo.common.ApiException;
 import com.ordo.modules.connection.service.ConnectionService;
+import com.ordo.modules.connection.service.EmbeddingService;
 import com.ordo.security.AuthPrincipal;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -13,6 +16,7 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.math.BigDecimal;
+import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Set;
 
@@ -24,17 +28,33 @@ public class ConnectionController {
             "id", "name", "baseUrl", "apiKey", "custom", "noKeyNeeded",
             "syncModels", "activate", "selectedModels", "models"
     );
+    private static final Set<String> EMBEDDING_PROBE_KEYS = Set.of("mode", "providerId", "model", "requestedDimension");
+    private static final Set<String> EMBEDDING_SAVE_KEYS = Set.of("mode", "providerId", "model", "requestedDimension", "confirmReindex");
+    private static final Set<String> EMBEDDING_REINDEX_KEYS = Set.of("onlyFailed", "forceAll");
     private static final Set<String> LOG_STATUSES = Set.of("all", "success", "failed", "pending");
 
     private final ConnectionService connectionService;
+    private final EmbeddingService embeddingService;
 
     public ConnectionController(ConnectionService connectionService) {
         this.connectionService = connectionService;
+        this.embeddingService = null;
+    }
+
+    @Autowired
+    public ConnectionController(ConnectionService connectionService, ObjectProvider<EmbeddingService> embeddingServiceProvider) {
+        this.connectionService = connectionService;
+        this.embeddingService = embeddingServiceProvider == null ? null : embeddingServiceProvider.getIfAvailable();
     }
 
     @GetMapping("/status")
     public Map<String, Object> status(@AuthenticationPrincipal AuthPrincipal principal) {
-        return connectionService.getStatus(requireUserId(principal));
+        long userId = requireUserId(principal);
+        Map<String, Object> out = new LinkedHashMap<>(connectionService.getStatus(userId));
+        if (embeddingService != null) {
+            out.put("embedding", embeddingService.getEmbeddingStatus(userId));
+        }
+        return out;
     }
 
     @GetMapping("/balance")
@@ -96,7 +116,12 @@ public class ConnectionController {
         if (!Set.of("clearKey", "delete", "restore").contains(action)) {
             throw new ApiException(HttpStatus.BAD_REQUEST, "渠道删除或清密参数无效。");
         }
-        return connectionService.clearProviderOrDelete(requireUserId(principal), id.trim(), action);
+        long userId = requireUserId(principal);
+        Map<String, Object> out = new LinkedHashMap<>(connectionService.clearProviderOrDelete(userId, id.trim(), action));
+        if (embeddingService != null) {
+            out.put("embedding", embeddingService.getEmbeddingStatus(userId));
+        }
+        return out;
     }
 
     @PostMapping("/provider/sync")
@@ -151,6 +176,58 @@ public class ConnectionController {
             throw new ApiException(HttpStatus.BAD_REQUEST, "解锁参数无效。");
         }
         return connectionService.unlockStaleLock(requireUserId(principal));
+    }
+
+    @GetMapping("/embedding/status")
+    public Map<String, Object> embeddingStatus(@AuthenticationPrincipal AuthPrincipal principal) {
+        requireEmbeddingService();
+        return embeddingService.getEmbeddingStatus(requireUserId(principal));
+    }
+
+    @PostMapping("/embedding/probe")
+    public Map<String, Object> probeEmbedding(
+            @AuthenticationPrincipal AuthPrincipal principal,
+            @RequestBody(required = false) Map<String, Object> body
+    ) {
+        requireEmbeddingService();
+        assertAllowedKeys(body, EMBEDDING_PROBE_KEYS, "文本向量化探活参数无效。");
+        return embeddingService.probeEmbedding(requireUserId(principal), body);
+    }
+
+    @PostMapping("/embedding")
+    public Map<String, Object> saveEmbedding(
+            @AuthenticationPrincipal AuthPrincipal principal,
+            @RequestBody(required = false) Map<String, Object> body
+    ) {
+        requireEmbeddingService();
+        assertAllowedKeys(body, EMBEDDING_SAVE_KEYS, "文本向量化配置参数无效。");
+        long userId = requireUserId(principal);
+        Map<String, Object> res = embeddingService.saveEmbeddingConfig(userId, body);
+        if (Boolean.TRUE.equals(res.get("saved"))) {
+            Map<String, Object> merged = new LinkedHashMap<>(connectionService.getStatus(userId));
+            merged.putAll(res);
+            return merged;
+        }
+        return res;
+    }
+
+    @PostMapping("/embedding/reindex")
+    public Map<String, Object> reindexEmbedding(
+            @AuthenticationPrincipal AuthPrincipal principal,
+            @RequestBody(required = false) Map<String, Object> body
+    ) {
+        requireEmbeddingService();
+        Map<String, Object> safeBody = body == null ? Map.of() : body;
+        assertAllowedKeys(safeBody, EMBEDDING_REINDEX_KEYS, "向量重建参数无效。");
+        boolean onlyFailed = Boolean.TRUE.equals(safeBody.get("onlyFailed"));
+        boolean forceAll = Boolean.TRUE.equals(safeBody.get("forceAll"));
+        return embeddingService.triggerReindex(requireUserId(principal), onlyFailed, forceAll);
+    }
+
+    private void requireEmbeddingService() {
+        if (embeddingService == null) {
+            throw new ApiException(HttpStatus.SERVICE_UNAVAILABLE, "文本向量化配置服务未就绪。");
+        }
     }
 
     private static long requireUserId(AuthPrincipal principal) {

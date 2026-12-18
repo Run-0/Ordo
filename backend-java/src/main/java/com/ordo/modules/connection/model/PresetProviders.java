@@ -15,11 +15,30 @@ public final class PresetProviders {
 
     public static final String DEFAULT_API = "https://api.deepseek.com";
     public static final String DEFAULT_MODEL = "deepseek-chat";
+    public static final String BUILTIN_EMBEDDING_MODEL = "BAAI/bge-small-zh-v1.5";
+    public static final int BUILTIN_EMBEDDING_DIM = 512;
     public static final double MIN_ACCOUNT_BALANCE_CNY = 0.01;
 
     private static final Pattern NON_CHAT_MODEL_RE = Pattern.compile(
             "(?:^|[-_.:/])(asr|tts|voiceclone|voicedesign|embedding|rerank|whisper|dall-e|moderation|realtime|audio|speech|video|image)(?:$|[-_.:/])",
             Pattern.CASE_INSENSITIVE
+    );
+    private static final Pattern EMBEDDING_MODEL_RE = Pattern.compile(
+            "(?:^|[-_.:/])(embedding|embed|bge|m3e|e5|gte|bce|text-embedding|nomic-embed|mxbai-embed)(?:$|[-_.:/])",
+            Pattern.CASE_INSENSITIVE
+    );
+    private static final Pattern RERANK_MODEL_RE = Pattern.compile(
+            "(?:^|[-_.:/])(rerank|reranker)(?:$|[-_.:/])",
+            Pattern.CASE_INSENSITIVE
+    );
+
+    public static final Map<String, List<String>> RECOMMENDED_EMBEDDING_MODELS = Map.of(
+            "Qwen", List.of("text-embedding-v4", "text-embedding-v3"),
+            "SiliconFlow", List.of("BAAI/bge-m3", "BAAI/bge-large-zh-v1.5", "Pro/BAAI/bge-m3"),
+            "OpenAI", List.of("text-embedding-3-small", "text-embedding-3-large"),
+            "Zhipu", List.of("embedding-3", "embedding-2"),
+            "Gemini", List.of("gemini-embedding-001", "text-embedding-004"),
+            "Ollama", List.of("bge-m3", "nomic-embed-text", "mxbai-embed-large")
     );
 
     public record Preset(
@@ -40,31 +59,31 @@ public final class PresetProviders {
     static {
         Map<String, Preset> m = new LinkedHashMap<>();
         m.put("DeepSeek", new Preset("DeepSeek", "DeepSeek", "deepseek-chat",
-                List.of("deepseek-chat", "deepseek-reasoner"),
+                List.of(),
                 "https://api.deepseek.com", "/models", "https://platform.deepseek.com/api_keys", false, false));
         m.put("Qwen", new Preset("Qwen", "通义千问 Qwen", "qwen-plus",
-                List.of("qwen-plus", "qwen-max", "qwen-turbo"),
+                List.of(),
                 "https://dashscope.aliyuncs.com/compatible-mode/v1", "/models", "https://bailian.console.aliyun.com/", false, false));
         m.put("Kimi", new Preset("Kimi", "Kimi / 月之暗面", "kimi-latest",
-                List.of("moonshot-v1-8k", "kimi-latest"),
+                List.of(),
                 "https://api.moonshot.cn/v1", "/models", "https://platform.moonshot.cn/console/api-keys", false, false));
         m.put("Zhipu", new Preset("Zhipu", "智谱 GLM", "glm-4-plus",
-                List.of("glm-4-plus", "glm-4-air"),
+                List.of(),
                 "https://open.bigmodel.cn/api/paas/v4", "/models", "https://open.bigmodel.cn/", false, false));
         m.put("MiMo", new Preset("MiMo", "小米 MiMo", "mimo-v2.6-flash",
-                List.of("mimo-v2.6-flash", "mimo-v2.6-pro"),
+                List.of(),
                 "https://api.xiaomimimo.com/v1", "/models", "https://platform.xiaomimimo.com", false, false));
         m.put("SiliconFlow", new Preset("SiliconFlow", "硅基流动 SiliconFlow", "Qwen/Qwen2.5-72B-Instruct",
-                List.of("Qwen/Qwen2.5-72B-Instruct", "deepseek-ai/DeepSeek-V3", "deepseek-ai/DeepSeek-R1"),
+                List.of(),
                 "https://api.siliconflow.cn/v1", "/models", "https://cloud.siliconflow.cn/", false, false));
         m.put("OpenAI", new Preset("OpenAI", "OpenAI", "gpt-4o-mini",
-                List.of("gpt-4o-mini", "gpt-4o"),
+                List.of(),
                 "https://api.openai.com/v1", "/models", "https://platform.openai.com/api-keys", false, false));
         m.put("Gemini", new Preset("Gemini", "Google Gemini", "gemini-2.5-flash",
-                List.of("gemini-2.5-flash", "gemini-2.5-pro"),
+                List.of(),
                 "https://generativelanguage.googleapis.com/v1beta/openai", "/models", "https://aistudio.google.com/app/apikey", false, false));
         m.put("Ollama", new Preset("Ollama", "本地 Ollama", "qwen2.5:14b",
-                List.of("qwen2.5:14b", "deepseek-r1:14b"),
+                List.of(),
                 "http://127.0.0.1:11434/v1", "/models", "", true, false));
         m.put("Custom", new Preset("Custom", "自定义 OpenAI 兼容接口", "default",
                 List.of(), "", "/models", "", false, true));
@@ -115,6 +134,30 @@ public final class PresetProviders {
                 .filter(id -> !NON_CHAT_MODEL_RE.matcher(id).find())
                 .toList();
         return (!chatOnly.isEmpty() && chatOnly.size() < list.size()) ? new ArrayList<>(chatOnly) : null;
+    }
+
+    public static boolean isLikelyEmbeddingModel(String modelId) {
+        if (modelId == null || modelId.isBlank()) {
+            return false;
+        }
+        String trimmed = modelId.trim();
+        if (RERANK_MODEL_RE.matcher(trimmed).find()) {
+            return false;
+        }
+        return EMBEDDING_MODEL_RE.matcher(trimmed).find();
+    }
+
+    public static List<String> filterEmbeddingCandidateModels(String providerId, List<String> catalog) {
+        Set<String> out = new LinkedHashSet<>();
+        for (String id : normalizeModelsList(catalog)) {
+            if (isLikelyEmbeddingModel(id)) {
+                out.add(id);
+            }
+        }
+        List<String> recommended = providerId == null ? List.of()
+                : RECOMMENDED_EMBEDDING_MODELS.getOrDefault(providerId, List.of());
+        out.addAll(recommended);
+        return new ArrayList<>(out);
     }
 
     public static void validateKeyFormat(String providerId, String apiKey) {

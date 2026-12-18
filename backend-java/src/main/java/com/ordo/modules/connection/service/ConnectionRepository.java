@@ -175,7 +175,7 @@ public class ConnectionRepository {
         Map<String, Object> todayRow = jdbcTemplate.queryForMap(
                 """
                 SELECT
-                    COALESCE(SUM(CASE WHEN status = 'success' THEN estimated_cny ELSE 0 END), 0) AS spent,
+                    COALESCE(SUM(CASE WHEN status = 'success' AND COALESCE(task_label, '') NOT LIKE 'embedding_%' THEN estimated_cny ELSE 0 END), 0) AS spent,
                     COUNT(*) AS attempts,
                     COALESCE(SUM(total_tokens), 0) AS tokens
                 FROM ai_usage_logs
@@ -219,11 +219,104 @@ public class ConnectionRepository {
 
     public BigDecimal getTodaySpentCny(long userId, String dayKey) {
         BigDecimal val = jdbcTemplate.queryForObject(
-                "SELECT COALESCE(SUM(CASE WHEN status = 'success' THEN estimated_cny ELSE 0 END), 0) FROM ai_usage_logs WHERE user_id = ? AND day_key = ?",
+                "SELECT COALESCE(SUM(CASE WHEN status = 'success' AND COALESCE(task_label, '') NOT LIKE 'embedding_%' THEN estimated_cny ELSE 0 END), 0) FROM ai_usage_logs WHERE user_id = ? AND day_key = ?",
                 BigDecimal.class,
                 userId, dayKey
         );
         return val == null ? BigDecimal.ZERO : val;
+    }
+
+    public Map<String, Object> getSourceIndexStats(long userId, String expectedModel) {
+        return getSourceIndexStats(userId, expectedModel, 0);
+    }
+
+    public Map<String, Object> getSourceIndexStats(long userId, String expectedModel, int expectedDim) {
+        String cleanExpected = expectedModel == null ? "" : expectedModel.trim();
+        Map<String, Object> counts = jdbcTemplate.queryForMap(
+                """
+                SELECT
+                    COUNT(*) AS total_sources,
+                    COALESCE(SUM(CASE WHEN index_status = 'indexed' AND COALESCE(embedding_model, '') = ? AND (? <= 0 OR COALESCE(embedding_dim, 0) = ?) THEN 1 ELSE 0 END), 0) AS synced_sources,
+                    COALESCE(SUM(CASE WHEN index_status = 'pending' THEN 1 ELSE 0 END), 0) AS pending_sources,
+                    COALESCE(SUM(CASE WHEN index_status = 'failed' THEN 1 ELSE 0 END), 0) AS failed_sources,
+                    COALESCE(SUM(CASE WHEN index_status = 'indexed' AND (COALESCE(embedding_model, '') <> ? OR (? > 0 AND COALESCE(embedding_dim, 0) <> ?)) THEN 1 ELSE 0 END), 0) AS stale_sources
+                FROM sources
+                WHERE user_id = ?
+                """,
+                cleanExpected, expectedDim, expectedDim, cleanExpected, expectedDim, expectedDim, userId
+        );
+        List<Map<String, Object>> failedItems = jdbcTemplate.query(
+                """
+                SELECT id, title, index_error
+                FROM sources
+                WHERE user_id = ? AND index_status = 'failed'
+                ORDER BY created_at DESC
+                LIMIT 5
+                """,
+                (rs, i) -> {
+                    Map<String, Object> item = new LinkedHashMap<>();
+                    item.put("id", rs.getString("id"));
+                    item.put("title", rs.getString("title"));
+                    String err = rs.getString("index_error");
+                    item.put("error", err == null ? "" : err);
+                    return item;
+                },
+                userId
+        );
+
+        Map<String, Object> stats = new LinkedHashMap<>();
+        stats.put("totalSources", ((Number) counts.get("total_sources")).intValue());
+        stats.put("syncedSources", ((Number) counts.get("synced_sources")).intValue());
+        stats.put("pendingSources", ((Number) counts.get("pending_sources")).intValue());
+        stats.put("failedSources", ((Number) counts.get("failed_sources")).intValue());
+        stats.put("staleSources", ((Number) counts.get("stale_sources")).intValue());
+        stats.put("failedItems", failedItems);
+        return stats;
+    }
+
+    public int markAllSourcesPending(long userId) {
+        return jdbcTemplate.update(
+                "UPDATE sources SET index_status = 'pending', index_error = NULL WHERE user_id = ?",
+                userId
+        );
+    }
+
+    public int markStaleOrFailedSourcesPending(long userId, String expectedModel, boolean onlyFailed) {
+        return markStaleOrFailedSourcesPending(userId, expectedModel, 0, onlyFailed);
+    }
+
+    public int markStaleOrFailedSourcesPending(long userId, String expectedModel, int expectedDim, boolean onlyFailed) {
+        if (onlyFailed) {
+            return jdbcTemplate.update(
+                    "UPDATE sources SET index_status = 'pending', index_error = NULL WHERE user_id = ? AND index_status = 'failed'",
+                    userId
+            );
+        }
+        String cleanExpected = expectedModel == null ? "" : expectedModel.trim();
+        return jdbcTemplate.update(
+                "UPDATE sources SET index_status = 'pending', index_error = NULL WHERE user_id = ? AND (index_status <> 'indexed' OR COALESCE(embedding_model, '') <> ? OR (? > 0 AND COALESCE(embedding_dim, 0) <> ?))",
+                userId, cleanExpected, expectedDim, expectedDim
+        );
+    }
+
+    public List<String> listSourceIdsNeedingIndex(long userId, String expectedModel, boolean onlyFailed) {
+        return listSourceIdsNeedingIndex(userId, expectedModel, 0, onlyFailed);
+    }
+
+    public List<String> listSourceIdsNeedingIndex(long userId, String expectedModel, int expectedDim, boolean onlyFailed) {
+        if (onlyFailed) {
+            return jdbcTemplate.queryForList(
+                    "SELECT id FROM sources WHERE user_id = ? AND index_status = 'failed' ORDER BY created_at ASC",
+                    String.class,
+                    userId
+            );
+        }
+        String cleanExpected = expectedModel == null ? "" : expectedModel.trim();
+        return jdbcTemplate.queryForList(
+                "SELECT id FROM sources WHERE user_id = ? AND (index_status <> 'indexed' OR COALESCE(embedding_model, '') <> ? OR (? > 0 AND COALESCE(embedding_dim, 0) <> ?)) ORDER BY created_at ASC",
+                String.class,
+                userId, cleanExpected, expectedDim, expectedDim
+        );
     }
 
     public List<Map<String, Object>> listUsageLogs(long userId, int limit, String statusFilter) {

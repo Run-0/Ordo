@@ -53,6 +53,7 @@ class PlanState(TypedDict, total=False):
     user_payload: str
     llm_raw_result: dict[str, Any]
     llm_meta: dict[str, Any]
+    embedding_provider: Any
     output: dict[str, Any]
 
 
@@ -73,7 +74,11 @@ def _prepare_and_sync_node(state: PlanState) -> PlanState:
     if state.get("sync_db") and isinstance(user_id, int) and user_id > 0:
         try:
             with get_connection() as conn:
-                ensure_sources_indexed(conn, user_id=user_id)
+                ensure_sources_indexed(
+                    conn,
+                    user_id=user_id,
+                    provider=state.get("embedding_provider"),
+                )
         except Exception as exc:
             logger.warning("plan_graph ensure_sources_indexed skipped: %s", exc)
 
@@ -617,6 +622,7 @@ async def run_plan_workflow(
     unused_only: bool = False,
     user_id: int | None = None,
     sync_db: bool = False,
+    embedding_provider: Any = None,
 ) -> dict[str, Any]:
     final_state = await PLAN_GRAPH.ainvoke(
         {
@@ -629,6 +635,7 @@ async def run_plan_workflow(
             "allow_weak_evidence": allow_weak_evidence,
             "unused_only": unused_only,
             "llm_client": llm_client,
+            "embedding_provider": embedding_provider,
         }
     )
     return final_state["output"]

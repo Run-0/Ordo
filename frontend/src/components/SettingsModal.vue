@@ -62,6 +62,7 @@
         <SettingsPrefsPane v-show="activeTab === 'prefs'" :wb="wb" />
         <SettingsProfilePane v-show="activeTab === 'profile'" :wb="wb" />
         <SettingsAiPane v-show="activeTab === 'ai'" :wb="wb" />
+        <SettingsEmbeddingPane v-show="activeTab === 'embedding'" :wb="wb" />
         <SettingsLogsPane v-show="activeTab === 'logs'" :wb="wb" />
         <SettingsArchivedPane v-show="activeTab === 'archived'" :wb="wb" />
         <SettingsAccountPane v-show="activeTab === 'account'" :wb="wb" />
@@ -77,6 +78,7 @@ import { useLiquidNavPill } from '../composables/useLiquidNavPill.js';
 import SettingsPrefsPane from './settings/SettingsPrefsPane.vue';
 import SettingsProfilePane from './settings/SettingsProfilePane.vue';
 import SettingsAiPane from './settings/SettingsAiPane.vue';
+import SettingsEmbeddingPane from './settings/SettingsEmbeddingPane.vue';
 import SettingsLogsPane from './settings/SettingsLogsPane.vue';
 import SettingsArchivedPane from './settings/SettingsArchivedPane.vue';
 import SettingsAccountPane from './settings/SettingsAccountPane.vue';
@@ -115,6 +117,10 @@ const tabMeta = computed(() => ({
     label: props.wb.l('模型与连接', 'Models & Connections'),
     desc: props.wb.l('配置模型渠道、密钥与每日费用上限。', 'Manage API providers, keys, visible models, and daily cost limits.'),
   },
+  embedding: {
+    label: props.wb.l('文本向量化', 'Text Embeddings'),
+    desc: props.wb.l('配置知识库语义检索使用的向量化模型与维度。', 'Configure the embedding model and vector dimension for knowledge retrieval.'),
+  },
   logs: {
     label: props.wb.l('运行记录', 'Usage Logs'),
     desc: props.wb.l('模型调用用量与估算费用记录。', 'Inspect AI calls, token usage, latency, and estimated cost.'),
@@ -145,6 +151,7 @@ const navGroups = computed(() => [
     title: 'AI',
     items: [
       { key: 'ai', label: props.wb.l('模型与连接', 'Models & API') },
+      { key: 'embedding', label: props.wb.l('文本向量化', 'Text Embeddings') },
       { key: 'logs', label: props.wb.l('运行记录', 'Usage Logs') },
     ],
   },

@@ -9,11 +9,13 @@ import com.ordo.guard.AiConcurrencyLockService;
 import com.ordo.guard.AiDailyBudgetService;
 import com.ordo.modules.connection.service.ConnectionRepository;
 import com.ordo.modules.connection.service.ConnectionService;
+import com.ordo.modules.connection.service.EmbeddingService;
 import com.ordo.modules.item.service.ItemService;
 import com.ordo.modules.workspace.repository.WorkspaceRepository;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.slf4j.MDC;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.codec.ServerSentEvent;
@@ -55,6 +57,12 @@ public class AiStreamingService {
     private final OrdoProperties properties;
     private final ObjectMapper objectMapper;
     private final Executor aiSseExecutor;
+    private EmbeddingService embeddingService;
+
+    @Autowired(required = false)
+    public void setEmbeddingService(EmbeddingService embeddingService) {
+        this.embeddingService = embeddingService;
+    }
 
     public AiStreamingService(
             ConnectionService connectionService,
@@ -112,6 +120,10 @@ public class AiStreamingService {
         payload.put("userId", userId);
         payload.put("syncDb", true);
         payload.put("llmConfig", session.llmConfigMap());
+        Map<String, Object> embeddingPayload = resolveEmbeddingPayloadSafe(userId);
+        if (embeddingPayload != null) {
+            payload.put("embeddingConfig", embeddingPayload);
+        }
         payload.put("state", beforeState);
         payload.put("item", item);
         payload.put("allowWeakEvidence", allowWeakEvidence);
@@ -563,11 +575,24 @@ public class AiStreamingService {
                     ttftMs,
                     latencyMs
             );
-            if ("success".equals(status) && estCny.signum() > 0) {
+            boolean isEmbeddingLog = label != null && label.startsWith("embedding_");
+            if (!isEmbeddingLog && "success".equals(status) && estCny.signum() > 0) {
                 totalSuccessCny = totalSuccessCny.add(estCny);
             }
         }
         return totalSuccessCny;
+    }
+
+    private Map<String, Object> resolveEmbeddingPayloadSafe(long userId) {
+        if (embeddingService == null) {
+            return null;
+        }
+        try {
+            return embeddingService.resolveInternalPayload(userId);
+        } catch (Exception ex) {
+            log.warn("Failed to resolve embeddingConfig for draft userId={}, degrading to default: {}", userId, ex.getMessage());
+            return null;
+        }
     }
 
     private void sendSseEventAndComplete(SseEmitter emitter, String eventName, Object payload) {

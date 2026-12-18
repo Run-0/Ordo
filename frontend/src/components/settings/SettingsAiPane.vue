@@ -46,8 +46,6 @@
                   {{ wb.l('应用', 'Apply') }}
                 </n-button>
               </div>
-              <p v-if="guardFeedback && !guardError" id="guard-feedback" style="font-size:12px;color:var(--ok-text);margin:2px 0 0;">{{ guardFeedback }}</p>
-              <p v-if="guardError" id="guard-error" class="form-error" role="alert">{{ guardError }}</p>
             </div>
 
             <form id="ai-key-form" style="display:flex;flex-direction:column;gap:14px;" @submit.prevent="submitProvider(true, false, 'save')">
@@ -284,7 +282,9 @@
                     <p v-else class="muted-label" style="margin:8px 0;font-size:12.5px;">
                       {{ catalogModelsDraft.length
                         ? wb.l('没有匹配的模型名称。', 'No matching models.')
-                        : wb.l('暂无拉取到的模型，可先点击「测试连通并同步模型」或在下方手动添加。', 'No models yet. Test & Sync or add a model ID below.') }}
+                        : (currentProvider.hasKey || currentProvider.noKeyNeeded
+                          ? wb.l('暂无拉取到的模型，可先点击「测试连通并同步模型」或在下方手动添加。', 'No models yet. Test & Sync or add a model ID below.')
+                          : wb.l('请先填写 API Key 并点击「测试连通并同步模型」实时拉取最新模型，也可在下方手动输入模型 ID 添加。', 'Enter an API key and click Test & Sync to fetch live models, or add a model ID below.')) }}
                     </p>
 
                     <div class="model-picker-custom-add">
@@ -309,28 +309,6 @@
                 </n-popover>
                 <p v-if="modelSelectionHint" class="muted-label" style="margin-top:4px;">{{ modelSelectionHint }}</p>
               </div>
-
-              <n-alert
-                v-if="aiError"
-                id="ai-key-feedback"
-                type="error"
-                role="alert"
-                :title="aiFeedback?.title || wb.l('操作失败，未覆盖原有配置', 'Action failed; previous config preserved')"
-                closable
-                @close="clearAiFeedback"
-              >
-                {{ aiError }}
-              </n-alert>
-              <n-alert
-                v-else-if="aiFeedback"
-                id="ai-connect-feedback"
-                :type="aiFeedback.type"
-                :title="aiFeedback.title"
-                closable
-                @close="clearAiFeedback"
-              >
-                {{ aiFeedback.detail }}
-              </n-alert>
 
               <div class="ios-header-row" style="justify-content:flex-end;gap:8px;flex-wrap:wrap;">
                 <n-button id="cancel-ai-key-btn" quaternary @click="cancelAiKey">{{ wb.l('关闭', 'Close') }}</n-button>
@@ -470,14 +448,23 @@ const filteredCatalogModels = computed(() => {
 });
 
 const modelCountLabel = computed(() => {
-  if (!catalogModelsDraft.value.length) return '暂未拉取模型';
-  if (savingModels.value) return '正在保存模型选择…';
-  return `工作区显示 ${checkedModelsList.value.length} / ${catalogModelsDraft.value.length} 个`;
+  if (!catalogModelsDraft.value.length) {
+    return (currentProvider.value.hasKey || currentProvider.value.noKeyNeeded)
+      ? props.wb.l('暂未拉取模型', 'No models synced')
+      : props.wb.l('填 Key 后同步模型', 'Sync after adding key');
+  }
+  if (savingModels.value) return props.wb.l('正在保存模型选择…', 'Saving model selection…');
+  return props.wb.l(
+    `工作区显示 ${checkedModelsList.value.length} / ${catalogModelsDraft.value.length} 个`,
+    `${checkedModelsList.value.length} / ${catalogModelsDraft.value.length} visible`,
+  );
 });
 
 const modelTriggerSummary = computed(() => {
   if (!catalogModelsDraft.value.length) {
-    return '暂未拉取模型（请先测试连通或手动添加）';
+    return (currentProvider.value.hasKey || currentProvider.value.noKeyNeeded)
+      ? props.wb.l('暂未拉取模型（点「测试连通并同步模型」拉取或点击手动添加）', 'No models yet (Test & Sync or add manually)')
+      : props.wb.l('填写 API Key 后点「测试连通并同步模型」拉取最新模型，或点击手动添加', 'Add API key then Test & Sync, or click to add manually');
   }
   if (selectedModelsDraft.value === null || allModelsChecked.value) {
     return `全部 ${catalogModelsDraft.value.length} 个模型（点击勾选筛选）`;
@@ -691,7 +678,11 @@ function onGuardInputBlur() {
       const nextLimit = parseValidDailyLimit(dailyUnlimited.value);
       await persistGuardRequest(nextLimit, { showToast: false });
     } catch (error) {
-      guardError.value = error?.message || '保存每日防刷上限失败。';
+      props.wb.notify({
+        type: 'error',
+        title: '保存每日防刷上限失败',
+        content: error?.message || '',
+      });
     }
   }, 160);
 }
@@ -872,34 +863,30 @@ function submitProvider(syncModels = true, activate = false, mode = syncModels ?
         : '';
 
       if (res?.syncWarning) {
-        aiFeedback.value = {
+        props.wb.notify({
           type: 'warning',
           title: `渠道「${cur.name}」配置已保存（${elapsedMs}ms），但未拉取到模型列表`,
-          detail: res.syncWarning,
-        };
-        props.wb.showToast(res.syncWarning);
+          content: res.syncWarning,
+        });
       } else if (count > 0) {
-        aiFeedback.value = {
+        props.wb.notify({
           type: 'success',
           title: `连通测试成功（${elapsedMs}ms）· 「${cur.name}」已就绪`,
-          detail: `已从接口同步 ${count} 个模型${balanceNote}；当前工作区可见 ${visibleCount} 个模型（可在上方复选框筛选）。`,
-        };
-        props.wb.showToast(`连通成功，已同步 ${count} 个模型`);
+          content: `已从接口同步 ${count} 个模型${balanceNote}；当前工作区可见 ${visibleCount} 个模型（可在上方复选框筛选）。`,
+        });
       } else {
-        aiFeedback.value = {
+        props.wb.notify({
           type: 'success',
           title: `「${cur.name}」配置已保存（${elapsedMs}ms）`,
-          detail: `凭据与接口配置已生效${balanceNote}，当前工作区可见 ${visibleCount} 个模型。`,
-        };
-        props.wb.showToast(`已保存「${cur.name}」配置`);
+          content: `凭据与接口配置已生效${balanceNote}，当前工作区可见 ${visibleCount} 个模型。`,
+        });
       }
     } catch (error) {
-      aiFeedback.value = {
+      props.wb.notify({
         type: 'error',
         title: mode === 'test' ? '连通测试失败，未覆盖原有配置' : '保存渠道配置失败',
-        detail: error?.message || '请检查接口地址与 API Key 后重试。',
-      };
-      throw error;
+        content: error?.message || '请检查接口地址与 API Key 后重试。',
+      });
     } finally {
       aiPendingAction.value = '';
     }
@@ -947,20 +934,31 @@ async function restorePresetProvider(preset) {
 
 async function removeCurrentProvider(action) {
   const cur = currentProvider.value;
+  const emb = props.wb.connectionData.value?.embedding;
+  const usedByEmbedding = emb?.mode === 'custom' && emb?.providerId === cur.id;
+  const embExtraZh = usedByEmbedding
+    ? `注意：该渠道当前正用于文本向量化（${emb.model}），操作后外部向量化将暂停，可在「文本向量化」页面一键切回内置免费模型。`
+    : '';
+  const embExtraEn = usedByEmbedding
+    ? ` Note: this provider is currently bound for text embeddings (${emb.model}); you can switch back to the built-in model in Text Embeddings.`
+    : '';
   const ok = await props.wb.confirmAction(
     action === 'delete'
       ? {
           title: props.wb.l('删除供应商渠道', 'Delete Provider'),
           content: props.wb.l(
-            `确定删除「${cur.name}」吗？该渠道及已保存的 API Key 将一并删除，后续重新添加需重新填写密钥。`,
-            `Delete "${cur.name}"? Its saved API key will be permanently removed.`,
+            `确定删除「${cur.name}」吗？该渠道及已保存的 API Key 将一并删除，后续重新添加需重新填写密钥。${embExtraZh}`,
+            `Delete "${cur.name}"? Its saved API key will be permanently removed.${embExtraEn}`,
           ),
           positiveText: props.wb.l('确认删除', 'Delete'),
           type: 'error',
         }
       : {
           title: props.wb.l('清除渠道密钥', 'Clear API Key'),
-          content: props.wb.l(`确定清除「${cur.name}」的 API Key 吗？`, `Clear saved API key for "${cur.name}"?`),
+          content: props.wb.l(
+            `确定清除「${cur.name}」的 API Key 吗？${embExtraZh}`,
+            `Clear saved API key for "${cur.name}"?${embExtraEn}`,
+          ),
           positiveText: props.wb.l('确认清除', 'Clear'),
           type: 'error',
         },

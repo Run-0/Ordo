@@ -39,6 +39,7 @@ class DiagnoseState(TypedDict, total=False):
     trend_hint: Any
     focus: Any
     llm_client: Any
+    embedding_provider: Any
     combined_question: str
     report_summary: dict[str, Any]
     pool: list[dict[str, Any]]
@@ -84,7 +85,11 @@ def _build_isolated_diagnose_context_node(state: DiagnoseState) -> DiagnoseState
     if state.get("sync_db") and isinstance(user_id, int) and user_id > 0:
         try:
             with get_connection() as conn:
-                ensure_sources_indexed(conn, user_id=user_id)
+                ensure_sources_indexed(
+                    conn,
+                    user_id=user_id,
+                    provider=state.get("embedding_provider"),
+                )
         except Exception as exc:
             logger.warning("diagnose_graph ensure_sources_indexed skipped: %s", exc)
 
@@ -577,6 +582,7 @@ async def run_diagnose_workflow(
     focus: Any = "",
     user_id: int | None = None,
     sync_db: bool = False,
+    embedding_provider: Any = None,
 ) -> dict[str, Any]:
     final_state = await DIAGNOSE_GRAPH.ainvoke(
         {
@@ -587,6 +593,7 @@ async def run_diagnose_workflow(
             "trend_hint": trend_hint,
             "focus": focus,
             "llm_client": llm_client,
+            "embedding_provider": embedding_provider,
         }
     )
     return final_state["output"]

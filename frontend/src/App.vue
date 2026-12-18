@@ -5,6 +5,8 @@
     :locale="wb.isEn.value ? enUS : zhCN"
     :date-locale="wb.isEn.value ? dateEnUS : dateZhCN"
   >
+    <n-notification-provider placement="top-right" :max="4">
+      <NotificationBridge :wb="wb" />
     <!-- 仅在开启液态玻璃时挂载 @wxperia/liquid-glass-vue 按键折射滤镜 -->
     <LiquidGlassStage v-if="wb.prefs.liquidGlass" />
     <a class="skip-link" href="#main-content">{{ wb.l('跳到主要内容', 'Skip to main content') }}</a>
@@ -109,14 +111,16 @@
         {{ wb.toast.message }}
       </div>
     </div>
+    </n-notification-provider>
   </n-config-provider>
 </template>
 
 <script setup>
 import { computed, onMounted, onBeforeUnmount } from 'vue';
-import { NConfigProvider, NSpin, NButton, NModal, darkTheme, zhCN, dateZhCN, enUS, dateEnUS } from 'naive-ui';
+import { NConfigProvider, NNotificationProvider, NSpin, NButton, NModal, darkTheme, zhCN, dateZhCN, enUS, dateEnUS } from 'naive-ui';
 import { buildThemeOverrides } from './theme.js';
 import { useWorkbench } from './composables/useWorkbench.js';
+import NotificationBridge from './components/NotificationBridge.vue';
 import SidebarNav from './components/SidebarNav.vue';
 import LiquidGlassStage from './components/LiquidGlassStage.vue';
 import AuthPage from './components/AuthPage.vue';

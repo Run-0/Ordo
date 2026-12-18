@@ -9,6 +9,7 @@ import com.ordo.guard.AiConcurrencyLockService;
 import com.ordo.guard.AiDailyBudgetService;
 import com.ordo.modules.connection.service.ConnectionRepository;
 import com.ordo.modules.connection.service.ConnectionService;
+import com.ordo.modules.connection.service.EmbeddingService;
 import com.ordo.modules.item.service.ItemService;
 import com.ordo.modules.report.service.ReportService;
 import com.ordo.modules.workspace.model.WorkspaceValidation;
@@ -44,6 +45,12 @@ public class AiWorkflowService {
     private final ReportService reportService;
     private final OrdoProperties properties;
     private final ObjectMapper objectMapper;
+    private EmbeddingService embeddingService;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setEmbeddingService(EmbeddingService embeddingService) {
+        this.embeddingService = embeddingService;
+    }
 
     public AiWorkflowService(
             ConnectionService connectionService,
@@ -105,6 +112,10 @@ public class AiWorkflowService {
             payload.put("userId", userId);
             payload.put("syncDb", true);
             payload.put("llmConfig", llmConfig);
+            Map<String, Object> embPayload = resolveEmbeddingPayloadSafe(userId);
+            if (embPayload != null) {
+                payload.put("embeddingConfig", embPayload);
+            }
             payload.put("state", stateSnapshot);
             payload.put("remainingMinutes", remainingMinutes);
             payload.put("count", finalCount);
@@ -176,6 +187,10 @@ public class AiWorkflowService {
             payload.put("userId", userId);
             payload.put("syncDb", true);
             payload.put("llmConfig", llmConfig);
+            Map<String, Object> embPayload = resolveEmbeddingPayloadSafe(userId);
+            if (embPayload != null) {
+                payload.put("embeddingConfig", embPayload);
+            }
             payload.put("state", stateSnapshot);
             payload.put("question", question == null ? "" : question);
             payload.put("trendHint", trendHint == null ? "" : trendHint);
@@ -448,11 +463,23 @@ public class AiWorkflowService {
                     ttftMs,
                     latencyMs
             );
-            if ("success".equals(status) && estCny.signum() > 0) {
+            boolean isEmbeddingLog = label != null && label.startsWith("embedding_");
+            if (!isEmbeddingLog && "success".equals(status) && estCny.signum() > 0) {
                 totalSuccessCny = totalSuccessCny.add(estCny);
             }
         }
         return totalSuccessCny;
+    }
+
+    private Map<String, Object> resolveEmbeddingPayloadSafe(long userId) {
+        if (embeddingService == null) {
+            return null;
+        }
+        try {
+            return embeddingService.resolveInternalPayload(userId);
+        } catch (Exception ex) {
+            return null;
+        }
     }
 
     @SuppressWarnings("unchecked")

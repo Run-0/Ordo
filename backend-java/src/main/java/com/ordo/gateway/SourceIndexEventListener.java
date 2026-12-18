@@ -1,10 +1,12 @@
 package com.ordo.gateway;
 
 import com.ordo.common.TraceIdFilter;
+import com.ordo.modules.connection.service.EmbeddingService;
 import com.ordo.modules.workspace.event.SourceIndexRequestedEvent;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.slf4j.MDC;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.scheduling.annotation.Async;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.event.TransactionPhase;
@@ -23,9 +25,16 @@ public class SourceIndexEventListener {
     private static final Logger log = LoggerFactory.getLogger(SourceIndexEventListener.class);
 
     private final PythonRagClient pythonRagClient;
+    private final EmbeddingService embeddingService;
 
     public SourceIndexEventListener(PythonRagClient pythonRagClient) {
+        this(pythonRagClient, null);
+    }
+
+    @Autowired
+    public SourceIndexEventListener(PythonRagClient pythonRagClient, EmbeddingService embeddingService) {
         this.pythonRagClient = pythonRagClient;
+        this.embeddingService = embeddingService;
     }
 
     @Async("ragIndexExecutor")
@@ -40,8 +49,23 @@ public class SourceIndexEventListener {
         if (generated) {
             MDC.put(TraceIdFilter.TRACE_ID_MDC_KEY, traceId);
         }
+        EmbeddingService.ResolvedEmbeddingConfig embCfg = null;
+        long startedNs = System.nanoTime();
         try {
-            Map<String, Object> result = pythonRagClient.indexSource(event.userId(), event.sourceId(), traceId);
+            Map<String, Object> result;
+            if (embeddingService != null) {
+                embCfg = embeddingService.resolveActiveEmbeddingConfig(event.userId());
+                Map<String, Object> embPayload = embeddingService.resolveInternalPayload(event.userId());
+                if (embPayload != null) {
+                    result = pythonRagClient.indexSource(event.userId(), event.sourceId(), embPayload, traceId);
+                } else {
+                    result = pythonRagClient.indexSource(event.userId(), event.sourceId(), traceId);
+                }
+                int elapsedMs = (int) Math.max(1L, (System.nanoTime() - startedNs) / 1_000_000L);
+                embeddingService.recordSingleSourceIndexUsage(event.userId(), embCfg, result, traceId, true, null, elapsedMs);
+            } else {
+                result = pythonRagClient.indexSource(event.userId(), event.sourceId(), traceId);
+            }
             log.info(
                     "Async RAG index succeeded action={} userId={} sourceId={} status={} children={}",
                     event.action(),
@@ -51,6 +75,10 @@ public class SourceIndexEventListener {
                     result != null ? result.get("childCount") : "unknown"
             );
         } catch (Exception ex) {
+            if (embeddingService != null && embCfg != null && "custom".equals(embCfg.mode())) {
+                int elapsedMs = (int) Math.max(1L, (System.nanoTime() - startedNs) / 1_000_000L);
+                embeddingService.recordSingleSourceIndexUsage(event.userId(), embCfg, null, traceId, false, ex.getMessage(), elapsedMs);
+            }
             log.warn(
                     "Async RAG index failed (will fall back to on-demand indexing) action={} userId={} sourceId={} error={}",
                     event.action(),

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import logging
-from typing import Sequence
+from typing import Any, Sequence
 
 from psycopg import Connection
 
@@ -13,6 +13,9 @@ from app.rag.embeddings import EmbeddingProvider, get_embedding_provider
 from app.rag.indexer import ensure_sources_indexed
 
 logger = logging.getLogger("ordo.rag.hybrid_search")
+
+# Dimensions with dedicated partial HNSW expression indexes in V2__flexible_embedding_vectors.sql
+HNSW_INDEXED_DIMS = (512, 1024, 1536)
 
 
 @dataclass(frozen=True)
@@ -75,6 +78,9 @@ class HybridSearchResult:
     vector_count: int
     synced_source_ids: list[str]
     hits: list[ParentSearchHit]
+    embedding_dim: int = 0
+    embedding_fallback_reason: str = ""
+    embedding_usage: dict[str, Any] | None = None
 
 
 def reciprocal_rank_fusion(
@@ -224,10 +230,27 @@ def _search_vector_children(
     source_ids: Sequence[str] | None,
     kind: str | None,
     limit: int,
+    embedding_model: str | None = None,
+    embedding_dim: int | None = None,
 ) -> list[ChildCandidate]:
+    vec_dim = int(embedding_dim) if (embedding_dim and embedding_dim > 0) else len(query_vector)
+    if vec_dim <= 0:
+        return []
     vec_literal = format_pgvector(query_vector)
     clauses, filter_params = _build_filter_clauses(user_id, source_ids, kind)
     clauses.append("c.embedding IS NOT NULL")
+    clauses.append("c.embedding_dim = %s")
+    filter_params.append(vec_dim)
+    if embedding_model:
+        clauses.append("c.embedding_model = %s")
+        filter_params.append(embedding_model)
+
+    # Match the partial HNSW expression index definition for common dimensions.
+    if vec_dim in HNSW_INDEXED_DIMS:
+        dist_expr = f"(c.embedding::vector({vec_dim})) <=> %s::vector({vec_dim})"
+    else:
+        dist_expr = "c.embedding <=> %s::vector"
+
     sql = f"""
         SELECT
             c.id,
@@ -238,11 +261,11 @@ def _search_vector_children(
             s.source_type,
             c.section_title,
             c.content,
-            1.0 - (c.embedding <=> %s::vector) AS vec_score
+            1.0 - ({dist_expr}) AS vec_score
         FROM source_chunks c
         JOIN sources s ON s.user_id = c.user_id AND s.id = c.source_id
         WHERE {' AND '.join(clauses)}
-        ORDER BY c.embedding <=> %s::vector ASC, c.id ASC
+        ORDER BY {dist_expr} ASC, c.id ASC
         LIMIT %s
     """
     params = [vec_literal, *filter_params, vec_literal, limit]
@@ -344,11 +367,18 @@ def hybrid_search(
 
     vector_hits: list[ChildCandidate] = []
     embedding_used = False
+    embedding_dim = active_provider.dimension if active_provider.enabled else 0
+    fallback_reason = ""
+    embedding_usage: dict[str, Any] | None = None
     if active_provider.enabled and clean_query:
         try:
+            active_provider.last_usage = None
             q_vec = active_provider.embed_query(clean_query)
+            if active_provider.provider_name == "openai_compatible" and active_provider.last_usage is not None:
+                embedding_usage = active_provider.last_usage.to_dict()
             if q_vec is not None:
                 embedding_used = True
+                embedding_dim = len(q_vec)
                 vector_hits = _search_vector_children(
                     conn,
                     user_id=user_id,
@@ -356,8 +386,11 @@ def hybrid_search(
                     source_ids=source_ids,
                     kind=kind,
                     limit=candidate_k,
+                    embedding_model=active_provider.model_name,
+                    embedding_dim=embedding_dim,
                 )
         except Exception as exc:
+            fallback_reason = str(exc)[:300]
             logger.warning("Vector search degraded to BM25-only: %s", exc)
 
     fused = reciprocal_rank_fusion(bm25_hits, vector_hits, k=settings.rag_rrf_k)
@@ -399,4 +432,7 @@ def hybrid_search(
         vector_count=len(vector_hits),
         synced_source_ids=synced_ids,
         hits=parent_hits,
+        embedding_dim=embedding_dim,
+        embedding_fallback_reason=fallback_reason,
+        embedding_usage=embedding_usage,
     )

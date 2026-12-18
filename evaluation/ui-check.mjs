@@ -227,7 +227,10 @@ function buildBrowserScript({ emailA, emailB, mockLlmBaseUrl }) {
         setVal('#ai-key-input', 'sk-ui-mock-local-key-0001');
         $('#test-sync-provider-btn').click();
         await waitIdle();
-        await waitFor(() => shown($('#ai-connect-feedback')) && $('#ai-connect-feedback').textContent.includes('成功'), 'Mock LLM 连通测试成功');
+        await waitFor(() => {
+          const notes = Array.from(document.querySelectorAll('.n-notification'));
+          return notes.some(el => shown(el) && (el.textContent || '').includes('成功'));
+        }, 'Mock LLM 连通测试成功');
       } else {
         setVal('#ai-key-input', 'sk-user-a-simulated-key-0001');
         $('#save-ai-key-btn').click();

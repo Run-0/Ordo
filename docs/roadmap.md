@@ -25,6 +25,8 @@
 | **ORM 选型：MyBatis-Plus + JdbcTemplate** | 需要精细掌控 PostgreSQL JSONB、复合主键与自定义 SQL | 选用 **MyBatis-Plus 3.5.10.1 + JdbcTemplate**，不引入 Spring Data JPA | 需显式维护 SQL 与 `PostgresJsonbTypeHandler`，换来零隐式 N+1 与可控执行计划 |
 | **中文混合检索零定制镜像** | 官方 PG 镜像不含中文分词插件，自编镜像维护重 | 坚持标准 `pgvector/pgvector:pg16`：Python `jieba` 预分词写 `tsv`（GIN）+ `vector(512)`（HNSW）+ Python RRF 融合 | 分词逻辑在应用层执行；若日后换全文引擎，只需替换 `indexer.py` 与 `hybrid_search.py` |
 | **默认本地 ONNX Embedding** | 调外部 Embedding API 产生额外费用与网络抖动 | 默认本地 `fastembed` (`BAAI/bge-small-zh-v1.5`, 512d)，支持通过配置切换 OpenAI 兼容或纯 BM25 (`disabled`) | `agent-python` 需常驻约 ~400-768MB 内存；低配环境可一键降级为 `disabled` |
+| **用户级 BYOK 动态 Embedding** | 用户希望将默认 512d 本地模型切换为自有外部/Ollama 嵌入 API，且模型维度各异、向量空间不可混用 | Flyway `V2` 放开 `source_chunks.embedding` 为不定长 `vector` + 512/1024/1536 部分 HNSW 表达式索引；Java 独立解耦配置与按次解密透传，前置 `/embeddings` 探活自动探测维度，二次确认后独立互斥锁后台异步重建，重建期 BM25 兜底，账本单列 `embedding_*` 不抢占聊天每日防刷上限 | 外部 API 建索引与检索存在网络抖动与少量费用；通过 0 自动重试、单批 ≤10 条分片、检索降级 BM25 及一键切回内置模型兜底 |
+| **结构感知弹性父子切片** | 长文档按固定 620/240 字硬切会腰斩表格/代码/例题并丢失多级目录语境，纯全篇语义切分成本高且块长失控 | 升级 `chunker.py` 为多级标题树栈 + 原子块保护（代码/公式/表格拆表补表头/列表/例题解析对）+ 按文档长度自适应弹性窗口（>2500 字自动放宽至 ~850/1150）+ 零费用面包屑上下文向量化 + 超长无分段 TextTiling 词法谷底与过渡/指代词断点 + `draft_graph.py` 11.2KB 优雅保底裁剪 | 不额外消耗 LLM 摘要或句级嵌入费用；后续若需极限精排可再独立扩展可选 Rerank 模块 |
 | **跨服务索引一致性** | Java 写库与 Python 建索引异步解耦，存在延迟与并发覆写风险 | `AFTER_COMMIT` 异步触发 + Python 读时同步兜底（`ensure_sources_indexed`）+ PG 行锁 `SELECT ... FOR UPDATE` + 外键级联删除 | 首次未索引资料查询略有补建耗时；无需引入 Kafka/MQ 等额外重型中间件 |
 | **2C4G 轻量云部署方案** | 需同时控制服务器成本与 SSE 实时体验 | `docker-compose.prod.yml` 对 5 服务严格限额（总计 ~2.6GB），Caddy 配 `flush_interval -1` 零缓冲透传 HTTPS/SSE | 单机单 Worker 适合个人与小团队并发；未来扩容可独立水平扩展 Java/Python 无状态层 |
 
@@ -43,6 +45,7 @@
 ### 3.2 公开思路调研（未复制第三方源码）
 - **多租户与 BYOK 审计思路**：参考 Memos（租户隔离与简洁存储契约）、LibreChat / Open WebUI（BYOK 密钥托管与周期用量审计）与 OWASP 认证/加密实践，全部原创实现。
 - **工作流与交互参考**：参考 CRAG / RAG（证据分级与早停思想）、Open Canvas（划选局部微调交互）、Ant Design X（思考过程可视化反馈）与公开内容运营工作流分析，均结合本系统业务闭环独立设计实现。
+- **用户级嵌入模型切换与重建交互参考**：调研 Dify（切换确认与后台异步迁移进度/失败单篇重试）、Cherry Studio（`/models` 名称特征筛选嵌入候选 + 强前置验证）与 AnythingLLM（独立 Embedder 偏好区块），未复制第三方源码，结合本系统 `sources` 原文持久与 BM25 混合检索能力独立实现。
 
 ---
 

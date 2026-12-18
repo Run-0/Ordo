@@ -432,14 +432,50 @@ export function useWorkbench() {
     return editorTitle.value !== editorBaseline.title || editorBody.value !== editorBaseline.body;
   });
 
-  function showToast(message, isError = false) {
+  let notifierApi = null;
+
+  function registerNotifier(api) {
+    notifierApi = api || null;
+  }
+
+  function notify(options) {
+    const opts = typeof options === 'string' ? { title: options } : (options || {});
+    const type = ['success', 'warning', 'error', 'info'].includes(opts.type) ? opts.type : 'info';
+    const title = String(opts.title || '').trim();
+    const content = opts.content != null && String(opts.content).trim() ? String(opts.content).trim() : undefined;
+    if (!title && !content) return;
+    const duration = typeof opts.duration === 'number'
+      ? opts.duration
+      : (type === 'error' || type === 'warning' ? 8000 : 4500);
+
+    if (notifierApi && typeof notifierApi[type] === 'function') {
+      notifierApi[type]({
+        title: title || content,
+        content: title ? content : undefined,
+        duration,
+        keepAliveOnHover: true,
+        closable: true,
+      });
+      return;
+    }
+
+    // Fallback before NotificationBridge mounts
     window.clearTimeout(toastTimer);
-    toast.message = message || '';
-    toast.error = Boolean(isError);
+    toast.message = content ? `${title}：${content}` : title;
+    toast.error = type === 'error';
     toast.key += 1;
     toastTimer = window.setTimeout(() => {
       toast.message = '';
-    }, isError ? 9000 : 4500);
+    }, duration);
+  }
+
+  function showToast(message, isError = false) {
+    if (!message) return;
+    notify({
+      type: isError ? 'error' : 'success',
+      title: message,
+      duration: isError ? 8000 : 4500,
+    });
   }
 
   function validateState(data) {
@@ -822,7 +858,7 @@ export function useWorkbench() {
 
   function openSettings(tab = 'prefs') {
     settingsOpen.value = true;
-    settingsTab.value = ['prefs', 'profile', 'ai', 'logs', 'archived', 'account'].includes(tab) ? tab : 'prefs';
+    settingsTab.value = ['prefs', 'profile', 'ai', 'embedding', 'logs', 'archived', 'account'].includes(tab) ? tab : 'prefs';
     if (settingsTab.value === 'ai') loadRemoteBalance();
     if (settingsTab.value === 'logs') void loadUsageLogs();
   }
@@ -1171,6 +1207,8 @@ export function useWorkbench() {
     usageLogsFilter,
     loadUsageLogs,
     showToast,
+    notify,
+    registerNotifier,
     request,
     requestSse,
     writeState,

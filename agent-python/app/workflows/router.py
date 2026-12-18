@@ -10,6 +10,8 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
 from app.llm.client import AsyncLlmClient, LlmConfig, WorkflowError
+from app.rag.embeddings import EmbeddingError, EmbeddingProvider
+from app.rag.router import EmbeddingConfigPayload, resolve_provider_from_payload
 from app.workflows.diagnose_graph import run_diagnose_workflow, run_video_storyboard_workflow
 from app.workflows.draft_graph import run_draft_workflow
 from app.workflows.plan_graph import run_evaluate_idea_workflow, run_plan_workflow
@@ -34,6 +36,7 @@ class PlanWorkflowRequest(BaseModel):
     userId: int | None = None
     syncDb: bool = True
     llmConfig: LlmConfigPayload
+    embeddingConfig: EmbeddingConfigPayload | None = None
     state: dict[str, Any]
     remainingMinutes: int = 120
     count: int = 3
@@ -60,6 +63,7 @@ class DiagnoseWorkflowRequest(BaseModel):
     userId: int | None = None
     syncDb: bool = True
     llmConfig: LlmConfigPayload
+    embeddingConfig: EmbeddingConfigPayload | None = None
     state: dict[str, Any]
     question: Any = ""
     trendHint: Any = ""
@@ -78,6 +82,7 @@ class DraftWorkflowRequest(BaseModel):
     userId: int | None = None
     syncDb: bool = True
     llmConfig: LlmConfigPayload
+    embeddingConfig: EmbeddingConfigPayload | None = None
     state: dict[str, Any]
     item: dict[str, Any]
     allowWeakEvidence: bool = False
@@ -108,9 +113,20 @@ def _make_client(cfg: LlmConfigPayload, request: Request) -> AsyncLlmClient:
     )
 
 
+def _resolve_embedding_safe(cfg: EmbeddingConfigPayload | None) -> EmbeddingProvider | None:
+    if cfg is None:
+        return None
+    try:
+        return resolve_provider_from_payload(cfg)
+    except EmbeddingError as exc:
+        logger.warning("Invalid dynamic embeddingConfig ignored (degrading to BM25/default): %s", exc)
+        return None
+
+
 @router.post("/plan")
 async def post_plan_workflow(req: PlanWorkflowRequest, request: Request) -> dict[str, Any]:
     client = _make_client(req.llmConfig, request)
+    emb_provider = _resolve_embedding_safe(req.embeddingConfig)
     return await run_plan_workflow(
         client,
         req.state,
@@ -121,6 +137,7 @@ async def post_plan_workflow(req: PlanWorkflowRequest, request: Request) -> dict
         unused_only=req.unusedOnly,
         user_id=req.userId,
         sync_db=req.syncDb,
+        embedding_provider=emb_provider,
     )
 
 
@@ -147,6 +164,7 @@ async def post_review_verify_workflow(req: ReviewVerifyWorkflowRequest, request:
 @router.post("/diagnose")
 async def post_diagnose_workflow(req: DiagnoseWorkflowRequest, request: Request) -> dict[str, Any]:
     client = _make_client(req.llmConfig, request)
+    emb_provider = _resolve_embedding_safe(req.embeddingConfig)
     return await run_diagnose_workflow(
         client,
         req.state,
@@ -155,6 +173,7 @@ async def post_diagnose_workflow(req: DiagnoseWorkflowRequest, request: Request)
         focus=req.focus,
         user_id=req.userId,
         sync_db=req.syncDb,
+        embedding_provider=emb_provider,
     )
 
 
@@ -252,6 +271,7 @@ def _create_sse_response(
 @router.post("/draft-stream")
 async def post_draft_stream_workflow(req: DraftWorkflowRequest, request: Request) -> StreamingResponse:
     client = _make_client(req.llmConfig, request)
+    emb_provider = _resolve_embedding_safe(req.embeddingConfig)
     return _create_sse_response(
         client,
         lambda on_status, on_stream: run_draft_workflow(
@@ -261,6 +281,7 @@ async def post_draft_stream_workflow(req: DraftWorkflowRequest, request: Request
             allow_weak_evidence=req.allowWeakEvidence,
             user_id=req.userId,
             sync_db=req.syncDb,
+            embedding_provider=emb_provider,
             on_status=on_status,
             on_stream=on_stream,
         ),
