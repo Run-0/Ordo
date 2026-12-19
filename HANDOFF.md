@@ -6,21 +6,20 @@
 
 ## 1. 当前基线与已完成成果
 
-- **仓库状态**：`main` 分支（前次提交 `28f725d` 完成流式防超时、`V10` 协议方言/三态解耦与进度条横排修复）；本轮完成 **Part 1（`video_*` 解除输出 `max_tokens` 硬上限）+ Part 2（Java/Vue/Python 三端按域名自动识别自定义渠道 `thinkingDialect`，含百炼 `*.maas.aliyuncs.com`）** 并推送至 GitHub，等待真实模型 E2E 验收。
+- **仓库状态**：`main` 分支（前次提交 `81bb4a6` 完成 `video_*` 解除输出 `max_tokens` 硬上限与三端域名方言推断）；本轮修复 **沙箱模块顶层作用域缺少 `lib` / `mulberry32` 导致 `ReferenceError: lib is not defined` 的 Bug**，补回归单测并推送至 GitHub，等待真实模型 E2E 验收。
 - **核心架构**：前端 Vue 3 + Naive UI → `backend-java`（Spring Boot 3.4.3 / JDK 17 / Flyway `V1`–`V10`，`:8080`）→ `agent-python`（FastAPI / LangGraph / Python 3.12 / RAG / TTS / 视频编排，`:8001`）→ `render-worker-node`（Node 22 + `@napi-rs/canvas` 原生 Skia + FFmpeg `rawvideo` 管道，`:8002`）。
-- **本轮新增要点（基于 `28f725d`）**：
-  - **Part 1（`video_*` 放开输出上限）**：`client.py` 新增 `_is_unbounded_video_task()`，对 `video_*` 任务默认不传 `max_tokens`（显式正整数透传，`< 1` 拦截）；非视频接口严守 `MAX_OUTPUT_TOKENS = 1_600`、`12000` 字节请求上限、并发锁、每日预算与 0 自动重试；截断日志与报错显示 `max_tokens=unbounded`，且 `reasoning_tokens >= 85%` 时追加思考耗尽提示。移除 `scene_code_graph.py`、`storyboard_graph.py`（3 处）、`style_compiler.py` 的硬编码 `max_output_tokens`，同步更新 [AGENTS.md](AGENTS.md) 与 [docs/dev-and-test.md](docs/dev-and-test.md)。
-  - **Part 2（修复自定义渠道思考方言静默失效）**：核查库中 `custom-4f3553a1`（阿里云百炼）实际域名为 `ws-euzedvrwnwoyhez4.cn-beijing.maas.aliyuncs.com` 且原存为 `('off', 'none')`，导致 `_apply_thinking_mode` 静默跳过。已在 `PresetProviders.java`、`ConnectionService.java`、`SettingsAiPane.vue`、`client.py` 三端统一按**主机名精确或子域名匹配**推断方言（覆盖 `dashscope.aliyuncs.com`、`dashscope-intl.aliyuncs.com`、`maas.aliyuncs.com`、`deepseek.com`、`volces.com`、`bigmodel.cn`、`xiaomimimo.com`、`api.openai.com`，防路径伪造）；前端切到开启/关闭思考或打开已存官方域名渠道时自动填充方言，仍为 `none` 时显示橙色警告；Python 运行时遇到 `('off'|'on', 'none')` 亦按 `clean_base_url` 兜底发送对应参数。
-- **前轮基线要点**：`28f725d`（流式 `180s`/`120s` 超时、`chat_stream` 剥离 `<think>`、`V10` 迁移、`.vp-stepper` 横排修复）、`8308655`（`V9` 与 16:9 提示词精简）、`9e531b4`（Batch 1–3）。
+- **本轮新增要点（基于 `81bb4a6`）**：
+  - **`render-worker-node/core/sandbox_runner.mjs`**：`compileSceneInSandbox(code, { width = 1920, height = 1080, reserveSubtitleBand = false, styleMeta = null } = {})` 向顶层 `sandbox` 注入 `mulberry32` 与只读冻结对象 `lib = createLib({ width, height, reserveSubtitleBand, styleMeta })`（`createCanvas` 为 `null`，保持原有隔离边界；`render(..., lib, ...)` 仍由完整实例参数覆写）；`runSandboxJob` 编译时传入真实 `{ width, height, reserveSubtitleBand, styleMeta }`，消除 Prompt 要求顶层调用 `lib.mulberry32(seed)` / `lib.W` / `lib.H` 与沙箱矛盾的问题。
+  - **`render-worker-node/tests/render_worker.test.mjs`**：新增回归单测 `compileSceneInSandbox injects top-level lib (W/H/mulberry32) and bare mulberry32`，验证顶层 `lib.mulberry32(42)`、`mulberry32(42)`、`lib.W * 0.5`、`lib.H * 0.5` 在独立编译（`1080x1920`）与 `runSandboxJob` QC（`1920x1080`）下均可正常编译并确定性通过质检。
+- **前轮基线要点**：`81bb4a6`（`video_*` 默认不传 `max_tokens`、三端按域名推断 `thinkingDialect` 含百炼 `*.maas.aliyuncs.com`、橙色提示与 `max_tokens=unbounded` 日志）、`28f725d`（流式 `180s`/`120s` 超时、`<think>` 剥离、`V10`、`.vp-stepper` 横排）、`8308655`（`V9` 与 16:9 提示词精简）、`9e531b4`（Batch 1–3）。
 - **最新实测验证证据（均 `¥0` 本地/模拟）**：
-  - `agent-python` `uv run pytest tests/test_llm_client.py tests/test_video_engine.py -q`：**19 passed**（`45.14s`）；覆盖 `video_*` 省略 `max_tokens`、非视频 `>1600` 拦截、域名兜底（含 `maas.aliyuncs.com` 与路径伪造拦截）、`max_tokens=unbounded` 与思考耗尽提示。
-  - `backend-java` `.\mvnw.cmd test -B "-Dtest=ConnectionServiceTest,VideoServiceTest"`：**14/14 passed**（`BUILD SUCCESS`, `31.35s`）；补齐了 `ssrfGuard` mock 透传 stub 与 `inferThinkingDialect` / 保存自动补齐断言。
-  - `frontend` `npm run build`：**PASS**（`✓ built in 1.33s`）。
-  - 在线服务：`agent-python`（`:8001`）与 `backend-java`（`:8080`）已重启，`render-worker-node`（`:8002`）保持在线；`GET /api/health` 返回 `ok: true`（`postgres` `pgvector 1.0.0`、`redis`、`pythonAgent` 均 `up`），`GET /` 返回 HTTP `200`。
+  - `render-worker-node` `npm test`（本轮）：**10/10 passed**（`19.4s`，含新增顶层 `lib`/`mulberry32` 回归用例）。
+  - `agent-python` `test_llm_client.py` + `test_video_engine.py`（`81bb4a6`）：**19 passed**（`45.14s`）；`backend-java` `ConnectionServiceTest,VideoServiceTest`（`81bb4a6`）：**14/14 passed**；`frontend` `npm run build`（`81bb4a6`）：**PASS**（`1.33s`）。
+  - 在线服务：`render-worker-node`（`:8002`）已重启生效，`agent-python`（`:8001`）与 `backend-java`（`:8080`）保持在线（`81bb4a6` 已验证 `/api/health` 全绿、`/` 返回 `200`）。
   - 数据库：`flyway_schema_history` 最新仍为 **`V10`**，`V1`–`V10` 零修改。
 - **明确未验证项**：
-  - 真实阿里云百炼模型端到端验收（设置页方言自动识别并保存、强制刷新后确认 4 步横排、点「生成第 1 段 30 秒样片」及全片导出 1080p MP4/SRT）；
-  - 本轮未重跑 Java 全量 123 项、Python 全量及 `render-worker-node` `npm test`（前轮均通过）；`evaluation/ui-check.mjs` 无头回归与 WSL2 `docker compose up -d --build` 容器化验收待后续执行。
+  - 真实阿里云百炼模型端到端验收（设置页方言自动识别并保存、强刷确认 4 步横排、点「生成第 1 段 30 秒样片」及全片导出 1080p MP4/SRT）；
+  - 本轮未重跑 Python/Java 单测（仅改 `render-worker-node`）及 Java 全量 123 项、Python 全量；`evaluation/ui-check.mjs` 无头回归与 WSL2 `docker compose up -d --build` 容器化验收待后续执行。
 
 ---
 

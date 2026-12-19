@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 
 import { createLib, buildBeats, spring, mulberry32 } from '../core/lib.js';
-import { runSandboxJob, validateSceneCodeSafety } from '../core/sandbox_runner.mjs';
+import { compileSceneInSandbox, runSandboxJob, validateSceneCodeSafety } from '../core/sandbox_runner.mjs';
 
 const GOOD_SCENE_CODE = `
 export default {
@@ -488,4 +488,49 @@ test('Batch 2 fixes: comment-safe sandbox, runtime subtitle override, no double 
     duration: 4.0,
   });
   assert.ok(!smoothRes.qcReport.issues.some((i) => i.code === 'SUBTITLE_BAND_POLLUTION'));
+});
+
+test('compileSceneInSandbox injects top-level lib (W/H/mulberry32) and bare mulberry32', async () => {
+  const topLevelLibScene = `
+    const rng = lib.mulberry32(42);
+    const bareRng = mulberry32(42);
+    const cx = lib.W * 0.5;
+    const cy = lib.H * 0.5;
+    const first = rng();
+    const firstBare = bareRng();
+    const pts = Array.from({ length: 6 }, (_, i) => ({
+      x: cx + (rng() - 0.5) * 400,
+      y: cy - 120 + (i - 2.5) * 50,
+    }));
+    export default {
+      render(ctx, t, duration, lib) {
+        lib.drawGradientSky(ctx, ['#0B1221', '#162238'], 180);
+        ctx.fillStyle = '#F59E0B';
+        ctx.fillRect(cx - 240 + t * 40, cy - 180, 480, 220);
+        for (const p of pts) {
+          ctx.beginPath();
+          ctx.arc(p.x + t * 15, p.y, 12, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      },
+      sfxEvents() {
+        return first === firstBare ? [{ at: 0.1, type: 'click', gain: 0.4 }] : [];
+      }
+    };
+  `;
+
+  const compiled = compileSceneInSandbox(topLevelLibScene, { width: 1080, height: 1920 });
+  assert.equal(typeof compiled.render, 'function');
+  assert.equal(compiled.sfxEvents().length, 1);
+
+  const qcRes = await runSandboxJob({
+    mode: 'qc',
+    code: topLevelLibScene,
+    width: 1920,
+    height: 1080,
+    duration: 3.0,
+  });
+  assert.equal(qcRes.ok, true);
+  assert.equal(qcRes.sfxEvents.length, 1);
+  assert.equal(qcRes.qcReport.passed, true, JSON.stringify(qcRes.qcReport.issues));
 });

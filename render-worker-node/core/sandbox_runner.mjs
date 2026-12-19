@@ -134,7 +134,10 @@ function normalizeSceneModuleSource(code) {
   return `${src}\n;return (typeof scene !== 'undefined' ? scene : null);`;
 }
 
-export function compileSceneInSandbox(code) {
+export function compileSceneInSandbox(
+  code,
+  { width = 1920, height = 1080, reserveSubtitleBand = false, styleMeta = null } = {}
+) {
   validateSceneCodeSafety(code);
   const body = normalizeSceneModuleSource(code);
 
@@ -200,8 +203,11 @@ export function compileSceneInSandbox(code) {
   sandbox.easeOutExpo = easeOutExpo;
   sandbox.easeOutBack = easeOutBack;
   sandbox.spring = spring;
+  sandbox.mulberry32 = mulberry32;
   sandbox.PI = Math.PI;
   sandbox.TAU = Math.PI * 2;
+  // Expose read-only top-level `lib` so LLM precomputation (lib.mulberry32, lib.W/H) compiles cleanly
+  sandbox.lib = createLib({ width, height, reserveSubtitleBand, styleMeta });
 
   const ctx = vm.createContext(sandbox, {
     codeGeneration: { strings: false, wasm: false },
@@ -388,7 +394,7 @@ export async function runSandboxJob(job) {
   const styleMeta = job.styleMeta && typeof job.styleMeta === 'object' ? job.styleMeta : {};
   const styleTokens = resolveStyleTokens(styleMeta);
 
-  const scene = compileSceneInSandbox(job.code);
+  const scene = compileSceneInSandbox(job.code, { width, height, reserveSubtitleBand, styleMeta });
   const rawSfx = scene.sfxEvents(duration, beats);
   const sfxEvents = Array.isArray(rawSfx)
     ? rawSfx
