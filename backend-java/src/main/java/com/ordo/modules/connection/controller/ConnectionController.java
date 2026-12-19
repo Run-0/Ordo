@@ -26,7 +26,7 @@ public class ConnectionController {
 
     private static final Set<String> PROVIDER_ALLOWED_KEYS = Set.of(
             "id", "name", "baseUrl", "apiKey", "custom", "noKeyNeeded",
-            "syncModels", "activate", "selectedModels", "models", "thinkingMode"
+            "syncModels", "activate", "selectedModels", "models", "thinkingMode", "thinkingDialect"
     );
     private static final Set<String> EMBEDDING_PROBE_KEYS = Set.of("mode", "providerId", "model", "requestedDimension");
     private static final Set<String> EMBEDDING_SAVE_KEYS = Set.of("mode", "providerId", "model", "requestedDimension", "confirmReindex");

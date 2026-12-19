@@ -1961,7 +1961,9 @@ onMounted(() => {
 .vp-split-arrow { padding: 0 8px !important; }
 .vp-stepper {
   display: flex;
+  flex-direction: row;
   align-items: center;
+  justify-content: center;
   gap: 10px;
   padding: 8px 14px;
   flex-wrap: wrap;

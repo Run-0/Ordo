@@ -12,6 +12,7 @@ from app.llm.client import (
     AsyncLlmClient,
     LlmConfig,
     LlmError,
+    _resolve_timeout_sec,
     estimate_usage_cny,
     normalize_and_validate_base_url,
 )
@@ -84,7 +85,8 @@ async def test_llm_client_caps_and_zero_auto_retry():
             base_url="https://api.deepseek.com/v1",
             model="deepseek-chat",
             api_key="sk-test-secret-do-not-log",
-            thinking_mode="off_thinking_disabled",
+            thinking_mode="off",
+            thinking_dialect="deepseek_object",
         ),
         trace_id="trace-1",
         transport=httpx.MockTransport(handler),
@@ -217,18 +219,31 @@ async def test_video_plan_whitelist_and_truncation_diagnostics(caplog):
 
 
 @pytest.mark.asyncio
-async def test_user_selected_thinking_modes_and_reasoning_tokens():
+async def test_user_selected_thinking_modes_dialects_timeouts_and_400_hint(caplog):
+    # Task-aware timeout calculation
+    assert _resolve_timeout_sec("video_scene_code_try1", is_reasoner=False) >= 180.0
+    assert _resolve_timeout_sec("video_storyboard_try1", is_reasoner=False) >= 120.0
+    assert _resolve_timeout_sec("draft", is_reasoner=False, thinking_enabled=True) >= 120.0
+    assert _resolve_timeout_sec("draft", is_reasoner=False, thinking_enabled=False) == 65.0
+
     seen: list[dict] = []
 
     def ok_handler(request: httpx.Request) -> httpx.Response:
         body = json.loads(request.content.decode("utf-8"))
         seen.append(body)
         if body.get("stream"):
-            sse = (
-                'data: {"choices":[{"delta":{"content":"ok"},"finish_reason":"stop"}],'
-                '"usage":{"prompt_tokens":10,"completion_tokens":5,"total_tokens":15}}\n\n'
-                'data: [DONE]\n\n'
-            )
+            if body.get("max_tokens") == 6144 and body.get("model") == "trunc-stream":
+                sse = (
+                    'data: {"choices":[{"delta":{"content":"export default { // partial"},"finish_reason":"length"}],'
+                    '"usage":{"prompt_tokens":100,"completion_tokens":6144,"total_tokens":6244}}\n\n'
+                    'data: [DONE]\n\n'
+                )
+            else:
+                sse = (
+                    'data: {"choices":[{"delta":{"content":"ok"},"finish_reason":"stop"}],'
+                    '"usage":{"prompt_tokens":10,"completion_tokens":5,"total_tokens":15}}\n\n'
+                    'data: [DONE]\n\n'
+                )
             return httpx.Response(200, text=sse, headers={"content-type": "text/event-stream"})
         return httpx.Response(
             200,
@@ -238,18 +253,24 @@ async def test_user_selected_thinking_modes_and_reasoning_tokens():
             },
         )
 
-    # Explicit user selection works on ANY OpenAI-compatible host (no domain hardcoding)
+    # Decoupled (thinking_mode, thinking_dialect) works on ANY OpenAI-compatible host
     mode_cases = (
-        ("default", "qwen4-max", None, None),
-        ("off_enable_thinking", "qwen4-max", "enable_thinking", False),
-        ("off_thinking_disabled", "custom-model", "thinking", {"type": "disabled"}),
-        ("off_reasoning_effort", "gpt-5-mini", "reasoning_effort", "none"),
-        # Pure reasoning-only models skip disabling even if provider sets off_*
-        ("off_enable_thinking", "qwen3-235b-a22b-thinking-2507", None, None),
-        ("off_enable_thinking", "qwq-32b", None, None),
-        ("off_thinking_disabled", "deepseek-reasoner", None, None),
+        ("default", "dashscope", "qwen4-max", None, None),
+        ("off", "none", "qwen4-max", None, None),
+        ("off", "dashscope", "qwen4-max", "enable_thinking", False),
+        ("on", "dashscope", "qwen3-max", "enable_thinking", True),
+        ("off", "deepseek_object", "custom-model", "thinking", {"type": "disabled"}),
+        ("on", "deepseek_object", "custom-model", "thinking", {"type": "enabled"}),
+        ("off", "openai_effort", "gpt-5-mini", "reasoning_effort", "none"),
+        ("on", "openai_effort", "gpt-5-mini", "reasoning_effort", "medium"),
+        # Pure reasoning-only models skip 'off' flags
+        ("off", "dashscope", "qwen3-235b-a22b-thinking-2507", None, None),
+        ("off", "dashscope", "qwq-32b", None, None),
+        ("off", "deepseek_object", "deepseek-reasoner", None, None),
+        ("off", "deepseek_object", "glm-5.4", None, None),
+        ("off", "dashscope", "qwen3.8-max", None, None),
     )
-    for mode, model, expected_key, expected_val in mode_cases:
+    for mode, dialect, model, expected_key, expected_val in mode_cases:
         client = AsyncLlmClient(
             LlmConfig(
                 provider_id="custom-any",
@@ -259,6 +280,7 @@ async def test_user_selected_thinking_modes_and_reasoning_tokens():
                 api_key="sk-test",
                 check_balance=False,
                 thinking_mode=mode,
+                thinking_dialect=dialect,
             ),
             transport=httpx.MockTransport(ok_handler),
         )
@@ -270,11 +292,11 @@ async def test_user_selected_thinking_modes_and_reasoning_tokens():
             else:
                 assert k not in payload
 
-    # Streaming path honors explicit thinking_mode as well
-    for mode, expected_key, expected_val in (
-        ("off_enable_thinking", "enable_thinking", False),
-        ("off_thinking_disabled", "thinking", {"type": "disabled"}),
-        ("off_reasoning_effort", "reasoning_effort", "none"),
+    # Streaming path honors thinking_mode + thinking_dialect AND task-whitelisted max_output_tokens
+    for mode, dialect, expected_key, expected_val in (
+        ("off", "dashscope", "enable_thinking", False),
+        ("on", "deepseek_object", "thinking", {"type": "enabled"}),
+        ("off", "openai_effort", "reasoning_effort", "none"),
     ):
         stream_client = AsyncLlmClient(
             LlmConfig(
@@ -285,11 +307,68 @@ async def test_user_selected_thinking_modes_and_reasoning_tokens():
                 api_key="sk-test",
                 check_balance=False,
                 thinking_mode=mode,
+                thinking_dialect=dialect,
             ),
             transport=httpx.MockTransport(ok_handler),
         )
-        await stream_client.chat_stream([{"role": "user", "content": "hi"}], task_label="draft")
+        await stream_client.chat_stream(
+            [{"role": "user", "content": "hi"}],
+            task_label="video_scene_code_try1",
+            max_output_tokens=MAX_VIDEO_CODE_OUTPUT_TOKENS,
+        )
+        assert seen[-1]["max_tokens"] == MAX_VIDEO_CODE_OUTPUT_TOKENS
         assert seen[-1][expected_key] == expected_val
+
+    # Streaming rejects unauthorized max_output_tokens and reports truncation diagnostics
+    bad_stream_client = AsyncLlmClient(
+        LlmConfig(
+            provider_id="custom-any",
+            provider_name="AnyProvider",
+            base_url="https://custom-relay.example.com/v1",
+            model="trunc-stream",
+            api_key="sk-test",
+            check_balance=False,
+        ),
+        transport=httpx.MockTransport(ok_handler),
+    )
+    with pytest.raises(LlmError):
+        await bad_stream_client.chat_stream(
+            [{"role": "user", "content": "hi"}],
+            task_label="draft",
+            max_output_tokens=MAX_VIDEO_CODE_OUTPUT_TOKENS,
+        )
+    with caplog.at_level("WARNING", logger="ordo.llm"):
+        with pytest.raises(LlmError) as exc_st:
+            await bad_stream_client.chat_stream(
+                [{"role": "user", "content": "hi"}],
+                task_label="video_scene_code_try1",
+                max_output_tokens=MAX_VIDEO_CODE_OUTPUT_TOKENS,
+            )
+    assert "finish_reason=length" in exc_st.value.message
+    assert "completion_tokens=6144" in exc_st.value.message
+    assert f"max_tokens={MAX_VIDEO_CODE_OUTPUT_TOKENS}" in exc_st.value.message
+    assert any("llm_stream_truncated" in rec.message for rec in caplog.records)
+
+    # HTTP 400 referencing thinking param adds user-friendly fallback hint
+    def bad_400_handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(400, json={"error": {"message": "invalid_parameter: enable_thinking is not supported"}})
+
+    hint_client = AsyncLlmClient(
+        LlmConfig(
+            provider_id="custom-bailian",
+            provider_name="Bailian",
+            base_url="https://dashscope.aliyuncs.com/compatible-mode/v1",
+            model="qwen-max",
+            api_key="sk-test",
+            check_balance=False,
+            thinking_mode="off",
+            thinking_dialect="dashscope",
+        ),
+        transport=httpx.MockTransport(bad_400_handler),
+    )
+    with pytest.raises(LlmError) as exc_400:
+        await hint_client.chat([{"role": "user", "content": "hi"}], task_label="draft")
+    assert "跟随模型默认" in exc_400.value.message
 
     # Truncation diagnostics surface reasoning_tokens when returned by provider
     def reason_trunc_handler(_request: httpx.Request) -> httpx.Response:
@@ -315,6 +394,7 @@ async def test_user_selected_thinking_modes_and_reasoning_tokens():
             api_key="sk-test",
             check_balance=False,
             thinking_mode="default",
+            thinking_dialect="dashscope",
         ),
         transport=httpx.MockTransport(reason_trunc_handler),
     )

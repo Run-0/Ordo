@@ -194,10 +194,22 @@
                   :options="thinkingModeOptions"
                   :disabled="wb.busy.value"
                 />
+                <div v-if="aiForm.thinkingMode !== 'default'" style="margin-top:8px;">
+                  <label for="ai-thinking-dialect-select" class="muted-label" style="display:block;font-size:12px;margin-bottom:4px;">
+                    {{ wb.l('协议方言（预设已自动匹配）', 'Protocol Dialect (auto-matched for presets)') }}
+                  </label>
+                  <n-select
+                    id="ai-thinking-dialect-select"
+                    v-model:value="aiForm.thinkingDialect"
+                    size="small"
+                    :options="thinkingDialectOptions"
+                    :disabled="wb.busy.value"
+                  />
+                </div>
                 <p class="muted-label" style="margin-top:4px;font-size:12px;line-height:1.5;">
                   {{ wb.l(
-                    '仅对当前渠道生效。部分模型默认开启深度思考，易耗尽输出上限或变慢；如接口报错不支持该参数，切回「跟随服务商默认」。纯推理模型（如 reasoner / r1 / qwq / -thinking）会自动跳过。',
-                    'Applies to this provider only. Some models enable thinking by default and may hit output caps; switch back to provider default if rejected. Pure reasoning models (reasoner / r1 / qwq / -thinking) are always skipped.'
+                    '默认「跟随模型默认」不发送额外参数，同一渠道切换不同模型最稳妥。纯推理模型（reasoner / r1 / qwq / -thinking 等）在关闭模式下会自动跳过。',
+                    'Default sends no extra param so switching models under one provider stays safe. Pure reasoning models (reasoner / r1 / qwq / -thinking) are always skipped in off mode.'
                   ) }}
                 </p>
               </div>
@@ -357,28 +369,51 @@ const isMultiTenant = computed(() => props.wb.auth?.mode === 'multi_tenant');
 const statusView = computed(() => props.wb.connectionView.value || { reason: '', usageSummary: null });
 
 const selectedProviderId = ref('DeepSeek');
+function defaultThinkingDialectForPreset(id) {
+  if (id === 'Qwen') return 'dashscope';
+  if (id === 'DeepSeek' || id === 'MiMo' || id === 'Zhipu' || id === 'Doubao') return 'deepseek_object';
+  if (id === 'OpenAI') return 'openai_effort';
+  return 'none';
+}
+
 const aiForm = reactive({
   baseUrl: 'https://api.deepseek.com',
   apiKey: '',
-  thinkingMode: 'off_thinking_disabled',
+  thinkingMode: 'default',
+  thinkingDialect: 'deepseek_object',
 });
 
 const thinkingModeOptions = computed(() => ([
   {
-    label: props.wb.l('跟随服务商默认（不传参数 · 兼容多数非思考 / 未知接口）', 'Provider default (omit param · safest for unknown APIs)'),
+    label: props.wb.l('跟随模型默认（不传参数 · 最稳妥，推荐）', 'Model default (omit param · recommended)'),
     value: 'default',
   },
   {
-    label: props.wb.l('关闭思考（enable_thinking: false · 阿里云百炼 / Qwen3・Qwen4 / vLLM）', 'Disable thinking (enable_thinking: false · Bailian / Qwen3-4 / vLLM)'),
-    value: 'off_enable_thinking',
+    label: props.wb.l('显式关闭思考（提速省额度，适合 JSON 分镜与快速问答）', 'Explicitly disable thinking (faster & cheaper)'),
+    value: 'off',
   },
   {
-    label: props.wb.l('关闭思考（thinking: disabled · DeepSeek / MiMo / 智谱）', 'Disable thinking (thinking: disabled · DeepSeek / MiMo / Zhipu)'),
-    value: 'off_thinking_disabled',
+    label: props.wb.l('显式开启思考（深度推理，适合复杂代码生成，耗时更长）', 'Explicitly enable thinking (deeper reasoning, slower)'),
+    value: 'on',
+  },
+]));
+
+const thinkingDialectOptions = computed(() => ([
+  {
+    label: props.wb.l('阿里云百炼 / Qwen（enable_thinking）', 'Alibaba Bailian / Qwen (enable_thinking)'),
+    value: 'dashscope',
   },
   {
-    label: props.wb.l('关闭思考（reasoning_effort: none · OpenAI 兼容接口）', 'Disable thinking (reasoning_effort: none · OpenAI-compatible)'),
-    value: 'off_reasoning_effort',
+    label: props.wb.l('DeepSeek / MiMo / 智谱 / 豆包（thinking.type）', 'DeepSeek / MiMo / Zhipu / Doubao (thinking.type)'),
+    value: 'deepseek_object',
+  },
+  {
+    label: props.wb.l('OpenAI 兼容（reasoning_effort）', 'OpenAI-compatible (reasoning_effort)'),
+    value: 'openai_effort',
+  },
+  {
+    label: props.wb.l('不发送参数（兼容未知中转站）', 'Send nothing (unknown relays)'),
+    value: 'none',
   },
 ]));
 const addingCustom = ref(false);
@@ -414,7 +449,8 @@ const fallbackProviders = Object.entries(PROVIDER_METAS).map(([id, meta]) => ({
   baseUrl: meta.baseUrl,
   keyLink: meta.keyLink || '',
   models: [],
-  thinkingMode: (id === 'DeepSeek' || id === 'MiMo') ? 'off_thinking_disabled' : (id === 'Qwen' ? 'off_enable_thinking' : 'default'),
+  thinkingMode: 'default',
+  thinkingDialect: defaultThinkingDialectForPreset(id),
 }));
 
 const providerList = computed(() => {
@@ -566,6 +602,7 @@ function syncAiFromStatus() {
     selectedProviderId.value = match.id;
     aiForm.baseUrl = match.baseUrl || '';
     aiForm.thinkingMode = match.thinkingMode || 'default';
+    aiForm.thinkingDialect = match.thinkingDialect || defaultThinkingDialectForPreset(match.id);
     syncModelsDraftFromProvider(match);
   }
   syncGuardFromSummary(data?.usageSummary);
@@ -635,6 +672,7 @@ function onProviderChange(nextId) {
   aiForm.baseUrl = found?.baseUrl || '';
   aiForm.apiKey = '';
   aiForm.thinkingMode = found?.thinkingMode || 'default';
+  aiForm.thinkingDialect = found?.thinkingDialect || defaultThinkingDialectForPreset(nextId);
   modelPopoverOpen.value = false;
   modelSearchQuery.value = '';
   customModelInput.value = '';
@@ -882,6 +920,7 @@ function submitProvider(syncModels = true, activate = false, mode = syncModels ?
         syncModels,
         activate,
         thinkingMode: aiForm.thinkingMode || 'default',
+        thinkingDialect: aiForm.thinkingDialect || defaultThinkingDialectForPreset(cur.id),
       };
       if (modelSelectionDirty.value || (!syncModels && catalogModelsDraft.value.length)) {
         payload.models = catalogModelsDraft.value;
@@ -900,6 +939,7 @@ function submitProvider(syncModels = true, activate = false, mode = syncModels ?
       const updatedProvider = res?.providers?.find(p => p.id === (res.savedProviderId || cur.id));
       if (updatedProvider) {
         aiForm.thinkingMode = updatedProvider.thinkingMode || aiForm.thinkingMode || 'default';
+        aiForm.thinkingDialect = updatedProvider.thinkingDialect || aiForm.thinkingDialect || defaultThinkingDialectForPreset(cur.id);
         syncModelsDraftFromProvider(updatedProvider, { force: true });
       }
 

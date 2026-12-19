@@ -20,14 +20,23 @@ public final class PresetProviders {
     public static final double MIN_ACCOUNT_BALANCE_CNY = 0.01;
 
     public static final String THINKING_DEFAULT = "default";
-    public static final String THINKING_OFF_ENABLE_THINKING = "off_enable_thinking";
-    public static final String THINKING_OFF_THINKING_DISABLED = "off_thinking_disabled";
-    public static final String THINKING_OFF_REASONING_EFFORT = "off_reasoning_effort";
+    public static final String THINKING_OFF = "off";
+    public static final String THINKING_ON = "on";
     public static final Set<String> VALID_THINKING_MODES = Set.of(
             THINKING_DEFAULT,
-            THINKING_OFF_ENABLE_THINKING,
-            THINKING_OFF_THINKING_DISABLED,
-            THINKING_OFF_REASONING_EFFORT
+            THINKING_OFF,
+            THINKING_ON
+    );
+
+    public static final String DIALECT_NONE = "none";
+    public static final String DIALECT_DASHSCOPE = "dashscope";
+    public static final String DIALECT_DEEPSEEK_OBJECT = "deepseek_object";
+    public static final String DIALECT_OPENAI_EFFORT = "openai_effort";
+    public static final Set<String> VALID_THINKING_DIALECTS = Set.of(
+            DIALECT_NONE,
+            DIALECT_DASHSCOPE,
+            DIALECT_DEEPSEEK_OBJECT,
+            DIALECT_OPENAI_EFFORT
     );
 
     private static final Pattern NON_CHAT_MODEL_RE = Pattern.compile(
@@ -171,14 +180,22 @@ public final class PresetProviders {
         return new ArrayList<>(out);
     }
 
-    public static String defaultThinkingModeForPreset(String providerId) {
-        if ("DeepSeek".equals(providerId) || "MiMo".equals(providerId)) {
-            return THINKING_OFF_THINKING_DISABLED;
-        }
-        if ("Qwen".equals(providerId)) {
-            return THINKING_OFF_ENABLE_THINKING;
-        }
+    public static String defaultThinkingModeForPreset(String _providerId) {
         return THINKING_DEFAULT;
+    }
+
+    public static String defaultThinkingDialectForPreset(String providerId) {
+        if ("Qwen".equals(providerId)) {
+            return DIALECT_DASHSCOPE;
+        }
+        if ("DeepSeek".equals(providerId) || "MiMo".equals(providerId)
+                || "Zhipu".equals(providerId) || "Doubao".equals(providerId)) {
+            return DIALECT_DEEPSEEK_OBJECT;
+        }
+        if ("OpenAI".equals(providerId)) {
+            return DIALECT_OPENAI_EFFORT;
+        }
+        return DIALECT_NONE;
     }
 
     public static String normalizeThinkingMode(String raw, String fallback) {
@@ -188,6 +205,15 @@ public final class PresetProviders {
         }
         String trimmed = raw.trim();
         return VALID_THINKING_MODES.contains(trimmed) ? trimmed : safeFallback;
+    }
+
+    public static String normalizeThinkingDialect(String raw, String fallback) {
+        String safeFallback = (fallback != null && VALID_THINKING_DIALECTS.contains(fallback)) ? fallback : DIALECT_NONE;
+        if (raw == null || raw.isBlank()) {
+            return safeFallback;
+        }
+        String trimmed = raw.trim();
+        return VALID_THINKING_DIALECTS.contains(trimmed) ? trimmed : safeFallback;
     }
 
     public static void validateKeyFormat(String providerId, String apiKey) {

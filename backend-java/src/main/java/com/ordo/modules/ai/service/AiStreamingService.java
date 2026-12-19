@@ -436,6 +436,7 @@ public class AiStreamingService {
         llmConfig.put("allowLocalHttp", properties.guard().allowLocalHttp());
         llmConfig.put("checkBalance", "DeepSeek".equals(active.providerId()));
         llmConfig.put("thinkingMode", active.thinkingMode() != null ? active.thinkingMode() : "default");
+        llmConfig.put("thinkingDialect", active.thinkingDialect() != null ? active.thinkingDialect() : "none");
 
         return new GuardedSession(userId, taskLabel, traceId, active, lockHandle, reservation, llmConfig);
     }

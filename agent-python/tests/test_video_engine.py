@@ -678,3 +678,58 @@ def test_batch3_narrated_template_no_kb_copy_and_silent_sfx_skip(tmp_path: Path,
         work_dir=tmp_path / "mux_silent",
     )
     assert synthesized == ["click"]
+
+
+def test_scene_code_uses_stream_and_strips_think_block(monkeypatch, tmp_path: Path):
+    from app.llm.client import LlmChatResult, LlmConfig
+    from app.video.workflows.scene_code_graph import generate_scene_code_with_qc
+
+    seen: list[tuple[str, int | None]] = []
+
+    async def fake_stream(self, _messages, *, response_format=None, task_label="AI 流式调用", on_delta=None, max_output_tokens=None):
+        seen.append((task_label, max_output_tokens))
+        content = (
+            "<think>```js\nexport default { render() { throw new Error('bad'); } };\n```</think>\n"
+            "```js\nexport default { render(ctx, t, d, lib) {}, sfxEvents() { return []; } };\n```"
+        )
+        return LlmChatResult(
+            content=content,
+            finish_reason="stop",
+            usage={"prompt_tokens": 120, "completion_tokens": 80, "total_tokens": 200},
+            estimated_cny=0.001,
+            request_id="req-stream-1",
+            provider="custom-bailian",
+            model="qwen4-max",
+            latency_ms=20,
+        )
+
+    class OkRenderClient:
+        def run_qc(self, **_kwargs):
+            return {
+                "qcReport": {"passed": True, "issues": [], "warnings": []},
+                "sfxEvents": [],
+                "keyframes": [],
+            }
+
+    monkeypatch.setattr("app.llm.client.AsyncLlmClient.chat_stream", fake_stream)
+    out = generate_scene_code_with_qc(
+        scene={"sceneOrder": 1, "durationSec": 12.0, "subtitles": []},
+        scene_index=0,
+        total_scenes=1,
+        aspect_ratio="16:9",
+        style_slug="ordo-swiss-cinema",
+        llm_config=LlmConfig(
+            provider_id="custom-bailian",
+            provider_name="Bailian",
+            base_url="https://dashscope.aliyuncs.com/compatible-mode/v1",
+            model="qwen4-max",
+            api_key="sk-test",
+            check_balance=False,
+        ),
+        render_client=OkRenderClient(),
+        work_dir=tmp_path / "sc_think",
+    )
+    assert seen == [("video_scene_code_try1", 6144)]
+    assert "<think>" not in out["code"]
+    assert "throw new Error" not in out["code"]
+    assert "export default" in out["code"]

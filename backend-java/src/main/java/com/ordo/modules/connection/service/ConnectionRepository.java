@@ -63,7 +63,7 @@ public class ConnectionRepository {
                 SELECT id, name, custom, no_key_needed, base_url, key_link,
                        models_json::text AS models_text,
                        selected_models_json::text AS selected_models_text,
-                       encrypted_api_key, key_hint, verified_at, thinking_mode, updated_at
+                       encrypted_api_key, key_hint, verified_at, thinking_mode, thinking_dialect, updated_at
                 FROM user_providers
                 WHERE user_id = ?
                 ORDER BY updated_at ASC
@@ -82,7 +82,8 @@ public class ConnectionRepository {
                             rs.getString("encrypted_api_key"),
                             rs.getString("key_hint"),
                             verifiedTs == null ? null : verifiedTs.toInstant().toString(),
-                            rs.getString("thinking_mode")
+                            rs.getString("thinking_mode"),
+                            rs.getString("thinking_dialect")
                     );
                 },
                 userId
@@ -99,8 +100,8 @@ public class ConnectionRepository {
                 """
                 INSERT INTO user_providers (
                     user_id, id, name, custom, no_key_needed, base_url, key_link,
-                    models_json, selected_models_json, encrypted_api_key, key_hint, verified_at, thinking_mode, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?::jsonb, ?::jsonb, ?, ?, ?, ?, ?)
+                    models_json, selected_models_json, encrypted_api_key, key_hint, verified_at, thinking_mode, thinking_dialect, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?::jsonb, ?::jsonb, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT (user_id, id) DO UPDATE SET
                     name = EXCLUDED.name,
                     custom = EXCLUDED.custom,
@@ -113,6 +114,7 @@ public class ConnectionRepository {
                     key_hint = EXCLUDED.key_hint,
                     verified_at = EXCLUDED.verified_at,
                     thinking_mode = EXCLUDED.thinking_mode,
+                    thinking_dialect = EXCLUDED.thinking_dialect,
                     updated_at = EXCLUDED.updated_at
                 """,
                 userId, row.id(), row.name(), row.custom(), row.noKeyNeeded(), row.baseUrl(),
@@ -121,6 +123,7 @@ public class ConnectionRepository {
                 row.keyHint() == null ? "" : row.keyHint(),
                 verifiedAt,
                 (row.thinkingMode() == null || row.thinkingMode().isBlank()) ? "default" : row.thinkingMode().trim(),
+                (row.thinkingDialect() == null || row.thinkingDialect().isBlank()) ? "none" : row.thinkingDialect().trim(),
                 now
         );
     }
@@ -464,7 +467,8 @@ public class ConnectionRepository {
             String encryptedApiKey,
             String keyHint,
             String verifiedAt,
-            String thinkingMode
+            String thinkingMode,
+            String thinkingDialect
     ) {
         public ProviderRow(
                 String id,
@@ -479,7 +483,24 @@ public class ConnectionRepository {
                 String keyHint,
                 String verifiedAt
         ) {
-            this(id, name, custom, noKeyNeeded, baseUrl, keyLink, models, selectedModels, encryptedApiKey, keyHint, verifiedAt, "default");
+            this(id, name, custom, noKeyNeeded, baseUrl, keyLink, models, selectedModels, encryptedApiKey, keyHint, verifiedAt, "default", "none");
+        }
+
+        public ProviderRow(
+                String id,
+                String name,
+                boolean custom,
+                boolean noKeyNeeded,
+                String baseUrl,
+                String keyLink,
+                List<String> models,
+                List<String> selectedModels,
+                String encryptedApiKey,
+                String keyHint,
+                String verifiedAt,
+                String thinkingMode
+        ) {
+            this(id, name, custom, noKeyNeeded, baseUrl, keyLink, models, selectedModels, encryptedApiKey, keyHint, verifiedAt, thinkingMode, "none");
         }
     }
 

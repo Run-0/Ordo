@@ -1374,6 +1374,7 @@ public class VideoService {
         cfg.put("allowLocalHttp", properties.guard().allowLocalHttp());
         cfg.put("checkBalance", "DeepSeek".equals(cred.providerId()));
         cfg.put("thinkingMode", cred.thinkingMode() != null ? cred.thinkingMode() : "default");
+        cfg.put("thinkingDialect", cred.thinkingDialect() != null ? cred.thinkingDialect() : "none");
         return cfg;
     }
 
@@ -1387,6 +1388,7 @@ public class VideoService {
         cfg.put("allowLocalHttp", properties.guard().allowLocalHttp());
         cfg.put("checkBalance", "DeepSeek".equals(active.providerId()));
         cfg.put("thinkingMode", active.thinkingMode() != null ? active.thinkingMode() : "default");
+        cfg.put("thinkingDialect", active.thinkingDialect() != null ? active.thinkingDialect() : "none");
         return cfg;
     }
 

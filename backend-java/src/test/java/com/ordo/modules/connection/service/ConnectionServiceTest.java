@@ -112,7 +112,7 @@ class ConnectionServiceTest {
     }
 
     @Test
-    void saveProviderValidatesPersistsAndPreservesThinkingMode() {
+    void saveProviderValidatesPersistsAndPreservesThinkingDialectAndMode() {
         ConnectionRepository.ProviderRow existingCustom = new ConnectionRepository.ProviderRow(
                 "custom-bailian",
                 "阿里云百炼",
@@ -125,7 +125,8 @@ class ConnectionServiceTest {
                 "enc-key",
                 "sk-***9999",
                 "2026-12-19T00:00:00Z",
-                PresetProviders.THINKING_DEFAULT
+                PresetProviders.THINKING_DEFAULT,
+                PresetProviders.DIALECT_NONE
         );
         when(repository.getUserMeta(1L)).thenReturn(Map.of(
                 "active_provider_id", "custom-bailian",
@@ -139,23 +140,43 @@ class ConnectionServiceTest {
                         "id", "custom-bailian",
                         "baseUrl", "https://ws-abc.cn-beijing.maas.aliyuncs.com/compatible-mode/v1",
                         "syncModels", false,
-                        "thinkingMode", "invalid_mode"
+                        "thinkingMode", "off_enable_thinking"
                 ))
         ).isInstanceOf(com.ordo.common.ApiException.class);
 
-        // Valid thinkingMode saved
+        // Invalid thinkingDialect rejected with 400
+        org.assertj.core.api.Assertions.assertThatThrownBy(() ->
+                service.saveProvider(1L, Map.of(
+                        "id", "custom-bailian",
+                        "baseUrl", "https://ws-abc.cn-beijing.maas.aliyuncs.com/compatible-mode/v1",
+                        "syncModels", false,
+                        "thinkingDialect", "invalid_dialect"
+                ))
+        ).isInstanceOf(com.ordo.common.ApiException.class);
+
+        // Valid thinkingMode + thinkingDialect saved
         service.saveProvider(1L, Map.of(
                 "id", "custom-bailian",
                 "baseUrl", "https://ws-abc.cn-beijing.maas.aliyuncs.com/compatible-mode/v1",
                 "syncModels", false,
-                "thinkingMode", PresetProviders.THINKING_OFF_ENABLE_THINKING
+                "thinkingMode", PresetProviders.THINKING_OFF,
+                "thinkingDialect", PresetProviders.DIALECT_DASHSCOPE
         ));
         ArgumentCaptor<ConnectionRepository.ProviderRow> captor = ArgumentCaptor.forClass(ConnectionRepository.ProviderRow.class);
         verify(repository).upsertProvider(eq(1L), captor.capture());
-        assertThat(captor.getValue().thinkingMode()).isEqualTo(PresetProviders.THINKING_OFF_ENABLE_THINKING);
-        assertThat(PresetProviders.defaultThinkingModeForPreset("DeepSeek")).isEqualTo(PresetProviders.THINKING_OFF_THINKING_DISABLED);
-        assertThat(PresetProviders.defaultThinkingModeForPreset("MiMo")).isEqualTo(PresetProviders.THINKING_OFF_THINKING_DISABLED);
-        assertThat(PresetProviders.defaultThinkingModeForPreset("Qwen")).isEqualTo(PresetProviders.THINKING_OFF_ENABLE_THINKING);
+        assertThat(captor.getValue().thinkingMode()).isEqualTo(PresetProviders.THINKING_OFF);
+        assertThat(captor.getValue().thinkingDialect()).isEqualTo(PresetProviders.DIALECT_DASHSCOPE);
+
+        assertThat(PresetProviders.defaultThinkingModeForPreset("DeepSeek")).isEqualTo(PresetProviders.THINKING_DEFAULT);
+        assertThat(PresetProviders.defaultThinkingModeForPreset("Qwen")).isEqualTo(PresetProviders.THINKING_DEFAULT);
         assertThat(PresetProviders.defaultThinkingModeForPreset("OpenAI")).isEqualTo(PresetProviders.THINKING_DEFAULT);
+
+        assertThat(PresetProviders.defaultThinkingDialectForPreset("Qwen")).isEqualTo(PresetProviders.DIALECT_DASHSCOPE);
+        assertThat(PresetProviders.defaultThinkingDialectForPreset("DeepSeek")).isEqualTo(PresetProviders.DIALECT_DEEPSEEK_OBJECT);
+        assertThat(PresetProviders.defaultThinkingDialectForPreset("MiMo")).isEqualTo(PresetProviders.DIALECT_DEEPSEEK_OBJECT);
+        assertThat(PresetProviders.defaultThinkingDialectForPreset("Zhipu")).isEqualTo(PresetProviders.DIALECT_DEEPSEEK_OBJECT);
+        assertThat(PresetProviders.defaultThinkingDialectForPreset("Doubao")).isEqualTo(PresetProviders.DIALECT_DEEPSEEK_OBJECT);
+        assertThat(PresetProviders.defaultThinkingDialectForPreset("OpenAI")).isEqualTo(PresetProviders.DIALECT_OPENAI_EFFORT);
+        assertThat(PresetProviders.defaultThinkingDialectForPreset("Custom")).isEqualTo(PresetProviders.DIALECT_NONE);
     }
 }

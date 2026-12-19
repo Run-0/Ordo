@@ -31,6 +31,7 @@ class LlmConfigPayload(BaseModel):
     allowLocalHttp: bool = False
     checkBalance: bool = True
     thinkingMode: str = "default"
+    thinkingDialect: str = "none"
 
 
 class PlanWorkflowRequest(BaseModel):
@@ -110,6 +111,7 @@ def _make_client(cfg: LlmConfigPayload, request: Request) -> AsyncLlmClient:
             allow_local_http=cfg.allowLocalHttp,
             check_balance=cfg.checkBalance,
             thinking_mode=(cfg.thinkingMode or "default").strip(),
+            thinking_dialect=(cfg.thinkingDialect or "none").strip(),
         ),
         trace_id=trace_id,
     )

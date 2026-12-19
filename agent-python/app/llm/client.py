@@ -26,13 +26,12 @@ MAX_VIDEO_CODE_OUTPUT_TOKENS = 6_144
 MIN_ACCOUNT_BALANCE_CNY = 1.0
 
 _REASONER_RE = re.compile(r"reasoner|r1|qwq|^o[134]", re.IGNORECASE)
-_EXPLICIT_THINKING_MODEL_RE = re.compile(r"(?:^|[-_])(?:thinking|reasoner)(?:$|[-_])", re.IGNORECASE)
-VALID_THINKING_MODES = (
-    "default",
-    "off_enable_thinking",
-    "off_thinking_disabled",
-    "off_reasoning_effort",
+_PURE_REASONING_MODEL_RE = re.compile(
+    r"(?:^|[-_.:/])(?:thinking|reasoner|r1|qwq|o1|o3|o4)(?:$|[-_.:/])|glm-5\.4|qwen3\.8",
+    re.IGNORECASE,
 )
+VALID_THINKING_MODES = ("default", "off", "on")
+VALID_THINKING_DIALECTS = ("none", "dashscope", "deepseek_object", "openai_effort")
 _OBFUSCATED_IP_RE = re.compile(r"^(?:\d+|0x[0-9a-f]+)$", re.IGNORECASE)
 _DECIMAL_RE = re.compile(r"^\d+(?:\.\d+)?$")
 
@@ -47,6 +46,7 @@ class LlmConfig:
     allow_local_http: bool = False
     check_balance: bool = True
     thinking_mode: str = "default"
+    thinking_dialect: str = "none"
 
 
 @dataclass
@@ -186,23 +186,60 @@ def estimate_usage_cny(provider: str, _model: str, usage: dict[str, Any] | None)
     return round(raw, 6)
 
 
+def _resolve_allowed_max_tokens(task_label: str) -> int:
+    task_str = str(task_label or "")
+    if task_str.startswith("video_scene_code"):
+        return MAX_VIDEO_CODE_OUTPUT_TOKENS
+    if task_str.startswith(("video_storyboard", "video_concepts", "video_style_compile")):
+        return MAX_VIDEO_PLAN_OUTPUT_TOKENS
+    return MAX_OUTPUT_TOKENS
+
+
+def _resolve_timeout_sec(task_label: str, *, is_reasoner: bool, thinking_enabled: bool = False) -> float:
+    task_str = str(task_label or "")
+    if task_str.startswith("video_scene_code"):
+        return max(float(settings.llm_reasoner_timeout_sec), 180.0)
+    if task_str.startswith(("video_storyboard", "video_concepts", "video_style_compile")):
+        return max(float(settings.llm_reasoner_timeout_sec), 120.0)
+    if is_reasoner or thinking_enabled:
+        return max(float(settings.llm_reasoner_timeout_sec), 120.0)
+    return float(settings.llm_timeout_sec)
+
+
 def _apply_thinking_mode(
     payload: dict[str, Any],
     thinking_mode: str,
+    thinking_dialect: str,
     *,
     model: str,
     is_reasoner: bool,
-) -> None:
-    """Applies user-selected provider thinking-control protocol; skips pure reasoning-only models."""
-    if is_reasoner or _EXPLICIT_THINKING_MODEL_RE.search(model or ""):
-        return
-    mode = str(thinking_mode or "default").strip()
-    if mode == "off_enable_thinking":
-        payload["enable_thinking"] = False
-    elif mode == "off_thinking_disabled":
-        payload["thinking"] = {"type": "disabled"}
-    elif mode == "off_reasoning_effort":
-        payload["reasoning_effort"] = "none"
+) -> bool:
+    """Applies provider thinking dialect + semantic 3-state mode; returns True if thinking is explicitly enabled."""
+    mode = str(thinking_mode or "default").strip().lower()
+    dialect = str(thinking_dialect or "none").strip().lower()
+    if mode == "default" or dialect == "none":
+        return False
+    # Never send disable flags to pure reasoning-only models (prevents Bailian/DeepSeek 400)
+    if mode == "off" and (is_reasoner or _PURE_REASONING_MODEL_RE.search(model or "")):
+        return False
+
+    if dialect == "dashscope":
+        payload["enable_thinking"] = (mode == "on")
+    elif dialect == "deepseek_object":
+        payload["thinking"] = {"type": "enabled" if mode == "on" else "disabled"}
+    elif dialect == "openai_effort":
+        payload["reasoning_effort"] = "medium" if mode == "on" else "none"
+    else:
+        return False
+    return mode == "on"
+
+
+def _format_thinking_error_hint(status_code: int, detail: str) -> str:
+    if status_code == 400 and detail:
+        low = detail.lower()
+        if any(k in low for k in ("enable_thinking", "thinking", "reasoning_effort", "invalid_parameter")):
+            return "（当前模型不支持所选深度思考参数，请到设置中将深度思考控制切回「跟随模型默认」。）"
+    return ""
 
 
 def _extract_reasoning_tokens(usage: Any) -> int | None:
@@ -287,9 +324,14 @@ class AsyncLlmClient:
             resolve_dns=(transport is None and not self._allow_local),
         )
 
-    def _build_client(self, timeout_sec: float) -> httpx.AsyncClient:
+    def _build_client(self, timeout_sec: float, *, stream_mode: bool = False) -> httpx.AsyncClient:
+        timeout = (
+            httpx.Timeout(connect=15.0, read=max(60.0, timeout_sec), write=30.0, pool=15.0)
+            if stream_mode
+            else httpx.Timeout(timeout_sec)
+        )
         kwargs: dict[str, Any] = {
-            "timeout": httpx.Timeout(timeout_sec),
+            "timeout": timeout,
             "follow_redirects": False,
         }
         if self._transport is not None:
@@ -331,13 +373,7 @@ class AsyncLlmClient:
         is_reasoner = bool(_REASONER_RE.search(effective_model))
 
         effective_max_tokens = MAX_OUTPUT_TOKENS if max_output_tokens is None else int(max_output_tokens)
-        task_str = str(task_label or "")
-        if task_str.startswith("video_scene_code"):
-            allowed_ceiling = MAX_VIDEO_CODE_OUTPUT_TOKENS
-        elif task_str.startswith(("video_storyboard", "video_concepts", "video_style_compile")):
-            allowed_ceiling = MAX_VIDEO_PLAN_OUTPUT_TOKENS
-        else:
-            allowed_ceiling = MAX_OUTPUT_TOKENS
+        allowed_ceiling = _resolve_allowed_max_tokens(task_label)
         if effective_max_tokens < 1 or effective_max_tokens > allowed_ceiling:
             raise LlmError("模型请求超出已授权参数范围。", status_code=400, usage_records=self.usage_records)
 
@@ -349,9 +385,10 @@ class AsyncLlmClient:
         }
         if response_format is not None:
             payload["response_format"] = response_format
-        _apply_thinking_mode(
+        thinking_enabled = _apply_thinking_mode(
             payload,
             self.config.thinking_mode,
+            self.config.thinking_dialect,
             model=effective_model,
             is_reasoner=is_reasoner,
         )
@@ -395,7 +432,7 @@ class AsyncLlmClient:
 
         request_id = str(uuid.uuid4())
         started = time.perf_counter()
-        timeout_sec = settings.llm_reasoner_timeout_sec if is_reasoner else settings.llm_timeout_sec
+        timeout_sec = _resolve_timeout_sec(task_label, is_reasoner=is_reasoner, thinking_enabled=thinking_enabled)
         headers = {"Content-Type": "application/json"}
         if self.config.api_key:
             headers["Authorization"] = f"Bearer {self.config.api_key}"
@@ -438,7 +475,8 @@ class AsyncLlmClient:
         if response.status_code >= 400:
             detail = _extract_remote_error_detail(response)
             suffix = f" · {detail}" if detail else ""
-            msg = f"模型生成未成功（HTTP {response.status_code}{suffix}）。没有自动重试，也没有覆盖或替换原稿。"
+            hint = _format_thinking_error_hint(response.status_code, detail)
+            msg = f"模型生成未成功（HTTP {response.status_code}{suffix}）。{hint}没有自动重试，也没有覆盖或替换原稿。"
             _record_failure(msg)
             raise LlmError(msg, status_code=502 if response.status_code >= 500 else 400, usage_records=self.usage_records)
 
@@ -558,32 +596,39 @@ class AsyncLlmClient:
         response_format: dict[str, Any] | None = None,
         task_label: str = "AI 流式调用",
         on_delta: Callable[[str, str], Any] | None = None,
+        max_output_tokens: int | None = None,
     ) -> LlmChatResult:
         """
         Hardened streaming OpenAI-compatible chat call.
-        Preserves all guardrails: SSRF check, 12KB byte cap, 1600 max_tokens,
+        Preserves all guardrails: SSRF check, 12KB byte cap, task-whitelisted max_tokens,
         DeepSeek balance check, zero automatic retries, plus real-time TTFT tracking.
         """
         effective_model = (self.config.model or "").strip() or "deepseek-chat"
         is_reasoner = bool(_REASONER_RE.search(effective_model))
+
+        effective_max_tokens = MAX_OUTPUT_TOKENS if max_output_tokens is None else int(max_output_tokens)
+        allowed_ceiling = _resolve_allowed_max_tokens(task_label)
+        if effective_max_tokens < 1 or effective_max_tokens > allowed_ceiling:
+            raise LlmError("模型流式请求超出已授权参数范围。", status_code=400, usage_records=self.usage_records)
 
         payload: dict[str, Any] = {
             "model": effective_model,
             "messages": messages,
             "stream": True,
             "stream_options": {"include_usage": True},
-            "max_tokens": MAX_OUTPUT_TOKENS,
+            "max_tokens": effective_max_tokens,
         }
         if response_format is not None:
             payload["response_format"] = response_format
-        _apply_thinking_mode(
+        thinking_enabled = _apply_thinking_mode(
             payload,
             self.config.thinking_mode,
+            self.config.thinking_dialect,
             model=effective_model,
             is_reasoner=is_reasoner,
         )
 
-        if payload["max_tokens"] != MAX_OUTPUT_TOKENS or payload["stream"] is not True:
+        if payload["max_tokens"] != effective_max_tokens or payload["stream"] is not True:
             raise LlmError("模型流式请求超出已授权参数范围。", status_code=400, usage_records=self.usage_records)
 
         serialized = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
@@ -599,7 +644,7 @@ class AsyncLlmClient:
 
         request_id = str(uuid.uuid4())
         started = time.perf_counter()
-        timeout_sec = settings.llm_reasoner_timeout_sec if is_reasoner else settings.llm_timeout_sec
+        timeout_sec = _resolve_timeout_sec(task_label, is_reasoner=is_reasoner, thinking_enabled=thinking_enabled)
         headers = {
             "Content-Type": "application/json",
             "Accept": "text/event-stream, application/json",
@@ -641,7 +686,7 @@ class AsyncLlmClient:
         usage_obj: dict[str, Any] | None = None
 
         try:
-            async with self._build_client(timeout_sec) as client:
+            async with self._build_client(timeout_sec, stream_mode=True) as client:
                 async with client.stream(
                     "POST",
                     endpoint,
@@ -652,7 +697,8 @@ class AsyncLlmClient:
                         await response.aread()
                         detail = _extract_remote_error_detail(response)
                         suffix = f" · {detail}" if detail else ""
-                        msg = f"模型生成未成功（HTTP {response.status_code}{suffix}）。没有自动重试，也没有覆盖或替换原稿。"
+                        hint = _format_thinking_error_hint(response.status_code, detail)
+                        msg = f"模型生成未成功（HTTP {response.status_code}{suffix}）。{hint}没有自动重试，也没有覆盖或替换原稿。"
                         _record_failure(msg)
                         raise LlmError(
                             msg,
@@ -725,8 +771,34 @@ class AsyncLlmClient:
         full_content = "".join(full_chunks)
 
         if not full_content.strip() or (finish_reason is not None and finish_reason not in ("stop", "tool_calls")):
-            msg = "模型流式返回内容不完整或被截断，未保存为草稿。"
+            flat_content = re.sub(r"\s+", " ", full_content).strip()
+            content_chars = len(full_content)
+            head_snip = flat_content[:120]
+            tail_snip = flat_content[-120:] if content_chars > 120 else ""
+            c_tok_raw = usage_obj.get("completion_tokens") if isinstance(usage_obj, dict) else None
+            r_tok_raw = _extract_reasoning_tokens(usage_obj)
+            logger.warning(
+                "trace_id=%s llm_stream_truncated provider=%s model=%s task=%s finish_reason=%s completion=%s reasoning=%s max_tokens=%d content_chars=%d head=%r tail=%r",
+                self.trace_id,
+                self.config.provider_id,
+                effective_model,
+                task_label,
+                finish_reason,
+                c_tok_raw,
+                r_tok_raw,
+                effective_max_tokens,
+                content_chars,
+                head_snip,
+                tail_snip,
+            )
+            reasoning_part = f", reasoning_tokens={r_tok_raw}" if r_tok_raw is not None else ""
+            msg = (
+                f"模型流式返回内容不完整或被截断（finish_reason={finish_reason}, "
+                f"completion_tokens={c_tok_raw}{reasoning_part}, max_tokens={effective_max_tokens}），未保存为草稿。"
+            )
             _record_failure(msg)
+            if isinstance(c_tok_raw, int) and not isinstance(c_tok_raw, bool) and c_tok_raw >= 0:
+                self.usage_records[-1]["completionTokens"] = c_tok_raw
             raise LlmError(msg, status_code=502, usage_records=self.usage_records)
 
         if finish_reason is None:

@@ -20,6 +20,7 @@ from app.video.workflows.scene_templates import (
 from app.video.workflows.storyboard_graph import _safe_float, extract_json_object
 
 VlmReviewFn = Callable[[Path, str, dict[str, Any]], dict[str, Any]]
+_THINK_BLOCK_RE = re.compile(r"<think>[\s\S]*?</think>", re.IGNORECASE)
 
 
 class SceneCodeState(TypedDict, total=False):
@@ -408,7 +409,7 @@ def _build_scene_code_graph(
             client = AsyncLlmClient(llm_config)
             try:
                 res = asyncio.run(
-                    client.chat(
+                    client.chat_stream(
                         chat_messages,
                         task_label=f"video_scene_code_try{attempt}",
                         max_output_tokens=MAX_VIDEO_CODE_OUTPUT_TOKENS,
@@ -419,7 +420,7 @@ def _build_scene_code_graph(
                 raise
             finally:
                 usage_records.extend(client.usage_records)
-            code = res.content.strip()
+            code = _THINK_BLOCK_RE.sub("", str(res.content or "")).strip()
             fence = re.search(r"```(?:js|javascript|mjs)?\s*([\s\S]*?)```", code, re.IGNORECASE)
             if fence:
                 code = fence.group(1).strip()
