@@ -184,6 +184,26 @@
 
               <div>
                 <div class="ios-header-row" style="margin-bottom:6px;">
+                  <label for="ai-thinking-mode-select" style="font-size:13.5px;font-weight:500;">
+                    {{ wb.l('深度思考控制', 'Thinking Mode Control') }}
+                  </label>
+                </div>
+                <n-select
+                  id="ai-thinking-mode-select"
+                  v-model:value="aiForm.thinkingMode"
+                  :options="thinkingModeOptions"
+                  :disabled="wb.busy.value"
+                />
+                <p class="muted-label" style="margin-top:4px;font-size:12px;line-height:1.5;">
+                  {{ wb.l(
+                    '仅对当前渠道生效。部分模型默认开启深度思考，易耗尽输出上限或变慢；如接口报错不支持该参数，切回「跟随服务商默认」。纯推理模型（如 reasoner / r1 / qwq / -thinking）会自动跳过。',
+                    'Applies to this provider only. Some models enable thinking by default and may hit output caps; switch back to provider default if rejected. Pure reasoning models (reasoner / r1 / qwq / -thinking) are always skipped.'
+                  ) }}
+                </p>
+              </div>
+
+              <div>
+                <div class="ios-header-row" style="margin-bottom:6px;">
                   <label for="model-visibility-trigger" style="font-size:13.5px;font-weight:500;">
                     {{ wb.l('选择出现在工作区的模型', 'Visible Workspace Models') }}
                   </label>
@@ -340,7 +360,27 @@ const selectedProviderId = ref('DeepSeek');
 const aiForm = reactive({
   baseUrl: 'https://api.deepseek.com',
   apiKey: '',
+  thinkingMode: 'off_thinking_disabled',
 });
+
+const thinkingModeOptions = computed(() => ([
+  {
+    label: props.wb.l('跟随服务商默认（不传参数 · 兼容多数非思考 / 未知接口）', 'Provider default (omit param · safest for unknown APIs)'),
+    value: 'default',
+  },
+  {
+    label: props.wb.l('关闭思考（enable_thinking: false · 阿里云百炼 / Qwen3・Qwen4 / vLLM）', 'Disable thinking (enable_thinking: false · Bailian / Qwen3-4 / vLLM)'),
+    value: 'off_enable_thinking',
+  },
+  {
+    label: props.wb.l('关闭思考（thinking: disabled · DeepSeek / MiMo / 智谱）', 'Disable thinking (thinking: disabled · DeepSeek / MiMo / Zhipu)'),
+    value: 'off_thinking_disabled',
+  },
+  {
+    label: props.wb.l('关闭思考（reasoning_effort: none · OpenAI 兼容接口）', 'Disable thinking (reasoning_effort: none · OpenAI-compatible)'),
+    value: 'off_reasoning_effort',
+  },
+]));
 const addingCustom = ref(false);
 const customForm = reactive({ name: '', baseUrl: '' });
 const showApiKey = ref(false);
@@ -374,6 +414,7 @@ const fallbackProviders = Object.entries(PROVIDER_METAS).map(([id, meta]) => ({
   baseUrl: meta.baseUrl,
   keyLink: meta.keyLink || '',
   models: [],
+  thinkingMode: (id === 'DeepSeek' || id === 'MiMo') ? 'off_thinking_disabled' : (id === 'Qwen' ? 'off_enable_thinking' : 'default'),
 }));
 
 const providerList = computed(() => {
@@ -524,6 +565,7 @@ function syncAiFromStatus() {
   if (match) {
     selectedProviderId.value = match.id;
     aiForm.baseUrl = match.baseUrl || '';
+    aiForm.thinkingMode = match.thinkingMode || 'default';
     syncModelsDraftFromProvider(match);
   }
   syncGuardFromSummary(data?.usageSummary);
@@ -592,6 +634,7 @@ function onProviderChange(nextId) {
   const found = providerList.value.find(p => p.id === nextId);
   aiForm.baseUrl = found?.baseUrl || '';
   aiForm.apiKey = '';
+  aiForm.thinkingMode = found?.thinkingMode || 'default';
   modelPopoverOpen.value = false;
   modelSearchQuery.value = '';
   customModelInput.value = '';
@@ -838,6 +881,7 @@ function submitProvider(syncModels = true, activate = false, mode = syncModels ?
         noKeyNeeded: cur.noKeyNeeded,
         syncModels,
         activate,
+        thinkingMode: aiForm.thinkingMode || 'default',
       };
       if (modelSelectionDirty.value || (!syncModels && catalogModelsDraft.value.length)) {
         payload.models = catalogModelsDraft.value;
@@ -854,7 +898,10 @@ function submitProvider(syncModels = true, activate = false, mode = syncModels ?
       await props.wb.loadConnectionStatus();
       props.wb.loadRemoteBalance();
       const updatedProvider = res?.providers?.find(p => p.id === (res.savedProviderId || cur.id));
-      if (updatedProvider) syncModelsDraftFromProvider(updatedProvider, { force: true });
+      if (updatedProvider) {
+        aiForm.thinkingMode = updatedProvider.thinkingMode || aiForm.thinkingMode || 'default';
+        syncModelsDraftFromProvider(updatedProvider, { force: true });
+      }
 
       const count = Array.isArray(res?.observedModelIds) ? res.observedModelIds.length : 0;
       const visibleCount = updatedProvider?.visibleModels?.length ?? updatedProvider?.models?.length ?? 0;

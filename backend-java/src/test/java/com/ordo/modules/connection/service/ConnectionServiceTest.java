@@ -110,4 +110,52 @@ class ConnectionServiceTest {
         assertThat(cleared.selectedModels()).isNull();
         verify(repository).upsertUserMeta(eq(1L), eq("active_provider_id"), any());
     }
+
+    @Test
+    void saveProviderValidatesPersistsAndPreservesThinkingMode() {
+        ConnectionRepository.ProviderRow existingCustom = new ConnectionRepository.ProviderRow(
+                "custom-bailian",
+                "阿里云百炼",
+                true,
+                false,
+                "https://ws-abc.cn-beijing.maas.aliyuncs.com/compatible-mode/v1",
+                "",
+                List.of("qwen4-max"),
+                List.of("qwen4-max"),
+                "enc-key",
+                "sk-***9999",
+                "2026-12-19T00:00:00Z",
+                PresetProviders.THINKING_DEFAULT
+        );
+        when(repository.getUserMeta(1L)).thenReturn(Map.of(
+                "active_provider_id", "custom-bailian",
+                "active_model", "qwen4-max"
+        ));
+        when(repository.listUserProviders(1L)).thenReturn(List.of(existingCustom));
+
+        // Invalid thinkingMode rejected with 400
+        org.assertj.core.api.Assertions.assertThatThrownBy(() ->
+                service.saveProvider(1L, Map.of(
+                        "id", "custom-bailian",
+                        "baseUrl", "https://ws-abc.cn-beijing.maas.aliyuncs.com/compatible-mode/v1",
+                        "syncModels", false,
+                        "thinkingMode", "invalid_mode"
+                ))
+        ).isInstanceOf(com.ordo.common.ApiException.class);
+
+        // Valid thinkingMode saved
+        service.saveProvider(1L, Map.of(
+                "id", "custom-bailian",
+                "baseUrl", "https://ws-abc.cn-beijing.maas.aliyuncs.com/compatible-mode/v1",
+                "syncModels", false,
+                "thinkingMode", PresetProviders.THINKING_OFF_ENABLE_THINKING
+        ));
+        ArgumentCaptor<ConnectionRepository.ProviderRow> captor = ArgumentCaptor.forClass(ConnectionRepository.ProviderRow.class);
+        verify(repository).upsertProvider(eq(1L), captor.capture());
+        assertThat(captor.getValue().thinkingMode()).isEqualTo(PresetProviders.THINKING_OFF_ENABLE_THINKING);
+        assertThat(PresetProviders.defaultThinkingModeForPreset("DeepSeek")).isEqualTo(PresetProviders.THINKING_OFF_THINKING_DISABLED);
+        assertThat(PresetProviders.defaultThinkingModeForPreset("MiMo")).isEqualTo(PresetProviders.THINKING_OFF_THINKING_DISABLED);
+        assertThat(PresetProviders.defaultThinkingModeForPreset("Qwen")).isEqualTo(PresetProviders.THINKING_OFF_ENABLE_THINKING);
+        assertThat(PresetProviders.defaultThinkingModeForPreset("OpenAI")).isEqualTo(PresetProviders.THINKING_DEFAULT);
+    }
 }

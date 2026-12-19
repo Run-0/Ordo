@@ -216,7 +216,8 @@ public class ConnectionService {
 
         ConnectionRepository.ProviderRow row = new ConnectionRepository.ProviderRow(
                 provider, preset.name(), "Custom".equals(provider), preset.noKeyNeeded(),
-                baseUrl, preset.keyLink(), mergedModels, null, encrypted, keyHint, verifiedAt
+                baseUrl, preset.keyLink(), mergedModels, null, encrypted, keyHint, verifiedAt,
+                PresetProviders.defaultThinkingModeForPreset(provider)
         );
         repository.upsertProvider(userId, row);
         repository.upsertUserMeta(userId, META_ACTIVE_PROVIDER, provider);
@@ -237,6 +238,16 @@ public class ConnectionService {
         List<String> explicitSelected = !hasSelectedKey ? null
                 : (input.get("selectedModels") == null ? null : PresetProviders.validateModelArrayInput(input.get("selectedModels"), "可见模型列表"));
 
+        boolean hasThinkingMode = input.containsKey("thinkingMode");
+        String explicitThinkingMode = null;
+        if (hasThinkingMode && input.get("thinkingMode") != null) {
+            String rawThinking = String.valueOf(input.get("thinkingMode")).trim();
+            if (!PresetProviders.VALID_THINKING_MODES.contains(rawThinking)) {
+                throw new ApiException(HttpStatus.BAD_REQUEST, "深度思考控制参数无效。");
+            }
+            explicitThinkingMode = rawThinking;
+        }
+
         UserBundle bundle = loadUserBundle(userId);
         String rawId = input.get("id") instanceof String s ? s.trim() : "";
         boolean isNewCustom = Boolean.TRUE.equals(input.get("custom"))
@@ -253,7 +264,8 @@ public class ConnectionService {
             entry = new ProviderState(
                     "custom-" + UUID.randomUUID().toString().substring(0, 8),
                     name, true, noKeyNeeded, "", "",
-                    new ArrayList<>(), null, null, "", null
+                    new ArrayList<>(), null, null, "", null,
+                    explicitThinkingMode != null ? explicitThinkingMode : PresetProviders.THINKING_DEFAULT
             );
         } else {
             entry = bundle.providers().get(rawId);
@@ -313,6 +325,9 @@ public class ConnectionService {
             entry.keyHint = cryptoService.maskKeyHint(incomingKey);
         }
         entry.baseUrl = cleanUrl;
+        if (hasThinkingMode) {
+            entry.thinkingMode = explicitThinkingMode != null ? explicitThinkingMode : PresetProviders.THINKING_DEFAULT;
+        }
         if (!isDraftCustom) {
             entry.verifiedAt = Instant.now().toString();
         }
@@ -538,7 +553,14 @@ public class ConnectionService {
         String model = (bundle.activeModel() != null && !bundle.activeModel().isBlank())
                 ? bundle.activeModel()
                 : (!entry.models.isEmpty() ? entry.models.get(0) : PresetProviders.DEFAULT_MODEL);
-        return new ResolvedLlmConfig(entry.id, entry.name, cleanBaseUrl, model, apiKey);
+        return new ResolvedLlmConfig(
+                entry.id,
+                entry.name,
+                cleanBaseUrl,
+                model,
+                apiKey,
+                PresetProviders.normalizeThinkingMode(entry.thinkingMode, PresetProviders.THINKING_DEFAULT)
+        );
     }
 
     /**
@@ -563,7 +585,8 @@ public class ConnectionService {
                 cleanBaseUrl,
                 apiKey,
                 entry.noKeyNeeded,
-                new ArrayList<>(entry.models)
+                new ArrayList<>(entry.models),
+                PresetProviders.normalizeThinkingMode(entry.thinkingMode, PresetProviders.THINKING_DEFAULT)
         );
     }
 
@@ -594,7 +617,8 @@ public class ConnectionService {
             if (deletedPresets.contains(p.id())) continue;
             map.put(p.id(), new ProviderState(
                     p.id(), p.name(), false, p.noKeyNeeded(), p.baseUrl(), p.keyLink(),
-                    new ArrayList<>(p.seedModels()), null, null, "", null
+                    new ArrayList<>(p.seedModels()), null, null, "", null,
+                    PresetProviders.defaultThinkingModeForPreset(p.id())
             ));
         }
 
@@ -616,7 +640,11 @@ public class ConnectionService {
                     row.selectedModels() == null ? null : PresetProviders.normalizeModelsList(row.selectedModels()),
                     row.encryptedApiKey(),
                     row.keyHint() == null ? "" : row.keyHint(),
-                    row.verifiedAt()
+                    row.verifiedAt(),
+                    PresetProviders.normalizeThinkingMode(
+                            row.thinkingMode(),
+                            existing != null ? existing.thinkingMode : PresetProviders.defaultThinkingModeForPreset(row.id())
+                    )
             ));
         }
 
@@ -689,6 +717,7 @@ public class ConnectionService {
             item.put("models", new ArrayList<>(p.models));
             item.put("selectedModels", p.selectedModels == null ? null : new ArrayList<>(p.selectedModels));
             item.put("visibleModels", resolveVisibleModels(p));
+            item.put("thinkingMode", PresetProviders.normalizeThinkingMode(p.thinkingMode, PresetProviders.THINKING_DEFAULT));
             out.add(item);
         }
         return out;
@@ -833,9 +862,11 @@ public class ConnectionService {
         String encryptedApiKey;
         String keyHint;
         String verifiedAt;
+        String thinkingMode;
 
         ProviderState(String id, String name, boolean custom, boolean noKeyNeeded, String baseUrl, String keyLink,
-                      List<String> models, List<String> selectedModels, String encryptedApiKey, String keyHint, String verifiedAt) {
+                      List<String> models, List<String> selectedModels, String encryptedApiKey, String keyHint,
+                      String verifiedAt, String thinkingMode) {
             this.id = id;
             this.name = name;
             this.custom = custom;
@@ -847,12 +878,13 @@ public class ConnectionService {
             this.encryptedApiKey = encryptedApiKey;
             this.keyHint = keyHint;
             this.verifiedAt = verifiedAt;
+            this.thinkingMode = PresetProviders.normalizeThinkingMode(thinkingMode, PresetProviders.THINKING_DEFAULT);
         }
 
         ConnectionRepository.ProviderRow toRow() {
             return new ConnectionRepository.ProviderRow(
                     id, name, custom, noKeyNeeded, baseUrl, keyLink,
-                    models, selectedModels, encryptedApiKey, keyHint, verifiedAt
+                    models, selectedModels, encryptedApiKey, keyHint, verifiedAt, thinkingMode
             );
         }
     }
@@ -862,8 +894,12 @@ public class ConnectionService {
             String providerName,
             String baseUrl,
             String model,
-            String apiKey
+            String apiKey,
+            String thinkingMode
     ) {
+        public ResolvedLlmConfig(String providerId, String providerName, String baseUrl, String model, String apiKey) {
+            this(providerId, providerName, baseUrl, model, apiKey, PresetProviders.THINKING_DEFAULT);
+        }
     }
 
     public record ResolvedProviderCredential(
@@ -872,8 +908,19 @@ public class ConnectionService {
             String baseUrl,
             String apiKey,
             boolean noKeyNeeded,
-            List<String> models
+            List<String> models,
+            String thinkingMode
     ) {
+        public ResolvedProviderCredential(
+                String providerId,
+                String providerName,
+                String baseUrl,
+                String apiKey,
+                boolean noKeyNeeded,
+                List<String> models
+        ) {
+            this(providerId, providerName, baseUrl, apiKey, noKeyNeeded, models, PresetProviders.THINKING_DEFAULT);
+        }
     }
 
     public record ProviderCatalogInfo(

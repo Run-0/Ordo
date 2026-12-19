@@ -19,6 +19,17 @@ public final class PresetProviders {
     public static final int BUILTIN_EMBEDDING_DIM = 512;
     public static final double MIN_ACCOUNT_BALANCE_CNY = 0.01;
 
+    public static final String THINKING_DEFAULT = "default";
+    public static final String THINKING_OFF_ENABLE_THINKING = "off_enable_thinking";
+    public static final String THINKING_OFF_THINKING_DISABLED = "off_thinking_disabled";
+    public static final String THINKING_OFF_REASONING_EFFORT = "off_reasoning_effort";
+    public static final Set<String> VALID_THINKING_MODES = Set.of(
+            THINKING_DEFAULT,
+            THINKING_OFF_ENABLE_THINKING,
+            THINKING_OFF_THINKING_DISABLED,
+            THINKING_OFF_REASONING_EFFORT
+    );
+
     private static final Pattern NON_CHAT_MODEL_RE = Pattern.compile(
             "(?:^|[-_.:/])(asr|tts|voiceclone|voicedesign|embedding|rerank|whisper|dall-e|moderation|realtime|audio|speech|video|image)(?:$|[-_.:/])",
             Pattern.CASE_INSENSITIVE
@@ -158,6 +169,25 @@ public final class PresetProviders {
                 : RECOMMENDED_EMBEDDING_MODELS.getOrDefault(providerId, List.of());
         out.addAll(recommended);
         return new ArrayList<>(out);
+    }
+
+    public static String defaultThinkingModeForPreset(String providerId) {
+        if ("DeepSeek".equals(providerId) || "MiMo".equals(providerId)) {
+            return THINKING_OFF_THINKING_DISABLED;
+        }
+        if ("Qwen".equals(providerId)) {
+            return THINKING_OFF_ENABLE_THINKING;
+        }
+        return THINKING_DEFAULT;
+    }
+
+    public static String normalizeThinkingMode(String raw, String fallback) {
+        String safeFallback = (fallback != null && VALID_THINKING_MODES.contains(fallback)) ? fallback : THINKING_DEFAULT;
+        if (raw == null || raw.isBlank()) {
+            return safeFallback;
+        }
+        String trimmed = raw.trim();
+        return VALID_THINKING_MODES.contains(trimmed) ? trimmed : safeFallback;
     }
 
     public static void validateKeyFormat(String providerId, String apiKey) {

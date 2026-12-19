@@ -84,6 +84,7 @@ async def test_llm_client_caps_and_zero_auto_retry():
             base_url="https://api.deepseek.com/v1",
             model="deepseek-chat",
             api_key="sk-test-secret-do-not-log",
+            thinking_mode="off_thinking_disabled",
         ),
         trace_id="trace-1",
         transport=httpx.MockTransport(handler),
@@ -135,7 +136,7 @@ async def test_llm_client_zero_retry_on_500_records_failure():
 
 
 @pytest.mark.asyncio
-async def test_video_plan_whitelist_relay_thinking_and_truncation_diagnostics():
+async def test_video_plan_whitelist_and_truncation_diagnostics(caplog):
     seen: list[dict] = []
 
     def ok_handler(request: httpx.Request) -> httpx.Response:
@@ -148,8 +149,8 @@ async def test_video_plan_whitelist_relay_thinking_and_truncation_diagnostics():
             },
         )
 
-    # Third-party relay should NOT get thinking field injected
-    relay_client = AsyncLlmClient(
+    # Default thinking_mode omits vendor-specific fields regardless of host
+    default_client = AsyncLlmClient(
         LlmConfig(
             provider_id="DeepSeek",
             provider_name="Relay",
@@ -161,48 +162,35 @@ async def test_video_plan_whitelist_relay_thinking_and_truncation_diagnostics():
         transport=httpx.MockTransport(ok_handler),
     )
     for task_label in ("video_concepts", "video_storyboard_try1", "video_style_compile"):
-        await relay_client.chat(
+        await default_client.chat(
             [{"role": "user", "content": "hi"}],
             task_label=task_label,
             max_output_tokens=MAX_VIDEO_PLAN_OUTPUT_TOKENS,
         )
         assert seen[-1]["max_tokens"] == MAX_VIDEO_PLAN_OUTPUT_TOKENS
         assert "thinking" not in seen[-1]
+        assert "enable_thinking" not in seen[-1]
+        assert "reasoning_effort" not in seen[-1]
 
     with pytest.raises(LlmError):
-        await relay_client.chat(
+        await default_client.chat(
             [{"role": "user", "content": "hi"}],
             task_label="video_storyboard_try1",
             max_output_tokens=MAX_VIDEO_PLAN_OUTPUT_TOKENS + 1,
         )
     with pytest.raises(LlmError):
-        await relay_client.chat(
+        await default_client.chat(
             [{"role": "user", "content": "hi"}],
             task_label="video_scene_code_try1",
             max_output_tokens=MAX_VIDEO_CODE_OUTPUT_TOKENS + 1,
         )
 
-    # Official MiMo endpoint DOES receive thinking: disabled
-    mimo_client = AsyncLlmClient(
-        LlmConfig(
-            provider_id="MiMo",
-            provider_name="MiMo",
-            base_url="https://api.xiaomimimo.com/v1",
-            model="mimo-v2.6-flash",
-            api_key="sk-test",
-            check_balance=False,
-        ),
-        transport=httpx.MockTransport(ok_handler),
-    )
-    await mimo_client.chat([{"role": "user", "content": "hi"}], task_label="video_concepts", max_output_tokens=3072)
-    assert seen[-1]["thinking"] == {"type": "disabled"}
-
-    # Truncation error surfaces finish_reason, completion_tokens, and max_tokens
+    # Truncation error surfaces finish_reason, completion_tokens, max_tokens and logs safe head/tail snippet
     def trunc_handler(_request: httpx.Request) -> httpx.Response:
         return httpx.Response(
             200,
             json={
-                "choices": [{"finish_reason": "length", "message": {"role": "assistant", "content": "{\"partial\":"}}],
+                "choices": [{"finish_reason": "length", "message": {"role": "assistant", "content": "{\"partial\":" + "x" * 200}}],
                 "usage": {"prompt_tokens": 500, "completion_tokens": 1600, "total_tokens": 2100},
             },
         )
@@ -218,9 +206,122 @@ async def test_video_plan_whitelist_relay_thinking_and_truncation_diagnostics():
         ),
         transport=httpx.MockTransport(trunc_handler),
     )
-    with pytest.raises(LlmError) as exc_trunc:
-        await trunc_client.chat([{"role": "user", "content": "hi"}], task_label="draft")
+    with caplog.at_level("WARNING", logger="ordo.llm"):
+        with pytest.raises(LlmError) as exc_trunc:
+            await trunc_client.chat([{"role": "user", "content": "hi"}], task_label="draft")
     assert "finish_reason=length" in exc_trunc.value.message
     assert "completion_tokens=1600" in exc_trunc.value.message
     assert f"max_tokens={MAX_OUTPUT_TOKENS}" in exc_trunc.value.message
     assert exc_trunc.value.usage_records[-1]["completionTokens"] == 1600
+    assert any("llm_truncated" in rec.message and "partial" in rec.message for rec in caplog.records)
+
+
+@pytest.mark.asyncio
+async def test_user_selected_thinking_modes_and_reasoning_tokens():
+    seen: list[dict] = []
+
+    def ok_handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content.decode("utf-8"))
+        seen.append(body)
+        if body.get("stream"):
+            sse = (
+                'data: {"choices":[{"delta":{"content":"ok"},"finish_reason":"stop"}],'
+                '"usage":{"prompt_tokens":10,"completion_tokens":5,"total_tokens":15}}\n\n'
+                'data: [DONE]\n\n'
+            )
+            return httpx.Response(200, text=sse, headers={"content-type": "text/event-stream"})
+        return httpx.Response(
+            200,
+            json={
+                "choices": [{"finish_reason": "stop", "message": {"role": "assistant", "content": "{}"}}],
+                "usage": {"prompt_tokens": 50, "completion_tokens": 20, "total_tokens": 70},
+            },
+        )
+
+    # Explicit user selection works on ANY OpenAI-compatible host (no domain hardcoding)
+    mode_cases = (
+        ("default", "qwen4-max", None, None),
+        ("off_enable_thinking", "qwen4-max", "enable_thinking", False),
+        ("off_thinking_disabled", "custom-model", "thinking", {"type": "disabled"}),
+        ("off_reasoning_effort", "gpt-5-mini", "reasoning_effort", "none"),
+        # Pure reasoning-only models skip disabling even if provider sets off_*
+        ("off_enable_thinking", "qwen3-235b-a22b-thinking-2507", None, None),
+        ("off_enable_thinking", "qwq-32b", None, None),
+        ("off_thinking_disabled", "deepseek-reasoner", None, None),
+    )
+    for mode, model, expected_key, expected_val in mode_cases:
+        client = AsyncLlmClient(
+            LlmConfig(
+                provider_id="custom-any",
+                provider_name="AnyProvider",
+                base_url="https://custom-relay.example.com/v1",
+                model=model,
+                api_key="sk-test",
+                check_balance=False,
+                thinking_mode=mode,
+            ),
+            transport=httpx.MockTransport(ok_handler),
+        )
+        await client.chat([{"role": "user", "content": "hi"}], task_label="video_storyboard_try1", max_output_tokens=4096)
+        payload = seen[-1]
+        for k in ("enable_thinking", "thinking", "reasoning_effort"):
+            if k == expected_key:
+                assert payload[k] == expected_val
+            else:
+                assert k not in payload
+
+    # Streaming path honors explicit thinking_mode as well
+    for mode, expected_key, expected_val in (
+        ("off_enable_thinking", "enable_thinking", False),
+        ("off_thinking_disabled", "thinking", {"type": "disabled"}),
+        ("off_reasoning_effort", "reasoning_effort", "none"),
+    ):
+        stream_client = AsyncLlmClient(
+            LlmConfig(
+                provider_id="custom-any",
+                provider_name="AnyProvider",
+                base_url="https://custom-relay.example.com/v1",
+                model="qwen4-max",
+                api_key="sk-test",
+                check_balance=False,
+                thinking_mode=mode,
+            ),
+            transport=httpx.MockTransport(ok_handler),
+        )
+        await stream_client.chat_stream([{"role": "user", "content": "hi"}], task_label="draft")
+        assert seen[-1][expected_key] == expected_val
+
+    # Truncation diagnostics surface reasoning_tokens when returned by provider
+    def reason_trunc_handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "choices": [{"finish_reason": "length", "message": {"role": "assistant", "content": ""}}],
+                "usage": {
+                    "prompt_tokens": 500,
+                    "completion_tokens": 4096,
+                    "total_tokens": 4596,
+                    "completion_tokens_details": {"reasoning_tokens": 4096},
+                },
+            },
+        )
+
+    trunc_client = AsyncLlmClient(
+        LlmConfig(
+            provider_id="custom-bailian",
+            provider_name="Bailian",
+            base_url="https://ws-abc123.cn-beijing.maas.aliyuncs.com/compatible-mode/v1",
+            model="qwen4-max",
+            api_key="sk-test",
+            check_balance=False,
+            thinking_mode="default",
+        ),
+        transport=httpx.MockTransport(reason_trunc_handler),
+    )
+    with pytest.raises(LlmError) as exc_rt:
+        await trunc_client.chat(
+            [{"role": "user", "content": "hi"}],
+            task_label="video_storyboard_try1",
+            max_output_tokens=4096,
+        )
+    assert "reasoning_tokens=4096" in exc_rt.value.message

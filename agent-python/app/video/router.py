@@ -44,6 +44,7 @@ def _parse_llm_config(raw: dict[str, Any] | None) -> LlmConfig | None:
         api_key=str(raw.get("apiKey") or ""),
         allow_local_http=bool(raw.get("allowLocalHttp", False)),
         check_balance=bool(raw.get("checkBalance", True)),
+        thinking_mode=str(raw.get("thinkingMode") or "default").strip(),
     )
 
 

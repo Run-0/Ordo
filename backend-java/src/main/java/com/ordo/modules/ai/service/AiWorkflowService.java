@@ -380,6 +380,7 @@ public class AiWorkflowService {
             llmConfig.put("apiKey", active.apiKey() == null ? "" : active.apiKey());
             llmConfig.put("allowLocalHttp", properties.guard().allowLocalHttp());
             llmConfig.put("checkBalance", "DeepSeek".equals(active.providerId()));
+            llmConfig.put("thinkingMode", active.thinkingMode() != null ? active.thinkingMode() : "default");
 
             Map<String, Object> response = runner.apply(llmConfig, traceId);
             List<Map<String, Object>> usageRecords = extractUsageRecords(response);

@@ -1373,6 +1373,7 @@ public class VideoService {
         cfg.put("apiKey", cred.apiKey() != null ? cred.apiKey() : "");
         cfg.put("allowLocalHttp", properties.guard().allowLocalHttp());
         cfg.put("checkBalance", "DeepSeek".equals(cred.providerId()));
+        cfg.put("thinkingMode", cred.thinkingMode() != null ? cred.thinkingMode() : "default");
         return cfg;
     }
 
@@ -1385,6 +1386,7 @@ public class VideoService {
         cfg.put("apiKey", active.apiKey() != null ? active.apiKey() : "");
         cfg.put("allowLocalHttp", properties.guard().allowLocalHttp());
         cfg.put("checkBalance", "DeepSeek".equals(active.providerId()));
+        cfg.put("thinkingMode", active.thinkingMode() != null ? active.thinkingMode() : "default");
         return cfg;
     }
 

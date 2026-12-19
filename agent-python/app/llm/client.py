@@ -26,8 +26,13 @@ MAX_VIDEO_CODE_OUTPUT_TOKENS = 6_144
 MIN_ACCOUNT_BALANCE_CNY = 1.0
 
 _REASONER_RE = re.compile(r"reasoner|r1|qwq|^o[134]", re.IGNORECASE)
-_MIMO_RE = re.compile(r"(^|[^a-z])mimo([^a-z]|$)", re.IGNORECASE)
-_OFFICIAL_THINKING_HOSTS = ("api.deepseek.com", "api.xiaomimimo.com")
+_EXPLICIT_THINKING_MODEL_RE = re.compile(r"(?:^|[-_])(?:thinking|reasoner)(?:$|[-_])", re.IGNORECASE)
+VALID_THINKING_MODES = (
+    "default",
+    "off_enable_thinking",
+    "off_thinking_disabled",
+    "off_reasoning_effort",
+)
 _OBFUSCATED_IP_RE = re.compile(r"^(?:\d+|0x[0-9a-f]+)$", re.IGNORECASE)
 _DECIMAL_RE = re.compile(r"^\d+(?:\.\d+)?$")
 
@@ -41,6 +46,7 @@ class LlmConfig:
     api_key: str = ""
     allow_local_http: bool = False
     check_balance: bool = True
+    thinking_mode: str = "default"
 
 
 @dataclass
@@ -180,11 +186,35 @@ def estimate_usage_cny(provider: str, _model: str, usage: dict[str, Any] | None)
     return round(raw, 6)
 
 
-def _should_disable_thinking(base_url: str, *, is_deepseek: bool, is_mimo: bool, is_reasoner: bool) -> bool:
-    if is_reasoner or not (is_deepseek or is_mimo):
-        return False
-    host = (urlparse(base_url).hostname or "").lower()
-    return host in _OFFICIAL_THINKING_HOSTS or host.endswith(".deepseek.com") or host.endswith(".xiaomimimo.com")
+def _apply_thinking_mode(
+    payload: dict[str, Any],
+    thinking_mode: str,
+    *,
+    model: str,
+    is_reasoner: bool,
+) -> None:
+    """Applies user-selected provider thinking-control protocol; skips pure reasoning-only models."""
+    if is_reasoner or _EXPLICIT_THINKING_MODEL_RE.search(model or ""):
+        return
+    mode = str(thinking_mode or "default").strip()
+    if mode == "off_enable_thinking":
+        payload["enable_thinking"] = False
+    elif mode == "off_thinking_disabled":
+        payload["thinking"] = {"type": "disabled"}
+    elif mode == "off_reasoning_effort":
+        payload["reasoning_effort"] = "none"
+
+
+def _extract_reasoning_tokens(usage: Any) -> int | None:
+    if not isinstance(usage, dict):
+        return None
+    details = usage.get("completion_tokens_details")
+    if not isinstance(details, dict):
+        return None
+    r_tok = details.get("reasoning_tokens")
+    if isinstance(r_tok, int) and not isinstance(r_tok, bool) and r_tok >= 0:
+        return r_tok
+    return None
 
 
 def _extract_remote_error_detail(response: httpx.Response) -> str:
@@ -298,8 +328,6 @@ class AsyncLlmClient:
         max_output_tokens: int | None = None,
     ) -> LlmChatResult:
         effective_model = (self.config.model or "").strip() or "deepseek-chat"
-        is_deepseek = self.config.provider_id == "DeepSeek"
-        is_mimo = self.config.provider_id == "MiMo" or bool(_MIMO_RE.search(effective_model))
         is_reasoner = bool(_REASONER_RE.search(effective_model))
 
         effective_max_tokens = MAX_OUTPUT_TOKENS if max_output_tokens is None else int(max_output_tokens)
@@ -321,8 +349,12 @@ class AsyncLlmClient:
         }
         if response_format is not None:
             payload["response_format"] = response_format
-        if _should_disable_thinking(self.clean_base_url, is_deepseek=is_deepseek, is_mimo=is_mimo, is_reasoner=is_reasoner):
-            payload["thinking"] = {"type": "disabled"}
+        _apply_thinking_mode(
+            payload,
+            self.config.thinking_mode,
+            model=effective_model,
+            is_reasoner=is_reasoner,
+        )
 
         # Guardrail verification: immutable caps
         if payload["max_tokens"] != effective_max_tokens or payload["stream"] is not False:
@@ -425,9 +457,30 @@ class AsyncLlmClient:
 
         if not isinstance(message, dict) or finish_reason not in ("stop", "tool_calls"):
             c_tok_raw = usage.get("completion_tokens") if isinstance(usage, dict) else None
+            r_tok_raw = _extract_reasoning_tokens(usage)
+            reasoning_part = f", reasoning_tokens={r_tok_raw}" if r_tok_raw is not None else ""
+            raw_content = str(message.get("content") or "") if isinstance(message, dict) else ""
+            flat_content = re.sub(r"\s+", " ", raw_content).strip()
+            content_chars = len(raw_content)
+            head_snip = flat_content[:120]
+            tail_snip = flat_content[-120:] if content_chars > 120 else ""
+            logger.warning(
+                "trace_id=%s llm_truncated provider=%s model=%s task=%s finish_reason=%s completion=%s reasoning=%s max_tokens=%d content_chars=%d head=%r tail=%r",
+                self.trace_id,
+                self.config.provider_id,
+                effective_model,
+                task_label,
+                finish_reason,
+                c_tok_raw,
+                r_tok_raw,
+                effective_max_tokens,
+                content_chars,
+                head_snip,
+                tail_snip,
+            )
             msg = (
                 f"模型返回内容不完整或被截断（finish_reason={finish_reason}, "
-                f"completion_tokens={c_tok_raw}, max_tokens={effective_max_tokens}），未保存为草稿。"
+                f"completion_tokens={c_tok_raw}{reasoning_part}, max_tokens={effective_max_tokens}），未保存为草稿。"
             )
             _record_failure(msg)
             if isinstance(c_tok_raw, int) and not isinstance(c_tok_raw, bool) and c_tok_raw >= 0:
@@ -512,8 +565,6 @@ class AsyncLlmClient:
         DeepSeek balance check, zero automatic retries, plus real-time TTFT tracking.
         """
         effective_model = (self.config.model or "").strip() or "deepseek-chat"
-        is_deepseek = self.config.provider_id == "DeepSeek"
-        is_mimo = self.config.provider_id == "MiMo" or bool(_MIMO_RE.search(effective_model))
         is_reasoner = bool(_REASONER_RE.search(effective_model))
 
         payload: dict[str, Any] = {
@@ -525,8 +576,12 @@ class AsyncLlmClient:
         }
         if response_format is not None:
             payload["response_format"] = response_format
-        if _should_disable_thinking(self.clean_base_url, is_deepseek=is_deepseek, is_mimo=is_mimo, is_reasoner=is_reasoner):
-            payload["thinking"] = {"type": "disabled"}
+        _apply_thinking_mode(
+            payload,
+            self.config.thinking_mode,
+            model=effective_model,
+            is_reasoner=is_reasoner,
+        )
 
         if payload["max_tokens"] != MAX_OUTPUT_TOKENS or payload["stream"] is not True:
             raise LlmError("模型流式请求超出已授权参数范围。", status_code=400, usage_records=self.usage_records)

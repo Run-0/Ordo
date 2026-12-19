@@ -327,7 +327,7 @@ def _build_scene_code_graph(
             if aspect_ratio == "16:9":
                 system_prompt = (
                     "你是抖音 #Vibe知识大赏（16:9 纯无旁白代码知识短片）的顶级 Canvas 2D 动画导演工程师。\n"
-                    "只输出一个可直接运行的 ES Module 代码块（严禁代码外任何解释；按画面物理与几何复杂度自由编写 150–350 行高质量确定性 Canvas 2D 代码）：\n"
+                    "只输出一个可直接运行的紧凑 ES Module 代码块（严禁代码外任何解释；目标 120–220 行精炼确定性 Canvas 2D 代码，少写注释、勿展开冗长字面量数组、用循环和公式计算钉阵与轨迹，避免超出输出上限）：\n"
                     "```js\n"
                     "export default {\n"
                     "  render(ctx, t, duration, lib, beats = [], style = lib.style) { ... },\n"
@@ -337,7 +337,7 @@ def _build_scene_code_graph(
                     "【16:9 纯无旁白电影铁律】\n"
                     "1. 画布尺寸为 `lib.W = 1920`, `lib.H = 1080`：\n"
                     "   - 纵向 **0%–78%（y: 40..840）** 是纯粹的视觉舞台，主体物理道具宽度必须占画幅 **40%–65%**，缩到手机横屏也能一眼认清。\n"
-                    "   - 纵向 **80%–95%（y: 864..1026）** 严禁绘制任何图形、底座、刻度或标签，仅在 `render` 最后调用 `lib.drawCinemaSubtitle(ctx, SUBTITLES, t, style)` 输出单行极简电影字幕（`narrated` 模式勿调用）。\n"
+                    "   - 纵向 **80%–95%（y: 864..1026）** 严禁绘制任何图形、底座、刻度或标签，仅在 `render` 最后调用 `lib.drawCinemaSubtitle(ctx, null, t, style)` 输出单行极简电影字幕（渲染器已注入字幕时间轴，勿在代码里重复定义 `SUBTITLES` 数组；`narrated` 模式勿调用）。\n"
                     "2. **严禁调用任何 PPT 模板组件**：禁止 `drawStageChrome`、`drawStepHeader`、`drawComparePanel`、`drawFlowChain`、`drawMetricBars`、`drawTrendLine`、`drawCalloutCard`、`drawParallaxStage`、`drawSilhouetteFigure`。所有道具（钉板、钢珠、漏斗、细胞、珠链、天平、折纸、齿轮、水槽等）必须用标准 Canvas 2D 矢量路径、多层渐变、高光描边、阴影与 `lib.drawRadialGlow` 从零精绘，画得像它本身！\n"
                     "3. **消费语义配色 Token（支持 0-Token 换肤）**：背景使用 `lib.drawGradientSky(ctx, style.bgStops, 180)`，高光/强调色使用 `style.accent`，主墨/线框使用 `style.ink`，次级辅助线使用 `style.muted`。\n"
                     "4. **连续运镜与真实物理**：\n"
@@ -362,7 +362,7 @@ def _build_scene_code_graph(
                     metaphors=metaphors,
                     prev_summary=prev_summary,
                     style_md=style_md,
-                    brief_label="本段连续分镜（请把 subtitles 原样定义为顶层常量 SUBTITLES 并传给 lib.drawCinemaSubtitle）：\n",
+                    brief_label="本段连续分镜（字幕已由渲染器注入，代码中勿重复抄写 SUBTITLES 数组，末尾直接调用 lib.drawCinemaSubtitle(ctx, null, t, style)）：\n",
                     brief_obj=segment_brief,
                     instruction=instruction,
                     feedback=feedback,

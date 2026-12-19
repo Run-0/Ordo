@@ -63,7 +63,7 @@ public class ConnectionRepository {
                 SELECT id, name, custom, no_key_needed, base_url, key_link,
                        models_json::text AS models_text,
                        selected_models_json::text AS selected_models_text,
-                       encrypted_api_key, key_hint, verified_at, updated_at
+                       encrypted_api_key, key_hint, verified_at, thinking_mode, updated_at
                 FROM user_providers
                 WHERE user_id = ?
                 ORDER BY updated_at ASC
@@ -81,7 +81,8 @@ public class ConnectionRepository {
                             rs.getString("selected_models_text") == null ? null : parseStringList(rs.getString("selected_models_text"), null),
                             rs.getString("encrypted_api_key"),
                             rs.getString("key_hint"),
-                            verifiedTs == null ? null : verifiedTs.toInstant().toString()
+                            verifiedTs == null ? null : verifiedTs.toInstant().toString(),
+                            rs.getString("thinking_mode")
                     );
                 },
                 userId
@@ -98,8 +99,8 @@ public class ConnectionRepository {
                 """
                 INSERT INTO user_providers (
                     user_id, id, name, custom, no_key_needed, base_url, key_link,
-                    models_json, selected_models_json, encrypted_api_key, key_hint, verified_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?::jsonb, ?::jsonb, ?, ?, ?, ?)
+                    models_json, selected_models_json, encrypted_api_key, key_hint, verified_at, thinking_mode, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?::jsonb, ?::jsonb, ?, ?, ?, ?, ?)
                 ON CONFLICT (user_id, id) DO UPDATE SET
                     name = EXCLUDED.name,
                     custom = EXCLUDED.custom,
@@ -111,13 +112,16 @@ public class ConnectionRepository {
                     encrypted_api_key = EXCLUDED.encrypted_api_key,
                     key_hint = EXCLUDED.key_hint,
                     verified_at = EXCLUDED.verified_at,
+                    thinking_mode = EXCLUDED.thinking_mode,
                     updated_at = EXCLUDED.updated_at
                 """,
                 userId, row.id(), row.name(), row.custom(), row.noKeyNeeded(), row.baseUrl(),
                 row.keyLink() == null ? "" : row.keyLink(),
                 modelsJson, selectedJson, row.encryptedApiKey(),
                 row.keyHint() == null ? "" : row.keyHint(),
-                verifiedAt, now
+                verifiedAt,
+                (row.thinkingMode() == null || row.thinkingMode().isBlank()) ? "default" : row.thinkingMode().trim(),
+                now
         );
     }
 
@@ -459,8 +463,24 @@ public class ConnectionRepository {
             List<String> selectedModels,
             String encryptedApiKey,
             String keyHint,
-            String verifiedAt
+            String verifiedAt,
+            String thinkingMode
     ) {
+        public ProviderRow(
+                String id,
+                String name,
+                boolean custom,
+                boolean noKeyNeeded,
+                String baseUrl,
+                String keyLink,
+                List<String> models,
+                List<String> selectedModels,
+                String encryptedApiKey,
+                String keyHint,
+                String verifiedAt
+        ) {
+            this(id, name, custom, noKeyNeeded, baseUrl, keyLink, models, selectedModels, encryptedApiKey, keyHint, verifiedAt, "default");
+        }
     }
 
     public record GuardSettingsRow(
