@@ -862,3 +862,111 @@ def test_scene_code_partial_edit_patch_and_focus_sampling(monkeypatch, tmp_path:
     assert "整文件输出" in seen_prompts[1][0]
     assert "const r = 25;" in out["code"]
     assert seen_sample_times and seen_sample_times[-1] == pts
+
+
+def test_storyboard_json_sanitize_and_parse_error_retry(monkeypatch):
+    import json
+    from app.llm.client import LlmChatResult, LlmConfig
+    from app.video.workflows.storyboard_graph import extract_json_object
+
+    # 1. Repair unescaped inner quotes, raw newlines, // comments, and trailing commas in fenced JSON
+    dirty = (
+        "```json\n"
+        "{\n"
+        "  // 模型夹带的注释\n"
+        '  "segments": [\n'
+        '    {"title": "破除"从外向里烤"的误区\n第一幕", "durationSec": 24.0,},\n'
+        "  ],\n"
+        "}\n"
+        "```"
+    )
+    repaired = extract_json_object(dirty)
+    assert repaired["segments"][0]["title"] == '破除"从外向里烤"的误区\n第一幕'
+    assert repaired["segments"][0]["durationSec"] == 24.0
+
+    valid_sb = json.dumps(
+        {
+            "visualBible": "微波炉透明舱体与红色水分子偶极子",
+            "segments": [
+                {
+                    "segmentOrder": 1,
+                    "title": "水分子跳舞",
+                    "durationSec": 18.0,
+                    "visualStage": "透视微波炉炉腔",
+                    "subtitles": [
+                        {"startSec": 0.0, "endSec": 3.5, "text": "谁把冷饭瞬间加热？", "mode": "center_blank", "drawMode": "blank", "subject": "无", "verb": "无", "camera": "静止", "sfxHint": "silent"},
+                        {"startSec": 4.0, "endSec": 7.5, "text": "电磁场拨动每颗水分子。", "mode": "bottom", "drawMode": "concrete_action", "subject": "水分子", "verb": "高速翻滚碰撞", "camera": "推近 1.6x", "sfxHint": "click"},
+                        {"startSec": 8.5, "endSec": 12.0, "text": "摩擦热量从内部扩散。", "mode": "bottom", "drawMode": "camera_zoom", "subject": "热力波纹", "verb": "由内向外晕开", "camera": "拉远至 1.0x", "sfxHint": "reveal"},
+                        {"startSec": 13.0, "endSec": 16.5, "text": "它不是从外往里烤。", "mode": "bottom", "drawMode": "blank", "subject": "无", "verb": "定格留白", "camera": "静止", "sfxHint": "bass_drop"},
+                    ],
+                }
+            ],
+        },
+        ensure_ascii=False,
+    )
+
+    # 2. First attempt unparseable JSON triggers attempt 2 with parse error diagnostic injected
+    seen_msgs: list[str] = []
+    replies = ['{"segments": [BROKEN_TOKEN_HERE]}', valid_sb]
+
+    async def fake_chat_retry_ok(self, messages, *, response_format=None, task_label="AI 调用", max_output_tokens=None):
+        seen_msgs.append(messages[1]["content"])
+        return LlmChatResult(
+            content=replies.pop(0),
+            finish_reason="stop",
+            usage={"prompt_tokens": 100, "completion_tokens": 120, "total_tokens": 220},
+            estimated_cny=0.001,
+            request_id=f"req-sb-{len(seen_msgs)}",
+            provider="OpenAI",
+            model="gpt-4o-mini",
+            latency_ms=10,
+        )
+
+    fake_cfg = LlmConfig(
+        provider_id="OpenAI",
+        provider_name="Mock",
+        base_url="https://api.example.com/v1",
+        model="gpt-4o-mini",
+        api_key="sk-test",
+        check_balance=False,
+    )
+    monkeypatch.setattr("app.llm.client.AsyncLlmClient.chat", fake_chat_retry_ok)
+    out = run_storyboard_pipeline(
+        topic="微波炉是怎么加热食物的",
+        knowledge_mode="NONE",
+        audio_mode="cinema_sfx",
+        aspect_ratio="16:9",
+        skip_concepts=True,
+        llm_config=fake_cfg,
+    )
+    assert len(seen_msgs) == 2
+    assert "JSON 语法解析失败" in seen_msgs[1]
+    assert "第 1 行第" in seen_msgs[1]
+    assert len(out["scenes"]) == 1
+
+    # 3. Both attempts failing raises STORYBOARD_PARSE_ERROR with exact line/col and nearby snippet
+    async def fake_chat_always_bad(self, _messages, *, response_format=None, task_label="AI 调用", max_output_tokens=None):
+        return LlmChatResult(
+            content='```json\n{\n  "segments": [\n    {"bad": }\n  ]\n}\n```',
+            finish_reason="stop",
+            usage={"prompt_tokens": 100, "completion_tokens": 60, "total_tokens": 160},
+            estimated_cny=0.001,
+            request_id="req-sb-bad",
+            provider="OpenAI",
+            model="gpt-4o-mini",
+            latency_ms=10,
+        )
+
+    monkeypatch.setattr("app.llm.client.AsyncLlmClient.chat", fake_chat_always_bad)
+    with pytest.raises(WorkflowError) as exc_parse:
+        run_storyboard_pipeline(
+            topic="微波炉是怎么加热食物的",
+            knowledge_mode="NONE",
+            audio_mode="cinema_sfx",
+            aspect_ratio="16:9",
+            skip_concepts=True,
+            llm_config=fake_cfg,
+        )
+    assert exc_parse.value.code == "STORYBOARD_PARSE_ERROR"
+    assert "第 3 行第" in exc_parse.value.message
+    assert "附近片段" in exc_parse.value.message

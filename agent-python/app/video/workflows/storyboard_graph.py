@@ -108,20 +108,83 @@ def _slice_balanced_json(text: str) -> str:
     return text[start_idx:].strip()
 
 
+def _sanitize_llm_json(text: str) -> str:
+    """Repair common LLM JSON glitches: raw newlines in strings, unescaped inner quotes, trailing commas, // comments."""
+    out: list[str] = []
+    in_str = False
+    escaped = False
+    n = len(text)
+    i = 0
+    while i < n:
+        ch = text[i]
+        if in_str:
+            if escaped:
+                out.append(ch)
+                escaped = False
+            elif ch == "\\":
+                out.append(ch)
+                escaped = True
+            elif ch == "\n":
+                out.append("\\n")
+            elif ch == "\r":
+                out.append("\\r")
+            elif ch == "\t":
+                out.append("\\t")
+            elif ch == '"':
+                j = i + 1
+                while j < n and text[j] in " \t\r\n":
+                    j += 1
+                if j >= n or text[j] in ",:}]":
+                    out.append('"')
+                    in_str = False
+                else:
+                    out.append('\\"')
+            else:
+                out.append(ch)
+        else:
+            if ch == '"':
+                in_str = True
+                out.append(ch)
+            elif ch == "/" and i + 1 < n and text[i + 1] == "/":
+                while i < n and text[i] != "\n":
+                    i += 1
+                continue
+            else:
+                out.append(ch)
+        i += 1
+    repaired = "".join(out)
+    return re.sub(r",(\s*[}\]])", r"\1", repaired)
+
+
+def _format_json_parse_error(raw: str, exc: Exception) -> str:
+    if isinstance(exc, json.JSONDecodeError):
+        pos = getattr(exc, "pos", 0) or 0
+        # Prefer exc.doc so snippet aligns exactly with lineno/colno/pos
+        target = exc.doc if getattr(exc, "doc", None) else ""
+        if not target:
+            cleaned = _THINK_BLOCK_RE.sub("", str(raw or "")).strip()
+            fence = _FENCED_JSON_RE.search(cleaned)
+            target = fence.group(1).strip() if fence else cleaned
+        snippet = target[max(0, pos - 40) : pos + 60].replace("\n", " ")
+        return f"第 {exc.lineno} 行第 {exc.colno} 列（{exc.msg}），附近片段：{snippet}"
+    return f"摘要：{str(raw or '')[:120]}"
+
+
 def extract_json_object(text: str) -> Any:
-    """Strips <think> blocks, extracts fenced or outermost balanced JSON, and parses it."""
+    """Strips <think> blocks, extracts fenced or outermost balanced JSON, and parses it with repair fallback."""
     cleaned = _THINK_BLOCK_RE.sub("", str(text or "")).strip()
     fence = _FENCED_JSON_RE.search(cleaned)
-    if fence:
-        candidate = fence.group(1).strip()
+    raw_candidate = fence.group(1).strip() if fence else cleaned
+    balanced = _slice_balanced_json(raw_candidate)
+
+    last_exc: Exception | None = None
+    for candidate in (raw_candidate, balanced, _sanitize_llm_json(balanced)):
         try:
             return json.loads(candidate)
-        except json.JSONDecodeError:
-            return json.loads(_slice_balanced_json(candidate))
-    try:
-        return json.loads(cleaned)
-    except json.JSONDecodeError:
-        return json.loads(_slice_balanced_json(cleaned))
+        except json.JSONDecodeError as exc:
+            last_exc = exc
+    assert last_exc is not None
+    raise last_exc
 
 
 _extract_json_object = extract_json_object
@@ -718,7 +781,7 @@ def _run_layer1a_concepts(state: StoryboardState) -> StoryboardState:
         parsed = extract_json_object(raw)
     except Exception as exc:
         raise WorkflowError(
-            f"模型返回的概念隐喻 JSON 无法解析，请重试。（摘要：{raw[:120]}）",
+            f"模型返回的概念隐喻 JSON 无法解析，请重试。（{_format_json_parse_error(raw, exc)}）",
             status_code=502,
             code="CONCEPTS_PARSE_ERROR",
             usage_records=usage_records,
@@ -918,7 +981,7 @@ def _build_storyboard_graph(rag_retriever: RagRetrieverFn | None = None):
                 "1. \"blank\"（提问、命名、结论故意不画）约占全片句数的 15%-25%。\n"
                 "2. 每一句非 blank 字幕里的核心名词，在 subject 里都能找到对应实体。\n"
                 "3. 严禁出现顶部标题盒、STEP 角标、灰卡片、左右文字对比框。\n"
-                "仅输出合法 JSON，不要任何解释文字。"
+                "仅输出合法 JSON，不要任何解释文字；JSON 字符串值内部严禁使用英文双引号 \"，如需引用请统一用中文「」，严禁出现尾逗号。"
             )
             user_payload = {
                 "topic": state.get("topic"),
@@ -957,8 +1020,15 @@ def _build_storyboard_graph(rag_retriever: RagRetrieverFn | None = None):
                 try:
                     parsed = extract_json_object(raw)
                 except Exception as exc:
+                    err_detail = _format_json_parse_error(raw, exc)
+                    if sb_try == 0:
+                        validation_err_text = (
+                            f"JSON 语法解析失败：{err_detail}。"
+                            "请输出严格合法的 JSON，字符串内部引号请统一改用中文「」且不要出现尾逗号或注释。"
+                        )
+                        continue
                     raise WorkflowError(
-                        f"模型返回的 16:9 电影分镜 JSON 无法解析，请重试。（摘要：{raw[:120]}）",
+                        f"模型返回的 16:9 电影分镜 JSON 无法解析，请重试。（{err_detail}）",
                         status_code=502,
                         code="STORYBOARD_PARSE_ERROR",
                         usage_records=usage_records,
@@ -1051,7 +1121,7 @@ def _build_storyboard_graph(rag_retriever: RagRetrieverFn | None = None):
                 parsed = extract_json_object(raw)
             except Exception as exc:
                 raise WorkflowError(
-                    f"模型返回的分镜 JSON 无法解析，请重试。（摘要：{raw[:120]}）",
+                    f"模型返回的分镜 JSON 无法解析，请重试。（{_format_json_parse_error(raw, exc)}）",
                     status_code=502,
                     code="STORYBOARD_PARSE_ERROR",
                     usage_records=usage_records,
