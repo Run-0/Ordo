@@ -8,6 +8,7 @@ from app.llm.client import (
     MAX_OUTPUT_TOKENS,
     MAX_REQUEST_BYTES,
     MAX_VIDEO_CODE_OUTPUT_TOKENS,
+    MAX_VIDEO_CODE_REQUEST_BYTES,
     MAX_VIDEO_PLAN_OUTPUT_TOKENS,
     AsyncLlmClient,
     LlmConfig,
@@ -447,3 +448,58 @@ async def test_user_selected_thinking_modes_dialects_timeouts_and_400_hint(caplo
     assert "reasoning_tokens=4096" in exc_rt.value.message
     assert "max_tokens=unbounded" in exc_rt.value.message
     assert "深度思考耗尽了输出上限" in exc_rt.value.message
+
+
+@pytest.mark.asyncio
+async def test_video_scene_code_request_byte_cap_is_32kb_only_for_scene_code():
+    calls = 0
+
+    def ok_handler(request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        if "text/event-stream" in request.headers.get("accept", ""):
+            sse = (
+                'data: {"choices":[{"delta":{"content":"ok"},"finish_reason":null}]}\n\n'
+                'data: {"choices":[{"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":100,"completion_tokens":20,"total_tokens":120}}\n\n'
+                'data: [DONE]\n\n'
+            )
+            return httpx.Response(200, text=sse, headers={"content-type": "text/event-stream"})
+        return httpx.Response(
+            200,
+            json={
+                "choices": [{"finish_reason": "stop", "message": {"role": "assistant", "content": "ok"}}],
+                "usage": {"prompt_tokens": 100, "completion_tokens": 20, "total_tokens": 120},
+            },
+        )
+
+    client = AsyncLlmClient(
+        LlmConfig(
+            provider_id="OpenAI",
+            provider_name="OpenAI",
+            base_url="https://api.openai.com/v1",
+            model="gpt-4o-mini",
+            api_key="sk-test",
+            check_balance=False,
+        ),
+        transport=httpx.MockTransport(ok_handler),
+    )
+
+    mid_payload = "x" * 18_000  # > 12_000 and < 32_000
+    huge_payload = "x" * 33_000  # > 32_000
+
+    # Ordinary task still blocked at 12_000
+    with pytest.raises(LlmError) as exc_plain:
+        await client.chat([{"role": "user", "content": mid_payload}], task_label="draft")
+    assert str(MAX_REQUEST_BYTES) in exc_plain.value.message
+    assert calls == 0
+
+    # video_scene_code* allows 12_000..32_000 in both chat and chat_stream
+    await client.chat([{"role": "user", "content": mid_payload}], task_label="video_scene_code_try1")
+    await client.chat_stream([{"role": "user", "content": mid_payload}], task_label="video_scene_code_try1")
+    assert calls == 2
+
+    # video_scene_code* still blocked past 32_000
+    with pytest.raises(LlmError) as exc_huge:
+        await client.chat_stream([{"role": "user", "content": huge_payload}], task_label="video_scene_code_try1")
+    assert str(MAX_VIDEO_CODE_REQUEST_BYTES) in exc_huge.value.message
+    assert calls == 2

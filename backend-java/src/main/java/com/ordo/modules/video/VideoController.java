@@ -205,6 +205,14 @@ public class VideoController {
         return videoService.regenerateSceneCode(principal.userId(), sceneId, body);
     }
 
+    @PostMapping("/api/video/scenes/{sceneId}/rollback")
+    public Map<String, Object> rollbackSceneCode(
+            @AuthenticationPrincipal AuthPrincipal principal,
+            @PathVariable("sceneId") String sceneId
+    ) {
+        return videoService.rollbackSceneCode(principal.userId(), sceneId);
+    }
+
     @PostMapping("/api/video/projects/{id}/render")
     public Map<String, Object> renderProject(
             @AuthenticationPrincipal AuthPrincipal principal,

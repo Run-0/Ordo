@@ -673,6 +673,44 @@ public class VideoService {
     }
 
     @SuppressWarnings("unchecked")
+    public Map<String, Object> rollbackSceneCode(long userId, String sceneId) {
+        Map<String, Object> scene = repository.findScene(userId, sceneId)
+                .orElseThrow(() -> ApiException.notFound("单段不存在。"));
+        String projectId = stringVal(scene.get("projectId"));
+        List<Map<String, Object>> history = new ArrayList<>();
+        Object rawHist = scene.get("codeHistory");
+        if (rawHist instanceof List<?> list) {
+            for (Object item : list) {
+                if (item instanceof Map<?, ?> m) {
+                    history.add((Map<String, Object>) m);
+                }
+            }
+        }
+        if (history.isEmpty()) {
+            throw ApiException.badRequest("当前段落没有可回退的历史版本。");
+        }
+        Map<String, Object> snap = history.remove(0);
+        String restoredStatus = stringVal(snap.get("status")).trim().toUpperCase();
+        String status = VALID_SCENE_STATUSES.contains(restoredStatus) ? restoredStatus : "CODE_READY";
+        repository.updateSceneCodeAndPreview(
+                userId,
+                sceneId,
+                stringVal(snap.get("codeContent")),
+                snap.get("sfxEvents") instanceof List<?> l ? l : List.of(),
+                snap.get("qcReport") instanceof Map<?, ?> m ? (Map<String, Object>) m : Map.of(),
+                snap.get("previewFrames") instanceof List<?> l ? l : List.of(),
+                stringVal(snap.get("contactSheetUrl")),
+                stringVal(snap.get("blindContactSheetUrl")),
+                stringVal(snap.get("previewClipUrl")),
+                status,
+                history
+        );
+        Map<String, Object> updatedScene = signSceneUrls(repository.findScene(userId, sceneId).orElseThrow());
+        tryAutoStitchFullPreview(userId, projectId);
+        return Map.of("ok", true, "scene", updatedScene);
+    }
+
+    @SuppressWarnings("unchecked")
     private Map<String, Object> generateSceneCodeInternal(long userId, String sceneId, Map<String, Object> body, String parentJobId) {
         Map<String, Object> scene = repository.findScene(userId, sceneId)
                 .orElseThrow(() -> ApiException.notFound("单段不存在。"));
@@ -739,7 +777,14 @@ public class VideoService {
         payload.put("styleMeta", style.getOrDefault("meta", Map.of()));
         payload.put("audioMode", project.get("audioMode"));
         payload.put("burnSubtitles", project.get("burnSubtitles"));
-        payload.put("instruction", body != null ? stringVal(body.get("instruction")).trim() : "");
+        String instruction = body != null ? stringVal(body.get("instruction")).trim() : "";
+        boolean preserveExisting = body == null || !Boolean.FALSE.equals(body.get("preserveExistingCode"));
+        String existingCode = stringVal(scene.get("codeContent")).trim();
+
+        payload.put("instruction", instruction);
+        if (preserveExisting && !instruction.isBlank() && !existingCode.isBlank()) {
+            payload.put("existingCode", existingCode);
+        }
         if (vlmCfg != null) {
             payload.put("vlmConfig", vlmCfg);
         }
@@ -757,6 +802,31 @@ public class VideoService {
             if (!rawStatus.isBlank() && !VALID_SCENE_STATUSES.contains(rawStatus)) {
                 log.warn("Unexpected scene status '{}' from Python for scene={}, degrading to QC_WARN", rawStatus, sceneId);
             }
+            List<Map<String, Object>> nextHistory = new ArrayList<>();
+            if (!existingCode.isBlank()) {
+                Map<String, Object> snap = new LinkedHashMap<>();
+                snap.put("codeVersion", scene.get("codeVersion"));
+                snap.put("codeContent", existingCode);
+                snap.put("sfxEvents", scene.getOrDefault("sfxEvents", List.of()));
+                snap.put("qcReport", scene.getOrDefault("qcReport", Map.of()));
+                snap.put("previewFrames", scene.getOrDefault("previewFrames", List.of()));
+                snap.put("contactSheetUrl", stringVal(scene.get("contactSheetUrl")));
+                snap.put("blindContactSheetUrl", stringVal(scene.get("blindContactSheetUrl")));
+                snap.put("previewClipUrl", stringVal(scene.get("previewClipUrl")));
+                snap.put("status", stringVal(scene.get("status")));
+                snap.put("instruction", instruction);
+                snap.put("savedAt", Instant.now().toString());
+                nextHistory.add(snap);
+            }
+            Object rawHist = scene.get("codeHistory");
+            if (rawHist instanceof List<?> oldList) {
+                for (Object item : oldList) {
+                    if (nextHistory.size() >= 5) break;
+                    if (item instanceof Map<?, ?> m) {
+                        nextHistory.add((Map<String, Object>) m);
+                    }
+                }
+            }
             repository.updateSceneCodeAndPreview(
                     userId,
                     sceneId,
@@ -767,7 +837,8 @@ public class VideoService {
                     stringVal(res.get("contactSheetUrl")),
                     stringVal(res.get("blindContactSheetUrl")),
                     stringVal(res.get("previewClipUrl")),
-                    status
+                    status,
+                    nextHistory
             );
             Map<String, Object> updatedScene = signSceneUrls(repository.findScene(userId, sceneId).orElseThrow());
             if (ownJob) {
@@ -1322,6 +1393,20 @@ public class VideoService {
                     .map(f -> signMediaUrl(stringVal(f)))
                     .toList();
             copy.put("previewFrames", signed);
+        }
+        if (copy.get("codeHistory") instanceof List<?> history) {
+            List<Map<String, Object>> metaOnly = new ArrayList<>();
+            for (Object item : history) {
+                if (item instanceof Map<?, ?> m) {
+                    Map<String, Object> entry = new LinkedHashMap<>();
+                    entry.put("codeVersion", m.get("codeVersion"));
+                    entry.put("instruction", stringVal(m.get("instruction")));
+                    entry.put("status", stringVal(m.get("status")));
+                    entry.put("savedAt", stringVal(m.get("savedAt")));
+                    metaOnly.add(entry);
+                }
+            }
+            copy.put("codeHistory", metaOnly);
         }
         return copy;
     }

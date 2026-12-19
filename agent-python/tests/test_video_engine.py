@@ -732,3 +732,133 @@ def test_scene_code_uses_stream_and_strips_think_block(monkeypatch, tmp_path: Pa
     assert "<think>" not in out["code"]
     assert "throw new Error" not in out["code"]
     assert "export default" in out["code"]
+
+
+def test_scene_code_partial_edit_patch_and_focus_sampling(monkeypatch, tmp_path: Path):
+    from app.llm.client import LlmChatResult, LlmConfig
+    from app.video.workflows.scene_code_graph import (
+        _apply_search_replace_blocks,
+        _fit_scene_messages_to_byte_budget,
+        _resolve_focus_sample_times,
+        generate_scene_code_with_qc,
+    )
+
+    base_code = (
+        "export default {\n"
+        "  render(ctx, t, duration, lib) {\n"
+        "    // [SEG 1: 0.0s-3.5s]\n"
+        "    ctx.fillStyle = '#111111';\n"
+        "    // [SEG 2: 3.5s-7.0s]\n"
+        "    const r = 10;\n"
+        "  },\n"
+        "  sfxEvents() { return []; }\n"
+        "};"
+    )
+
+    # 1. Exact SEARCH/REPLACE patch succeeds and preserves untouched lines byte-for-byte
+    patched, err = _apply_search_replace_blocks(
+        base_code,
+        "<<<<<<< SEARCH\n    const r = 10;\n=======\n    const r = 18;\n>>>>>>> REPLACE",
+    )
+    assert err == ""
+    assert "const r = 18;" in patched
+    assert "// [SEG 1: 0.0s-3.5s]" in patched
+
+    # 2. Trailing-whitespace-tolerant line match succeeds
+    patched_ws, err_ws = _apply_search_replace_blocks(
+        base_code + "   ",
+        "<<<<<<< SEARCH\n    const r = 10;   \n=======\n    const r = 22;\n>>>>>>> REPLACE",
+    )
+    assert err_ws == ""
+    assert "const r = 22;" in patched_ws
+
+    # 3. Missing / unclosed / ambiguous match returns clear error
+    bad_none, err_none = _apply_search_replace_blocks(
+        base_code,
+        "<<<<<<< SEARCH\n    const missing = 1;\n=======\n    const missing = 2;\n>>>>>>> REPLACE",
+    )
+    assert bad_none is None and "匹配数量为 0" in err_none
+    bad_unclosed, err_unclosed = _apply_search_replace_blocks(base_code, "<<<<<<< SEARCH\nconst r = 10;")
+    assert bad_unclosed is None and "未闭合" in err_unclosed
+
+    # 4. Focus sample times cluster 3 frames inside [3.5s, 7.0s] + 3 outside anchors
+    pts = _resolve_focus_sample_times({"durationSec": 20.0}, "[3.5s-7.0s] 把钢珠放大 1.5 倍")
+    assert pts is not None and len(pts) == 6
+    inside = [p for p in pts if 3.5 <= p <= 7.0]
+    outside = [p for p in pts if p < 3.5 or p > 7.0]
+    assert len(inside) == 3 and len(outside) == 3
+    assert pts == sorted(pts)
+
+    # 5. Byte budget drops oversized existing_code completely instead of truncating JS
+    msgs_huge = _fit_scene_messages_to_byte_budget(
+        "sys",
+        header="hdr\n",
+        visual_bible="v",
+        metaphors=[],
+        prev_summary="",
+        style_md="s",
+        brief_label="brief:",
+        brief_obj={"title": "t"},
+        instruction="修改颜色",
+        feedback="",
+        existing_code="const a = 1;\n" * 3000,
+        max_bytes=2000,
+    )
+    assert "<existing_code>" not in msgs_huge[1]["content"]
+
+    # 6. End-to-end graph: attempt 1 injects <existing_code>, bad patch falls back to whole-file on attempt 2
+    seen_prompts: list[tuple[str, str]] = []
+    seen_sample_times: list[list[float] | None] = []
+    replies = [
+        "<<<<<<< SEARCH\nNON_EXISTENT_LINE;\n=======\nconst x = 1;\n>>>>>>> REPLACE",
+        f"```js\n{base_code.replace('const r = 10;', 'const r = 25;')}\n```",
+    ]
+
+    async def fake_stream(self, messages, *, response_format=None, task_label="AI 流式调用", on_delta=None, max_output_tokens=None):
+        seen_prompts.append((messages[0]["content"], messages[1]["content"]))
+        content = replies.pop(0)
+        return LlmChatResult(
+            content=content,
+            finish_reason="stop",
+            usage={"prompt_tokens": 100, "completion_tokens": 50, "total_tokens": 150},
+            estimated_cny=0.001,
+            request_id=f"req-p-{len(seen_prompts)}",
+            provider="OpenAI",
+            model="gpt-4o-mini",
+            latency_ms=10,
+        )
+
+    class SpyRenderClient:
+        def run_qc(self, **kwargs):
+            seen_sample_times.append(kwargs.get("sample_times"))
+            return {
+                "qcReport": {"passed": True, "issues": [], "warnings": []},
+                "sfxEvents": [],
+                "keyframes": [],
+            }
+
+    monkeypatch.setattr("app.llm.client.AsyncLlmClient.chat_stream", fake_stream)
+    out = generate_scene_code_with_qc(
+        scene={"sceneOrder": 1, "durationSec": 20.0, "subtitles": []},
+        scene_index=0,
+        total_scenes=1,
+        aspect_ratio="16:9",
+        instruction="[3.5s-7.0s] 把半径改大，其余不变",
+        existing_code=base_code,
+        llm_config=LlmConfig(
+            provider_id="OpenAI",
+            provider_name="Mock",
+            base_url="https://api.example.com/v1",
+            model="gpt-4o-mini",
+            api_key="sk-test",
+            check_balance=False,
+        ),
+        render_client=SpyRenderClient(),
+        work_dir=tmp_path / "sc_partial",
+    )
+    assert out["attempts"] == 2
+    assert "局部精修模式" in seen_prompts[0][0]
+    assert "<existing_code>" in seen_prompts[0][1]
+    assert "整文件输出" in seen_prompts[1][0]
+    assert "const r = 25;" in out["code"]
+    assert seen_sample_times and seen_sample_times[-1] == pts

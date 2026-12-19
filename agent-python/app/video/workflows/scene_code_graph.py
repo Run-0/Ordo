@@ -21,6 +21,70 @@ from app.video.workflows.storyboard_graph import _safe_float, extract_json_objec
 
 VlmReviewFn = Callable[[Path, str, dict[str, Any]], dict[str, Any]]
 _THINK_BLOCK_RE = re.compile(r"<think>[\s\S]*?</think>", re.IGNORECASE)
+_SR_MARKER_RE = re.compile(r"<<<<<<<\s*SEARCH\b")
+_SR_BLOCK_RE = re.compile(
+    r"<<<<<<<\s*SEARCH\s*\n([\s\S]*?)\n=======\s*\n([\s\S]*?)\n>>>>>>>\s*REPLACE",
+    re.MULTILINE,
+)
+_INTERVAL_RE = re.compile(r"(\d+(?:\.\d+)?)\s*(?:s|秒)?\s*[-–~至到]\s*(\d+(?:\.\d+)?)\s*(?:s|秒)?", re.IGNORECASE)
+
+
+def _apply_search_replace_blocks(base_code: str, raw_output: str) -> tuple[str | None, str]:
+    if not _SR_MARKER_RE.search(raw_output or ""):
+        return None, ""
+    blocks = _SR_BLOCK_RE.findall(raw_output)
+    if not blocks:
+        return None, "检测到未闭合的 SEARCH/REPLACE 补丁块，请改用完整 ES Module 代码块输出。"
+    patched = base_code
+    for idx, (search_txt, replace_txt) in enumerate(blocks, 1):
+        if not search_txt:
+            return None, f"第 {idx} 个 SEARCH 块为空，请直接输出完整 ES Module 代码块。"
+        if patched.count(search_txt) == 1:
+            patched = patched.replace(search_txt, replace_txt, 1)
+            continue
+        s_lines = [ln.rstrip() for ln in search_txt.splitlines()]
+        p_lines = patched.splitlines()
+        matches = [
+            i for i in range(len(p_lines) - len(s_lines) + 1)
+            if [ln.rstrip() for ln in p_lines[i : i + len(s_lines)]] == s_lines
+        ]
+        if len(matches) == 1:
+            start = matches[0]
+            p_lines[start : start + len(s_lines)] = replace_txt.splitlines()
+            patched = "\n".join(p_lines)
+        else:
+            return None, f"第 {idx} 个 SEARCH 块匹配数量为 {len(matches)}（需唯一匹配），请直接输出完整 ES Module 代码块。"
+    return patched, ""
+
+
+def _resolve_focus_sample_times(scene: dict[str, Any], instruction: str) -> list[float] | None:
+    base_samples = list(scene.get("sampleTimes") or []) or None
+    duration = _safe_float(scene.get("durationSec"), 0.0)
+    if duration <= 0.2 or not str(instruction or "").strip():
+        return base_samples
+    m = _INTERVAL_RE.search(str(instruction))
+    if not m:
+        return base_samples
+    lo = max(0.05, min(duration - 0.05, _safe_float(m.group(1), 0.0)))
+    hi = max(0.05, min(duration - 0.05, _safe_float(m.group(2), 0.0)))
+    if hi <= lo + 0.05:
+        return base_samples
+    span = hi - lo
+    focus_pts = [
+        round(lo + 0.15 * span, 3),
+        round((lo + hi) * 0.5, 3),
+        round(hi - 0.15 * span, 3),
+    ]
+    candidates = [round(max(0.05, min(duration - 0.05, duration * frac)), 3) for frac in (0.08, 0.22, 0.38, 0.54, 0.72, 0.90)]
+    outside = [c for c in candidates if c < lo - 0.15 or c > hi + 0.15]
+    selected = list(focus_pts)
+    for pt in [*outside, *candidates]:
+        if len(selected) >= 6:
+            break
+        if all(abs(pt - existing) >= 0.05 for existing in selected):
+            selected.append(pt)
+    selected.sort()
+    return selected[:6]
 
 
 class SceneCodeState(TypedDict, total=False):
@@ -37,6 +101,9 @@ class SceneCodeState(TypedDict, total=False):
     audio_mode: str
     burn_subtitles: bool
     instruction: str
+    existing_code: str
+    force_whole_output: bool
+    patch_error: str
     max_retries: int
     attempt: int
     code: str
@@ -88,14 +155,17 @@ def _fit_scene_messages_to_byte_budget(
     brief_obj: dict[str, Any],
     instruction: str,
     feedback: str,
-    max_bytes: int = 11_200,
+    existing_code: str = "",
+    max_bytes: int | None = None,
 ) -> list[dict[str, str]]:
-    """Progressively trims optional context so attempt 1/2/3 requests stay under 12KB UTF-8."""
+    """Progressively trims optional context; protects existing_code from partial truncation."""
     vb = visual_bible[:260]
     ps = prev_summary[:180]
     sm = style_md[:1000]
     ins = instruction[:260]
     fb = feedback[:600]
+    ec = str(existing_code or "").strip()
+    budget = max_bytes if max_bytes is not None else (28_000 if ec else 11_200)
     mp = json.loads(json.dumps(metaphors[:4], ensure_ascii=False))
     brief = json.loads(json.dumps(brief_obj, ensure_ascii=False))
 
@@ -110,6 +180,8 @@ def _fit_scene_messages_to_byte_budget(
         if sm:
             parts.append(f"<style_spec>\n{sm}\n</style_spec>\n")
         parts.append(f"{brief_label}{json.dumps(brief, ensure_ascii=False)}\n")
+        if ec:
+            parts.append(f"<existing_code>\n{ec}\n</existing_code>\n")
         if ins:
             parts.append(f"用户微调指令：{ins}\n")
         if fb:
@@ -120,19 +192,19 @@ def _fit_scene_messages_to_byte_budget(
         ]
 
     msgs = _build()
-    if _utf8_msg_bytes(msgs) <= max_bytes:
+    if _utf8_msg_bytes(msgs) <= budget:
         return msgs
 
     for lim in (600, 300, 120, 0):
         sm = style_md[:lim]
         msgs = _build()
-        if _utf8_msg_bytes(msgs) <= max_bytes:
+        if _utf8_msg_bytes(msgs) <= budget:
             return msgs
 
     for lim in (90, 0):
         ps = prev_summary[:lim]
         msgs = _build()
-        if _utf8_msg_bytes(msgs) <= max_bytes:
+        if _utf8_msg_bytes(msgs) <= budget:
             return msgs
 
     if mp:
@@ -142,30 +214,18 @@ def _fit_scene_messages_to_byte_budget(
                 if "visualAnchor" in m:
                     m["visualAnchor"] = str(m.get("visualAnchor") or "")[:40]
         msgs = _build()
-        if _utf8_msg_bytes(msgs) <= max_bytes:
+        if _utf8_msg_bytes(msgs) <= budget:
             return msgs
         for count in (2, 1, 0):
             mp = mp[:count]
             msgs = _build()
-            if _utf8_msg_bytes(msgs) <= max_bytes:
+            if _utf8_msg_bytes(msgs) <= budget:
                 return msgs
 
     for lim in (120, 50, 0):
         vb = visual_bible[:lim]
         msgs = _build()
-        if _utf8_msg_bytes(msgs) <= max_bytes:
-            return msgs
-
-    for lim in (360, 200, 120):
-        fb = feedback[:lim]
-        msgs = _build()
-        if _utf8_msg_bytes(msgs) <= max_bytes:
-            return msgs
-
-    for lim in (140, 80, 0):
-        ins = instruction[:lim]
-        msgs = _build()
-        if _utf8_msg_bytes(msgs) <= max_bytes:
+        if _utf8_msg_bytes(msgs) <= budget:
             return msgs
 
     subs = brief.get("subtitles")
@@ -182,8 +242,27 @@ def _fit_scene_messages_to_byte_budget(
                     elif "camera" in s:
                         s["camera"] = str(s.get("camera") or "")[:cam_lim]
             msgs = _build()
-            if _utf8_msg_bytes(msgs) <= max_bytes:
+            if _utf8_msg_bytes(msgs) <= budget:
                 return msgs
+
+    # Never send truncated JS code; drop existing_code entirely so the LLM rewrites cleanly.
+    if ec:
+        ec = ""
+        msgs = _build()
+        if _utf8_msg_bytes(msgs) <= budget:
+            return msgs
+
+    for lim in (360, 200, 120):
+        fb = feedback[:lim]
+        msgs = _build()
+        if _utf8_msg_bytes(msgs) <= budget:
+            return msgs
+
+    for lim in (140, 80, 0):
+        ins = instruction[:lim]
+        msgs = _build()
+        if _utf8_msg_bytes(msgs) <= budget:
+            return msgs
     return _build()
 
 
@@ -324,9 +403,28 @@ def _build_scene_code_graph(
             visual_bible = str(state.get("visual_bible") or "").strip()
             prev_summary = str(state.get("prev_scene_summary") or "").strip()
             metaphors = list(state.get("concept_metaphors") or [])
+            base_code = str(state.get("existing_code") or "").strip() if attempt == 1 else str(state.get("code") or "").strip()
+            force_whole = bool(state.get("force_whole_output"))
+            is_partial_intent = bool(base_code and (instruction.strip() or feedback.strip()))
+            partial_rules = ""
+            if is_partial_intent:
+                if force_whole:
+                    partial_rules = (
+                        "\n\n【局部精修模式铁律（整文件输出）】\n"
+                        "- 严禁推倒重画：未提及的时间区间、舞台布局、道具几何、镜头节奏与配色必须原样保留。\n"
+                        "- 上一轮补丁匹配失败，本次必须直接输出一个完整可运行的 ```js ... ``` ES Module 代码块。"
+                    )
+                else:
+                    partial_rules = (
+                        "\n\n【局部精修模式铁律】\n"
+                        "- 严禁推倒重画：未提及的时间区间、舞台布局、道具几何、镜头节奏与配色必须原样保留。\n"
+                        "- 优先使用一个或多个以下格式的补丁块，只修改涉及的区块（确保未改区间字节级不变）：\n"
+                        "<<<<<<< SEARCH\n原代码精确片段\n=======\n修改后代码片段\n>>>>>>> REPLACE\n"
+                        "- 若改动跨越多处不便切块，也可直接输出一个完整可运行的 ```js ... ``` ES Module 代码块。"
+                    )
 
             if aspect_ratio == "16:9":
-                system_prompt = (
+                base_system_prompt = (
                     "你是抖音 #Vibe知识大赏（16:9 纯无旁白代码知识短片）的顶级 Canvas 2D 动画导演工程师。\n"
                     "只输出一个可直接运行的紧凑 ES Module 代码块（严禁代码外任何解释；目标 120–220 行精炼确定性 Canvas 2D 代码，少写注释、勿展开冗长字面量数组、用循环和公式计算钉阵与轨迹，避免超出输出上限）：\n"
                     "```js\n"
@@ -343,6 +441,7 @@ def _build_scene_code_graph(
                     "3. **消费语义配色 Token（支持 0-Token 换肤）**：背景使用 `lib.drawGradientSky(ctx, style.bgStops, 180)`，高光/强调色使用 `style.accent`，主墨/线框使用 `style.ink`，次级辅助线使用 `style.muted`。\n"
                     "4. **连续运镜与真实物理**：\n"
                     "   - 使用 `lib.withCamera(ctx, { zoom, panX, panY, tilt, pivotX, pivotY }, () => { ... })` 实现 0.25x–4.0x 平滑大幅推拉（如 2.1x 特写拉远至 1.0x 全景），段内绝不硬切。\n"
+                    "   - 在 `render` 内按 `subtitles` 时间轴用简洁区块注释划分阶段（如 `// [SEG 1: 0.0s-3.5s]`），方便后续局部微调精准定位。\n"
                     "   - 所有粒子、弹跳、折叠、波纹必须基于确定性随机 `lib.mulberry32(seed)` 在模块顶层预计算轨迹，保证任意 `t` 完全确定、零闪烁。\n"
                     "   - 字幕出现后 0.3s 内画面必须有清晰对应的动作变化；无字幕空档期保留核心揭示动效（如 `lib.drawPathProgress(ctx, points, progress, { stroke: style.accent, lineWidth: 5 })` 曲线显影）。\n"
                     "   - 纯数学缓动已内置全局与 `lib`：`clamp01`, `clamp`, `lerp`, `invLerp`, `remap`, `smoothstep`, `seg`, `easeInQuad`, `easeOutQuad`, `easeInOutQuad`, `easeOutCubic`, `easeInOutCubic`, `easeOutQuart`, `easeOutExpo`, `easeOutBack`, `spring`。\n"
@@ -356,8 +455,7 @@ def _build_scene_code_graph(
                     "visualStage": scene.get("visualIntent", ""),
                     "subtitles": list(scene.get("subtitles") or [])[:8],
                 }
-                chat_messages = _fit_scene_messages_to_byte_budget(
-                    system_prompt,
+                fit_kwargs = dict(
                     header=f"当前第 {s_idx + 1} / {total_scenes} 连续段 | 世界观 worldPreset={world_preset} | 音频模式={audio_mode}\n",
                     visual_bible=visual_bible,
                     metaphors=metaphors,
@@ -367,11 +465,12 @@ def _build_scene_code_graph(
                     brief_obj=segment_brief,
                     instruction=instruction,
                     feedback=feedback,
+                    existing_code=base_code if is_partial_intent else "",
                 )
             else:
                 shot_type = str(scene.get("shotType") or ("hook_title" if s_idx == 0 else ("finale_punch" if s_idx == total_scenes - 1 else "hero_demo"))).strip()
                 camera_move = str(scene.get("cameraMove") or "push_in").strip()
-                system_prompt = (
+                base_system_prompt = (
                     "你是抖音 #Vibe知识大赏的 Canvas 2D 动画导演工程师。\n"
                     "只输出一个可直接运行的 ES Module 代码块（严禁代码外任何解释）：\n"
                     "```js\n"
@@ -393,8 +492,7 @@ def _build_scene_code_graph(
                     "durationSec": scene.get("durationSec", 4.0),
                     "beats": list(scene.get("beats") or [])[:16],
                 }
-                chat_messages = _fit_scene_messages_to_byte_budget(
-                    system_prompt,
+                fit_kwargs = dict(
                     header=f"第 {s_idx + 1} / {total_scenes} 幕 | shotType={shot_type} | cameraMove={camera_move}\n",
                     visual_bible=visual_bible,
                     metaphors=[],
@@ -404,7 +502,14 @@ def _build_scene_code_graph(
                     brief_obj=scene_brief,
                     instruction=instruction,
                     feedback=feedback,
+                    existing_code=base_code if is_partial_intent else "",
                 )
+
+            chat_messages = _fit_scene_messages_to_byte_budget(base_system_prompt + partial_rules, **fit_kwargs)
+            used_existing = is_partial_intent and ("<existing_code>" in chat_messages[1]["content"])
+            if is_partial_intent and not used_existing:
+                # Existing code was dropped to respect budget; revert system prompt to whole-file mode.
+                chat_messages[0]["content"] = base_system_prompt
 
             client = AsyncLlmClient(llm_config)
             try:
@@ -419,11 +524,36 @@ def _build_scene_code_graph(
                 raise
             finally:
                 usage_records.extend(client.usage_records)
-            code = _THINK_BLOCK_RE.sub("", str(res.content or "")).strip()
+            cleaned = _THINK_BLOCK_RE.sub("", str(res.content or "")).strip()
+            if used_existing and not force_whole and _SR_MARKER_RE.search(cleaned):
+                patched, patch_err = _apply_search_replace_blocks(base_code, cleaned)
+                if patched is not None:
+                    return {
+                        "attempt": attempt,
+                        "code": patched,
+                        "patch_error": "",
+                        "force_whole_output": False,
+                        "usage_records": usage_records,
+                    }
+                return {
+                    "attempt": attempt,
+                    "code": base_code,
+                    "patch_error": patch_err,
+                    "force_whole_output": True,
+                    "feedback": patch_err,
+                    "usage_records": usage_records,
+                }
+            code = cleaned
             fence = re.search(r"```(?:js|javascript|mjs)?\s*([\s\S]*?)```", code, re.IGNORECASE)
             if fence:
                 code = fence.group(1).strip()
-            return {"attempt": attempt, "code": code, "usage_records": usage_records}
+            return {
+                "attempt": attempt,
+                "code": code,
+                "patch_error": "",
+                "force_whole_output": force_whole,
+                "usage_records": usage_records,
+            }
 
         if aspect_ratio == "16:9":
             code = generate_deterministic_cinema_16x9_code(
@@ -445,6 +575,21 @@ def _build_scene_code_graph(
         return {"attempt": attempt, "code": code, "usage_records": usage_records}
 
     def level1_skia_qc(state: SceneCodeState) -> SceneCodeState:
+        patch_err = str(state.get("patch_error") or "").strip()
+        if patch_err:
+            return {
+                "qc_report": {
+                    "passed": False,
+                    "issues": [{"code": "PATCH_APPLY_FAILED", "message": patch_err}],
+                    "warnings": [],
+                },
+                "sfx_events": [],
+                "keyframes": [],
+                "contact_sheet_path": "",
+                "blind_contact_sheet_path": "",
+                "feedback": patch_err,
+            }
+
         scene = state["scene"]
         work_dir = Path(state["work_dir"])
         out_dir = work_dir / f"attempt_{state['attempt']}"
@@ -452,6 +597,11 @@ def _build_scene_code_graph(
         width, height = _resolve_dimensions(aspect_ratio)
         reserve_band = (state.get("audio_mode") == "narrated")
         burn_subtitles = bool(state.get("burn_subtitles", True)) and reserve_band
+        sample_times = (
+            _resolve_focus_sample_times(scene, state.get("instruction") or "")
+            if aspect_ratio == "16:9"
+            else (list(scene.get("sampleTimes") or []) or None)
+        )
 
         try:
             res = render_client.run_qc(
@@ -464,7 +614,7 @@ def _build_scene_code_graph(
                 reserve_subtitle_band=reserve_band,
                 burn_subtitles=burn_subtitles,
                 audio_words=list(scene.get("audioWords") or []),
-                sample_times=list(scene.get("sampleTimes") or []) or None,
+                sample_times=sample_times,
                 subtitles=list(scene.get("subtitles") or []) or None,
                 output_dir=out_dir,
             )
@@ -575,11 +725,25 @@ def _build_scene_code_graph(
                 )
             status = "QC_WARN"
 
+        patch_err = str(state.get("patch_error") or "").strip()
+        if patch_err and state.get("llm_config") is not None:
+            raise WorkflowError(
+                f"局部补丁未能匹配原代码：{patch_err}。原代码已安全保留，请重试或改用整段重新生成。",
+                status_code=422,
+                code="SCENE_CODE_PATCH_FAILED",
+                usage_records=state.get("usage_records") or [],
+            )
+
         scene = state["scene"]
         work_dir = Path(state["work_dir"])
         preview_mp4 = work_dir / "preview_30fps.mp4"
         reserve_band = (state.get("audio_mode") == "narrated")
         burn_subtitles = bool(state.get("burn_subtitles", True)) and reserve_band
+        sample_times = (
+            _resolve_focus_sample_times(scene, state.get("instruction") or "")
+            if aspect_ratio == "16:9"
+            else (list(scene.get("sampleTimes") or []) or None)
+        )
 
         try:
             res = render_client.run_qc(
@@ -592,7 +756,7 @@ def _build_scene_code_graph(
                 reserve_subtitle_band=reserve_band,
                 burn_subtitles=burn_subtitles,
                 audio_words=list(scene.get("audioWords") or []),
-                sample_times=list(scene.get("sampleTimes") or []) or None,
+                sample_times=sample_times,
                 subtitles=list(scene.get("subtitles") or []) or None,
                 output_dir=work_dir / "final_kf",
                 preview_output_path=preview_mp4,
@@ -663,6 +827,7 @@ def generate_scene_code_with_qc(
     audio_mode: str = "cinema_sfx",
     burn_subtitles: bool = True,
     instruction: str = "",
+    existing_code: str = "",
     max_retries: int | None = None,
     work_dir: Path | None = None,
     llm_config: LlmConfig | None = None,
@@ -696,6 +861,9 @@ def generate_scene_code_with_qc(
             "audio_mode": audio_mode,
             "burn_subtitles": burn_subtitles,
             "instruction": instruction,
+            "existing_code": existing_code,
+            "force_whole_output": False,
+            "patch_error": "",
             "max_retries": max(1, min(3, effective_retries)),
             "attempt": 0,
             "work_dir": str(resolved_work),

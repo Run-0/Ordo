@@ -115,6 +115,7 @@ class GenerateSceneCodeRequest(BaseModel):
     audioMode: str = "cinema_sfx"
     burnSubtitles: bool = True
     instruction: str = ""
+    existingCode: str = ""
     maxRetries: int | None = None
     llmConfig: dict[str, Any] | None = None
     vlmConfig: dict[str, Any] | None = None
@@ -440,39 +441,44 @@ def generate_scene_code(req: GenerateSceneCodeRequest):
             audio_mode=req.audioMode,
             burn_subtitles=req.burnSubtitles,
             instruction=req.instruction,
+            existing_code=req.existingCode,
             max_retries=req.maxRetries,
             work_dir=work_dir,
             llm_config=_parse_llm_config(req.llmConfig),
             vlm_config=_parse_llm_config(req.vlmConfig),
         )
 
+        # Store each generated version under a unique subfolder so history rollback preserves old media
+        ver_tag = uuid.uuid4().hex[:8]
+        ver_prefix = f"u_{req.userId}/projects/{req.projectId}/scenes/{req.sceneId}/v_{ver_tag}"
+
         frame_urls: list[str] = []
         for idx, kf in enumerate(result.get("keyframes") or []):
             p = Path(kf)
             if p.exists():
                 frame_urls.append(
-                    storage.save_file(p, f"u_{req.userId}/projects/{req.projectId}/scenes/{req.sceneId}/kf_{idx}.png")
+                    storage.save_file(p, f"{ver_prefix}/kf_{idx}.png")
                 )
 
         contact_sheet_url = ""
         cs_path = Path(result.get("contactSheetPath") or "")
         if result.get("contactSheetPath") and cs_path.exists():
             contact_sheet_url = storage.save_file(
-                cs_path, f"u_{req.userId}/projects/{req.projectId}/scenes/{req.sceneId}/contact_sheet.png"
+                cs_path, f"{ver_prefix}/contact_sheet.png"
             )
 
         blind_contact_sheet_url = ""
         bcs_path = Path(result.get("blindContactSheetPath") or "")
         if result.get("blindContactSheetPath") and bcs_path.exists():
             blind_contact_sheet_url = storage.save_file(
-                bcs_path, f"u_{req.userId}/projects/{req.projectId}/scenes/{req.sceneId}/blind_contact_sheet.png"
+                bcs_path, f"{ver_prefix}/blind_contact_sheet.png"
             )
 
         preview_clip_url = ""
         p_clip = Path(result.get("previewClipPath") or "")
         if p_clip.exists():
             preview_clip_url = storage.save_file(
-                p_clip, f"u_{req.userId}/projects/{req.projectId}/scenes/{req.sceneId}/preview_30fps.mp4"
+                p_clip, f"{ver_prefix}/preview_30fps.mp4"
             )
 
         return {

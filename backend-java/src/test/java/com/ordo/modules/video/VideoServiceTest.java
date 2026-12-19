@@ -6,9 +6,12 @@ import com.ordo.common.OrdoProperties;
 import com.ordo.gateway.PythonVideoClient;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 import org.springframework.http.HttpStatus;
 
 import java.math.BigDecimal;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -181,7 +184,7 @@ class VideoServiceTest {
                 eq(1L), eq("vsc_1"), anyString(), any(), anyMap(), any(),
                 eq("/api/video/media/u_1/contact_sheet.png"),
                 eq("/api/video/media/u_1/blind_contact_sheet.png"),
-                eq("/api/video/media/u_1/preview_30fps.mp4"), eq("QC_WARN")
+                eq("/api/video/media/u_1/preview_30fps.mp4"), eq("QC_WARN"), any()
         );
         verify(repository).updateJobStatus(anyString(), eq("DONE"), eq(100), eq(""), anyMap());
     }
@@ -206,6 +209,105 @@ class VideoServiceTest {
 
         String signed = service.signMediaUrl("/api/video/media/u_1/projects/p1/output.mp4");
         assertThat(signed).contains("?exp=").contains("&sig=");
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void partialEditArchivesUpToFiveSnapshotsAndRollbackRestoresPreviousVersion() {
+        List<Map<String, Object>> oldHistory = new ArrayList<>();
+        for (int i = 5; i >= 1; i--) {
+            Map<String, Object> item = new LinkedHashMap<>();
+            item.put("codeVersion", i);
+            item.put("codeContent", "export default { /* v" + i + " */ };");
+            item.put("previewClipUrl", "/api/video/media/u_1/v_" + i + "/preview_30fps.mp4");
+            item.put("status", "CODE_READY");
+            item.put("instruction", "ins-" + i);
+            item.put("savedAt", "2026-12-19T10:00:0" + i + "Z");
+            oldHistory.add(item);
+        }
+        Map<String, Object> currentScene = new LinkedHashMap<>();
+        currentScene.put("id", "vsc_hist");
+        currentScene.put("projectId", "vproj_hist");
+        currentScene.put("sceneOrder", 1);
+        currentScene.put("durationSec", 14.0);
+        currentScene.put("codeVersion", 6);
+        currentScene.put("codeContent", "export default { /* v6 */ };");
+        currentScene.put("previewClipUrl", "/api/video/media/u_1/v_6/preview_30fps.mp4");
+        currentScene.put("contactSheetUrl", "/api/video/media/u_1/v_6/contact_sheet.png");
+        currentScene.put("blindContactSheetUrl", "/api/video/media/u_1/v_6/blind_contact_sheet.png");
+        currentScene.put("previewFrames", List.of());
+        currentScene.put("sfxEvents", List.of());
+        currentScene.put("qcReport", Map.of());
+        currentScene.put("status", "CODE_READY");
+        currentScene.put("codeHistory", oldHistory);
+
+        when(repository.findScene(1L, "vsc_hist")).thenReturn(Optional.of(currentScene));
+        when(repository.findProject(1L, "vproj_hist")).thenReturn(Optional.of(Map.of(
+                "id", "vproj_hist",
+                "styleId", "style_builtin_swiss",
+                "audioMode", "cinema_sfx",
+                "burnSubtitles", false
+        )));
+        when(repository.findStyleAccessible(1L, "style_builtin_swiss")).thenReturn(Optional.of(Map.of(
+                "id", "style_builtin_swiss",
+                "slug", "ordo-swiss-cinema",
+                "compiledStyleMarkdown", "",
+                "meta", Map.of("accent", "#F59E0B")
+        )));
+        List<Map<String, Object>> sentPayloads = new ArrayList<>();
+        when(pythonVideoClient.generateSceneCode(anyMap(), anyString())).thenAnswer(inv -> {
+            sentPayloads.add(new LinkedHashMap<>(inv.getArgument(0)));
+            return Map.of(
+                    "code", "export default { /* v7 */ };",
+                    "status", "CODE_READY",
+                    "previewClipUrl", "/api/video/media/u_1/v_7/preview_30fps.mp4"
+            );
+        });
+
+        service.regenerateSceneCode(1L, "vsc_hist", Map.of(
+                "instruction", "[3.5s-7.0s] 放大钢珠",
+                "preserveExistingCode", true,
+                "useLlm", false
+        ));
+        assertThat(sentPayloads.get(0).get("existingCode")).isEqualTo("export default { /* v6 */ };");
+
+        ArgumentCaptor<List<?>> histCaptor = ArgumentCaptor.forClass(List.class);
+        verify(repository).updateSceneCodeAndPreview(
+                eq(1L), eq("vsc_hist"), eq("export default { /* v7 */ };"),
+                any(), anyMap(), any(), anyString(), anyString(), anyString(), eq("CODE_READY"), histCaptor.capture()
+        );
+        List<?> savedHist = histCaptor.getValue();
+        assertThat(savedHist).hasSize(5);
+        assertThat(((Map<?, ?>) savedHist.get(0)).get("codeVersion")).isEqualTo(6);
+        assertThat(((Map<?, ?>) savedHist.get(4)).get("codeVersion")).isEqualTo(2);
+
+        // Full rewrite skips existingCode in payload
+        service.regenerateSceneCode(1L, "vsc_hist", Map.of(
+                "instruction", "整段重做",
+                "preserveExistingCode", false,
+                "useLlm", false
+        ));
+        assertThat(sentPayloads.get(1)).doesNotContainKey("existingCode");
+
+        // Rollback restores snapshot 0 and trims history
+        Map<String, Object> rolledOut = service.rollbackSceneCode(1L, "vsc_hist");
+        assertThat(rolledOut.get("ok")).isEqualTo(true);
+        ArgumentCaptor<List<?>> remainCaptor = ArgumentCaptor.forClass(List.class);
+        verify(repository).updateSceneCodeAndPreview(
+                eq(1L), eq("vsc_hist"), eq("export default { /* v5 */ };"),
+                any(), anyMap(), any(), eq(""), eq(""), eq("/api/video/media/u_1/v_5/preview_30fps.mp4"),
+                eq("CODE_READY"), remainCaptor.capture()
+        );
+        assertThat(remainCaptor.getValue()).hasSize(4);
+
+        // Empty history throws 400
+        Map<String, Object> emptyScene = new LinkedHashMap<>(currentScene);
+        emptyScene.put("id", "vsc_empty_hist");
+        emptyScene.put("codeHistory", List.of());
+        when(repository.findScene(1L, "vsc_empty_hist")).thenReturn(Optional.of(emptyScene));
+        assertThatThrownBy(() -> service.rollbackSceneCode(1L, "vsc_empty_hist"))
+                .isInstanceOf(ApiException.class)
+                .satisfies(ex -> assertThat(((ApiException) ex).getStatus()).isEqualTo(HttpStatus.BAD_REQUEST));
     }
 
     @Test
@@ -330,7 +432,7 @@ class VideoServiceTest {
         service.regenerateSceneCode(1L, "vsc_unk", Map.of("useLlm", false));
         verify(repository).updateSceneCodeAndPreview(
                 eq(1L), eq("vsc_unk"), anyString(), any(), anyMap(), any(),
-                anyString(), anyString(), anyString(), eq("QC_WARN")
+                anyString(), anyString(), anyString(), eq("QC_WARN"), any()
         );
 
         // 3. generateConcepts falls back to project.worldPreset when body omits it

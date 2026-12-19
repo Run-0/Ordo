@@ -555,11 +555,13 @@
               </div>
               <video
                 v-else-if="activeScene?.previewClipUrl"
+                ref="sceneVideoRef"
                 :key="activeScene.previewClipUrl + '_' + activeScene.codeVersion + '_' + (activeScene.updatedAt || '')"
                 :src="activeScene.previewClipUrl"
                 controls
                 playsinline
                 class="vp-video-el"
+                @loadedmetadata="onSceneVideoLoaded"
               />
               <div v-else class="vp-stage-empty">
                 <n-button
@@ -567,7 +569,7 @@
                   type="primary"
                   :loading="busyAction === 'scene_code' || busyAction === 'gen_sample'"
                   :disabled="!activeScene || busy"
-                  @click="runRegenerateSceneCode"
+                  @click="runRegenerateSceneCode(false)"
                 >
                   {{ isLandscapeCinema && activeScene?.sceneOrder === 1 ? '生成第 1 段 30 秒样片' : '生成本段预览' }}
                 </n-button>
@@ -682,9 +684,21 @@
               <div v-for="(sub, sidx) in sceneEdit.subtitles" :key="sidx" class="vp-sub-row">
                 <div class="vp-sub-meta">
                   <span class="vp-sub-time">{{ Number(sub.startSec || 0).toFixed(1) }}s–{{ Number(sub.endSec || 0).toFixed(1) }}s</span>
-                  <span class="vp-mini-tag" :class="{ 'vp-tag-blank': sub.drawMode === 'blank' || sub.mode === 'center_blank' }">
-                    {{ sub.drawMode === 'blank' || sub.mode === 'center_blank' ? '留白不画' : (sub.drawMode || '动作') }}
-                  </span>
+                  <div class="vp-sub-meta-right">
+                    <span class="vp-mini-tag" :class="{ 'vp-tag-blank': sub.drawMode === 'blank' || sub.mode === 'center_blank' }">
+                      {{ sub.drawMode === 'blank' || sub.mode === 'center_blank' ? '留白不画' : (sub.drawMode || '动作') }}
+                    </span>
+                    <n-button
+                      v-if="activeScene?.codeContent"
+                      text
+                      size="tiny"
+                      type="primary"
+                      :disabled="busy"
+                      @click="prefillIntervalEdit(sub)"
+                    >
+                      微调此段
+                    </n-button>
+                  </div>
                 </div>
                 <n-input v-model:value="sub.text" size="tiny" placeholder="底部单行字幕" />
                 <div v-if="sub.verb" class="vp-sub-verb">{{ sub.subject ? `${sub.subject} · ` : '' }}{{ sub.verb }}</div>
@@ -710,23 +724,62 @@
             <div class="vp-field">
               <label>画面微调指令</label>
               <n-input
+                ref="rewriteInputRef"
                 v-model:value="rewriteInstruction"
                 type="textarea"
                 :autosize="{ minRows: 2, maxRows: 3 }"
                 size="small"
-                placeholder="如：把钉板放大占屏 60%，拉远镜头再慢一点"
+                placeholder="如：[3.5s-7.0s] 把钢珠放大 1.5 倍、拉远镜头放慢一点，其余画面不变"
               />
             </div>
+            <div v-if="activeScene?.codeContent" class="vp-scene-edit-actions">
+              <n-button
+                id="video-partial-edit-scene-btn"
+                type="primary"
+                size="small"
+                block
+                :loading="busyAction === 'scene_code'"
+                :disabled="busy || !rewriteInstruction.trim()"
+                @click="runRegenerateSceneCode(true)"
+              >
+                局部微调并预览
+              </n-button>
+              <div class="vp-scene-edit-sub-row">
+                <n-button
+                  id="video-regen-scene-btn"
+                  size="small"
+                  secondary
+                  style="flex: 1;"
+                  :loading="busyAction === 'scene_code'"
+                  :disabled="busy"
+                  @click="runRegenerateSceneCode(false)"
+                >
+                  {{ isLandscapeCinema ? '整段重新生成' : '单幕重新生成' }}
+                </n-button>
+                <n-button
+                  v-if="activeScene?.codeHistory?.length"
+                  id="video-rollback-scene-btn"
+                  size="small"
+                  tertiary
+                  :loading="busyAction === 'rollback'"
+                  :disabled="busy"
+                  @click="runRollbackSceneCode"
+                >
+                  撤销 ({{ activeScene.codeHistory.length }})
+                </n-button>
+              </div>
+            </div>
             <n-button
+              v-else
               id="video-regen-scene-btn"
               type="primary"
               size="small"
               block
               :loading="busyAction === 'scene_code'"
               :disabled="busy"
-              @click="runRegenerateSceneCode"
+              @click="runRegenerateSceneCode(false)"
             >
-              {{ isLandscapeCinema ? '重写本段并预览' : '单幕重写并预览' }}
+              {{ isLandscapeCinema ? '生成本段并预览' : '生成本幕并预览' }}
             </n-button>
           </div>
         </aside>
@@ -819,7 +872,7 @@
 </template>
 
 <script setup>
-import { computed, onMounted, reactive, ref, watch } from 'vue';
+import { computed, nextTick, onMounted, reactive, ref, watch } from 'vue';
 import { NButton, NButtonGroup, NDropdown, NInput, NModal, NSelect, NSwitch } from 'naive-ui';
 import ModelSelector from '../components/ModelSelector.vue';
 
@@ -1525,26 +1578,78 @@ async function saveActiveScene() {
   }
 }
 
-async function runRegenerateSceneCode() {
+const sceneVideoRef = ref(null);
+const rewriteInputRef = ref(null);
+const pendingSeekSec = ref(null);
+
+function extractStartSecFromInstruction(text) {
+  const m = String(text || '').match(/(\d+(?:\.\d+)?)\s*(?:s|秒)?\s*[-–~至到]\s*(\d+(?:\.\d+)?)\s*(?:s|秒)?/i);
+  if (!m) return null;
+  const start = Number(m[1]);
+  return Number.isFinite(start) && start >= 0 ? start : null;
+}
+
+function prefillIntervalEdit(sub) {
+  const s = Number(sub.startSec || 0).toFixed(1);
+  const e = Number(sub.endSec || 0).toFixed(1);
+  const tag = `[${s}s-${e}s] `;
+  if (!rewriteInstruction.value.trim().startsWith(tag.trim())) {
+    rewriteInstruction.value = `${tag}${rewriteInstruction.value.trim()}`;
+  }
+  nextTick(() => rewriteInputRef.value?.focus?.());
+}
+
+function onSceneVideoLoaded() {
+  if (pendingSeekSec.value == null || !sceneVideoRef.value) return;
+  const rawDur = Number(sceneVideoRef.value.duration);
+  const maxSeek = Number.isFinite(rawDur) && rawDur > 0.1 ? rawDur - 0.1 : pendingSeekSec.value;
+  sceneVideoRef.value.currentTime = Math.min(Math.max(0, pendingSeekSec.value), maxSeek);
+  pendingSeekSec.value = null;
+}
+
+async function runRegenerateSceneCode(preserveExistingCode = true) {
   if (!activeScene.value) return;
   errorMsg.value = '';
   busyAction.value = 'scene_code';
+  const ins = rewriteInstruction.value.trim();
+  const focusSec = preserveExistingCode ? extractStartSecFromInstruction(ins) : null;
   try {
     const res = await props.wb.request(`/api/video/scenes/${activeScene.value.id}/regenerate-code`, {
       method: 'POST',
       body: {
-        instruction: rewriteInstruction.value.trim(),
+        instruction: ins,
+        preserveExistingCode: Boolean(preserveExistingCode),
         ...buildVlmBodyFields(),
       },
     });
     const idx = scenes.value.findIndex((s) => s.id === activeScene.value.id);
     if (idx >= 0) scenes.value[idx] = res.scene;
+    pendingSeekSec.value = focusSec;
     previewTab.value = 'scene';
     rewriteInstruction.value = '';
     props.wb.notify?.({
       type: res.scene?.status === 'QC_WARN' ? 'warning' : 'success',
       title: res.scene?.status === 'QC_WARN' ? '预览已生成（含质检告警）' : '本段预览与 6 帧拼图已生成',
     });
+  } catch (err) {
+    errorMsg.value = err.message;
+  } finally {
+    busyAction.value = '';
+  }
+}
+
+async function runRollbackSceneCode() {
+  if (!activeScene.value) return;
+  errorMsg.value = '';
+  busyAction.value = 'rollback';
+  try {
+    const res = await props.wb.request(`/api/video/scenes/${activeScene.value.id}/rollback`, {
+      method: 'POST',
+    });
+    const idx = scenes.value.findIndex((s) => s.id === activeScene.value.id);
+    if (idx >= 0) scenes.value[idx] = res.scene;
+    previewTab.value = 'scene';
+    props.wb.notify?.({ type: 'success', title: '已回退到上一版画面' });
   } catch (err) {
     errorMsg.value = err.message;
   } finally {
@@ -2274,6 +2379,9 @@ onMounted(() => {
   gap: 5px;
 }
 .vp-sub-meta { display: flex; align-items: center; justify-content: space-between; font-size: 11px; }
+.vp-sub-meta-right { display: flex; align-items: center; gap: 6px; }
+.vp-scene-edit-actions { display: flex; flex-direction: column; gap: 8px; }
+.vp-scene-edit-sub-row { display: flex; gap: 8px; align-items: center; }
 .vp-sub-time { font-family: monospace; color: var(--text-secondary); }
 .vp-sub-verb { font-size: 11px; color: var(--text-secondary); line-height: 1.4; }
 .vp-divider { border: none; border-top: 1px solid var(--border-subtle, rgba(0, 0, 0, 0.08)); margin: 2px 0; }

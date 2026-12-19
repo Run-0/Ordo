@@ -19,11 +19,19 @@ from app.config import settings
 logger = logging.getLogger("ordo.llm")
 
 MAX_REQUEST_BYTES = 12_000
+MAX_VIDEO_CODE_REQUEST_BYTES = 32_000
 MAX_VLM_IMAGE_BYTES = 1_500_000
 MAX_OUTPUT_TOKENS = 1_600
 MAX_VIDEO_PLAN_OUTPUT_TOKENS = 4_096
 MAX_VIDEO_CODE_OUTPUT_TOKENS = 6_144
 MIN_ACCOUNT_BALANCE_CNY = 1.0
+
+
+def _resolve_max_request_bytes(task_label: str) -> int:
+    label = str(task_label or "").strip().lower()
+    if label.startswith("video_scene_code"):
+        return MAX_VIDEO_CODE_REQUEST_BYTES
+    return MAX_REQUEST_BYTES
 
 _REASONER_RE = re.compile(r"reasoner|r1|qwq|^o[134]", re.IGNORECASE)
 _PURE_REASONING_MODEL_RE = re.compile(
@@ -457,6 +465,7 @@ class AsyncLlmClient:
 
         serialized = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
         payload_bytes = len(serialized.encode("utf-8"))
+        max_req_bytes = _resolve_max_request_bytes(task_label)
         if str(task_label or "") == "video_vlm_qc":
             text_only_payload = {
                 **payload,
@@ -479,9 +488,9 @@ class AsyncLlmClient:
                     status_code=400,
                     usage_records=self.usage_records,
                 )
-        elif payload_bytes > MAX_REQUEST_BYTES:
+        elif payload_bytes > max_req_bytes:
             raise LlmError(
-                f"本次资料过长，超过单次费用保护上限（{MAX_REQUEST_BYTES} 字节）。请缩短资料后重试。",
+                f"本次资料过长，超过单次费用保护上限（{max_req_bytes} 字节）。请缩短资料后重试。",
                 status_code=400,
                 usage_records=self.usage_records,
             )
@@ -700,9 +709,10 @@ class AsyncLlmClient:
 
         serialized = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
         payload_bytes = len(serialized.encode("utf-8"))
-        if payload_bytes > MAX_REQUEST_BYTES:
+        max_req_bytes = _resolve_max_request_bytes(task_label)
+        if payload_bytes > max_req_bytes:
             raise LlmError(
-                f"本次资料过长，超过单次费用保护上限（{MAX_REQUEST_BYTES} 字节）。请缩短资料后重试。",
+                f"本次资料过长，超过单次费用保护上限（{max_req_bytes} 字节）。请缩短资料后重试。",
                 status_code=400,
                 usage_records=self.usage_records,
             )

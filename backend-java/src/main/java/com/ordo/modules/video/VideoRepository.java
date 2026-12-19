@@ -459,7 +459,8 @@ public class VideoRepository {
                        sample_times_json::text AS sample_times_text,
                        beat_count, beats_json::text AS beats_text,
                        audio_url, audio_duration_ms, audio_words_json::text AS audio_words_text,
-                       code_content, code_version, sfx_events_json::text AS sfx_events_text,
+                       code_content, code_version, code_history_json::text AS code_history_text,
+                       sfx_events_json::text AS sfx_events_text,
                        qc_report_json::text AS qc_report_text,
                        preview_frames_json::text AS preview_frames_text,
                        contact_sheet_url, blind_contact_sheet_url,
@@ -485,7 +486,8 @@ public class VideoRepository {
                        sample_times_json::text AS sample_times_text,
                        beat_count, beats_json::text AS beats_text,
                        audio_url, audio_duration_ms, audio_words_json::text AS audio_words_text,
-                       code_content, code_version, sfx_events_json::text AS sfx_events_text,
+                       code_content, code_version, code_history_json::text AS code_history_text,
+                       sfx_events_json::text AS sfx_events_text,
                        qc_report_json::text AS qc_report_text,
                        preview_frames_json::text AS preview_frames_text,
                        contact_sheet_url, blind_contact_sheet_url,
@@ -542,12 +544,14 @@ public class VideoRepository {
             String contactSheetUrl,
             String blindContactSheetUrl,
             String previewClipUrl,
-            String status
+            String status,
+            List<?> codeHistory
     ) {
         jdbcTemplate.update(
                 """
                 UPDATE video_scenes
                 SET code_content = ?, code_version = code_version + 1,
+                    code_history_json = ?::jsonb,
                     sfx_events_json = ?::jsonb, qc_report_json = ?::jsonb,
                     preview_frames_json = ?::jsonb, contact_sheet_url = ?, blind_contact_sheet_url = ?,
                     preview_clip_url = ?, rendered_clip_url = '', rendered_fps = 0,
@@ -555,6 +559,7 @@ public class VideoRepository {
                 WHERE id = ? AND user_id = ?
                 """,
                 codeContent,
+                toJson(codeHistory != null ? codeHistory : List.of()),
                 toJson(sfxEvents != null ? sfxEvents : List.of()),
                 toJson(qcReport != null ? qcReport : Map.of()),
                 toJson(previewFrames != null ? previewFrames : List.of()),
@@ -776,6 +781,7 @@ public class VideoRepository {
         m.put("audioWords", parseList(rs.getString("audio_words_text")));
         m.put("codeContent", rs.getString("code_content"));
         m.put("codeVersion", rs.getInt("code_version"));
+        m.put("codeHistory", parseList(rs.getString("code_history_text")));
         m.put("sfxEvents", parseList(rs.getString("sfx_events_text")));
         m.put("qcReport", parseMap(rs.getString("qc_report_text")));
         m.put("previewFrames", parseList(rs.getString("preview_frames_text")));

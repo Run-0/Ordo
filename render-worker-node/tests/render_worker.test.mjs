@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { spawnSync } from 'node:child_process';
+import ffmpegStatic from 'ffmpeg-static';
 
 import { createLib, buildBeats, spring, mulberry32 } from '../core/lib.js';
 import { compileSceneInSandbox, runSandboxJob, validateSceneCodeSafety } from '../core/sandbox_runner.mjs';
@@ -533,4 +535,61 @@ test('compileSceneInSandbox injects top-level lib (W/H/mulberry32) and bare mulb
   assert.equal(qcRes.ok, true);
   assert.equal(qcRes.sfxEvents.length, 1);
   assert.equal(qcRes.qcReport.passed, true, JSON.stringify(qcRes.qcReport.issues));
+});
+
+test('preview downsampling preserves bottom-right quadrant when scene calls ctx.setTransform(1,0,0,1,0,0)', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ordo-downsample-test-'));
+  try {
+    const previewMp4 = path.join(tmpDir, 'preview_half.mp4');
+    const resetTransformScene = `
+      export default {
+        render(ctx, t, duration, lib) {
+          // Intentionally reset transform and verify canvas reports logical 1920x1080
+          ctx.setTransform(1, 0, 0, 1, 0, 0);
+          const bg = ctx.canvas.width === 1920 && ctx.canvas.height === 1080 ? '#0B1221' : '#0000FF';
+          ctx.fillStyle = bg;
+          ctx.fillRect(0, 0, lib.W, lib.H);
+          // Bright amber-orange marker in bottom-right quadrant (outside top-left 960x540)
+          ctx.fillStyle = '#FF5500';
+          ctx.fillRect(1500, 800, 300, 200);
+          // Moving bar for deterministic motion
+          ctx.fillStyle = '#38BDF8';
+          ctx.fillRect(100 + t * 200, 120, 200, 60);
+        }
+      };
+    `;
+    const res = await runSandboxJob({
+      mode: 'qc_and_preview',
+      code: resetTransformScene,
+      width: 1920,
+      height: 1080,
+      duration: 1.0,
+      segmentFadeSec: 0,
+      previewOutputPath: previewMp4,
+      previewFps: 10,
+      forcePreview: true,
+    });
+    assert.equal(res.previewClip.width, 960);
+    assert.equal(res.previewClip.height, 540);
+    assert.ok(fs.existsSync(previewMp4));
+
+    const ffBin = (process.env.FFMPEG_BIN || ffmpegStatic || 'ffmpeg');
+    const decoded = spawnSync(
+      ffBin,
+      ['-i', previewMp4, '-frames:v', '1', '-f', 'rawvideo', '-pix_fmt', 'rgba', '-'],
+      { maxBuffer: 8 * 1024 * 1024 }
+    );
+    assert.equal(decoded.status, 0, String(decoded.stderr || ''));
+    const raw = decoded.stdout;
+    assert.equal(raw.length, 960 * 540 * 4);
+    // Center of downsampled (1500..1800, 800..1000) -> (825, 450)
+    const off = (450 * 960 + 825) * 4;
+    const [r, g, b] = [raw[off], raw[off + 1], raw[off + 2]];
+    assert.ok(r > 200 && g > 50 && g < 130 && b < 40, `expected bright orange at (825,450), got rgb(${r},${g},${b})`);
+    // Background pixel at (100, 300) should be dark navy (not pure blue from wrong canvas.width)
+    const bgOff = (300 * 960 + 100) * 4;
+    assert.ok(raw[bgOff + 2] < 80, `expected dark navy bg confirming logical 1920x1080 canvas, got rgb(${raw[bgOff]},${raw[bgOff + 1]},${raw[bgOff + 2]})`);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
 });

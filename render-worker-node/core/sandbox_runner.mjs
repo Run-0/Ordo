@@ -294,8 +294,15 @@ function renderMp4ViaPipe({
     });
 
     const totalFrames = Math.max(1, Math.round(duration * fps));
-    const canvas = createCanvas(outW, outH);
-    const realCtx = canvas.getContext('2d');
+    const needsDownsample = outW !== width || outH !== height;
+    const stageCanvas = createCanvas(width, height);
+    const stageCtx = stageCanvas.getContext('2d');
+    const outCanvas = needsDownsample ? createCanvas(outW, outH) : stageCanvas;
+    const outCtx = needsDownsample ? outCanvas.getContext('2d') : stageCtx;
+    if (needsDownsample) {
+      outCtx.imageSmoothingEnabled = true;
+      outCtx.imageSmoothingQuality = 'high';
+    }
     const styleTokens = resolveStyleTokens(styleMeta);
     const lib = createLib({
       width,
@@ -327,34 +334,40 @@ function renderMp4ViaPipe({
         for (let f = 0; f < totalFrames; f++) {
           if (failed || ff.killed) break;
           const t = Math.min(duration, f / fps);
-          realCtx.save();
-          realCtx.setTransform(renderScale, 0, 0, renderScale, 0, 0);
-          realCtx.globalAlpha = 1;
-          realCtx.clearRect(0, 0, width, height);
-          scene.render(realCtx, t, duration, lib, beats, styleTokens);
-          realCtx.restore();
+          stageCtx.save();
+          stageCtx.setTransform(1, 0, 0, 1, 0, 0);
+          stageCtx.globalAlpha = 1;
+          stageCtx.clearRect(0, 0, width, height);
+          scene.render(stageCtx, t, duration, lib, beats, styleTokens);
+          stageCtx.restore();
 
           if (burnSubtitles && Array.isArray(audioWords) && audioWords.length > 0) {
-            realCtx.save();
-            realCtx.setTransform(renderScale, 0, 0, renderScale, 0, 0);
-            lib.drawSubtitleOverlay(realCtx, t, audioWords);
-            realCtx.restore();
+            stageCtx.save();
+            stageCtx.setTransform(1, 0, 0, 1, 0, 0);
+            lib.drawSubtitleOverlay(stageCtx, t, audioWords);
+            stageCtx.restore();
           }
 
           if (segmentFadeSec > 0) {
-            realCtx.save();
-            realCtx.setTransform(renderScale, 0, 0, renderScale, 0, 0);
-            applySegmentFade(realCtx, width, height, t, duration, {
+            stageCtx.save();
+            stageCtx.setTransform(1, 0, 0, 1, 0, 0);
+            applySegmentFade(stageCtx, width, height, t, duration, {
               fadeInSec: segmentFadeSec,
               fadeOutSec: segmentFadeSec,
               color: fadeColor,
             });
-            realCtx.restore();
+            stageCtx.restore();
+          }
+
+          if (needsDownsample) {
+            outCtx.setTransform(1, 0, 0, 1, 0, 0);
+            outCtx.clearRect(0, 0, outW, outH);
+            outCtx.drawImage(stageCanvas, 0, 0, width, height, 0, 0, outW, outH);
           }
 
           // Zero-copy raw RGBA Buffer direct to FFmpeg stdin
           if (failed || ff.killed) break;
-          const frameBuf = canvas.data();
+          const frameBuf = outCanvas.data();
           if (!ff.stdin.write(frameBuf)) {
             await new Promise((r) => ff.stdin.once('drain', r));
           }
