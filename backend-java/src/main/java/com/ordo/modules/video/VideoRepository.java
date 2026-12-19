@@ -236,6 +236,7 @@ public class VideoRepository {
                 """
                 SELECT id, user_id, item_id, title, topic, reference_text, knowledge_mode,
                        style_id, audio_mode, burn_subtitles, target_fps, aspect_ratio,
+                       world_preset, concept_metaphors_json::text AS concept_metaphors_text, sample_approved,
                        tts_provider, voice_id, bgm_id, bgm_bpm, bgm_beat_offset_ms,
                        status, fact_bundle_json::text AS fact_bundle_text,
                        preview_video_url, output_video_url, output_srt_url, created_at, updated_at
@@ -254,6 +255,7 @@ public class VideoRepository {
                 """
                 SELECT id, user_id, item_id, title, topic, reference_text, knowledge_mode,
                        style_id, audio_mode, burn_subtitles, target_fps, aspect_ratio,
+                       world_preset, concept_metaphors_json::text AS concept_metaphors_text, sample_approved,
                        tts_provider, voice_id, bgm_id, bgm_bpm, bgm_beat_offset_ms,
                        status, fact_bundle_json::text AS fact_bundle_text,
                        preview_video_url, output_video_url, output_srt_url, created_at, updated_at
@@ -273,8 +275,8 @@ public class VideoRepository {
                 INSERT INTO video_projects (
                     id, user_id, item_id, title, topic, reference_text, knowledge_mode,
                     style_id, audio_mode, burn_subtitles, target_fps, aspect_ratio,
-                    tts_provider, voice_id, bgm_id, bgm_bpm, bgm_beat_offset_ms, status
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'DRAFT')
+                    world_preset, tts_provider, voice_id, bgm_id, bgm_bpm, bgm_beat_offset_ms, status
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'DRAFT')
                 """,
                 p.get("id"),
                 p.get("userId"),
@@ -288,11 +290,49 @@ public class VideoRepository {
                 p.get("burnSubtitles"),
                 p.get("targetFps"),
                 p.get("aspectRatio"),
+                p.getOrDefault("worldPreset", "nocturne"),
                 p.get("ttsProvider"),
                 p.get("voiceId"),
                 p.get("bgmId"),
                 p.get("bgmBpm"),
                 p.get("bgmBeatOffsetMs")
+        );
+    }
+
+    public void updateProjectConcepts(
+            long userId,
+            String projectId,
+            String worldPreset,
+            List<?> conceptMetaphors,
+            Map<String, Object> factBundle,
+            String status
+    ) {
+        jdbcTemplate.update(
+                """
+                UPDATE video_projects
+                SET world_preset = ?, concept_metaphors_json = ?::jsonb, fact_bundle_json = ?::jsonb,
+                    sample_approved = FALSE, status = ?, updated_at = NOW()
+                WHERE id = ? AND user_id = ?
+                """,
+                worldPreset != null && !worldPreset.isBlank() ? worldPreset : "nocturne",
+                toJson(conceptMetaphors != null ? conceptMetaphors : List.of()),
+                toJson(factBundle != null ? factBundle : Map.of()),
+                status,
+                projectId,
+                userId
+        );
+    }
+
+    public void updateProjectSampleApproved(long userId, String projectId, boolean approved) {
+        jdbcTemplate.update(
+                """
+                UPDATE video_projects
+                SET sample_approved = ?, updated_at = NOW()
+                WHERE id = ? AND user_id = ?
+                """,
+                approved,
+                projectId,
+                userId
         );
     }
 
@@ -374,11 +414,11 @@ public class VideoRepository {
             jdbcTemplate.update(
                     """
                     INSERT INTO video_scenes (
-                        id, project_id, user_id, scene_order, source_type, shot_type, camera_move, step_tag, badge, keyword,
+                        id, project_id, user_id, scene_order, source_type, shot_type, camera_move, draw_mode, step_tag, badge, keyword,
                         narration, visual_intent, transition_hint, citation, fact_verification_tag,
-                        evidence_ids_json, beat_count, beats_json, audio_url, audio_duration_ms,
+                        evidence_ids_json, subtitles_json, sample_times_json, beat_count, beats_json, audio_url, audio_duration_ms,
                         audio_words_json, status
-                    ) VALUES (?, ?, ?, ?, 'code', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?::jsonb, ?, ?::jsonb, ?, ?, ?::jsonb, 'TIMING_READY')
+                    ) VALUES (?, ?, ?, ?, 'code', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?::jsonb, ?::jsonb, ?::jsonb, ?, ?::jsonb, ?, ?, ?::jsonb, 'TIMING_READY')
                     """,
                     s.get("id"),
                     projectId,
@@ -386,6 +426,7 @@ public class VideoRepository {
                     s.get("sceneOrder"),
                     s.getOrDefault("shotType", ""),
                     s.getOrDefault("cameraMove", ""),
+                    s.getOrDefault("drawMode", "concrete_action"),
                     s.getOrDefault("stepTag", ""),
                     s.getOrDefault("badge", ""),
                     s.getOrDefault("keyword", ""),
@@ -395,10 +436,12 @@ public class VideoRepository {
                     s.getOrDefault("citation", ""),
                     s.getOrDefault("factVerificationTag", ""),
                     toJson(s.getOrDefault("evidenceIds", List.of())),
+                    toJson(s.getOrDefault("subtitles", List.of())),
+                    toJson(s.getOrDefault("sampleTimes", List.of())),
                     s.getOrDefault("beatCount", 8),
                     toJson(s.getOrDefault("beats", List.of())),
                     s.getOrDefault("audioUrl", ""),
-                    s.getOrDefault("audioDurationMs", 4000),
+                    s.getOrDefault("audioDurationMs", 14000),
                     toJson(s.getOrDefault("audioWords", List.of()))
             );
         }
@@ -407,14 +450,17 @@ public class VideoRepository {
     public List<Map<String, Object>> listScenes(long userId, String projectId) {
         return jdbcTemplate.query(
                 """
-                SELECT id, project_id, user_id, scene_order, source_type, shot_type, camera_move, step_tag, badge, keyword,
+                SELECT id, project_id, user_id, scene_order, source_type, shot_type, camera_move, draw_mode, step_tag, badge, keyword,
                        narration, visual_intent, transition_hint, citation, fact_verification_tag,
                        evidence_ids_json::text AS evidence_ids_text,
+                       subtitles_json::text AS subtitles_text,
+                       sample_times_json::text AS sample_times_text,
                        beat_count, beats_json::text AS beats_text,
                        audio_url, audio_duration_ms, audio_words_json::text AS audio_words_text,
                        code_content, code_version, sfx_events_json::text AS sfx_events_text,
                        qc_report_json::text AS qc_report_text,
                        preview_frames_json::text AS preview_frames_text,
+                       contact_sheet_url, blind_contact_sheet_url,
                        preview_clip_url, rendered_clip_url, rendered_fps, status,
                        created_at, updated_at
                 FROM video_scenes
@@ -430,14 +476,17 @@ public class VideoRepository {
     public Optional<Map<String, Object>> findScene(long userId, String sceneId) {
         List<Map<String, Object>> rows = jdbcTemplate.query(
                 """
-                SELECT id, project_id, user_id, scene_order, source_type, shot_type, camera_move, step_tag, badge, keyword,
+                SELECT id, project_id, user_id, scene_order, source_type, shot_type, camera_move, draw_mode, step_tag, badge, keyword,
                        narration, visual_intent, transition_hint, citation, fact_verification_tag,
                        evidence_ids_json::text AS evidence_ids_text,
+                       subtitles_json::text AS subtitles_text,
+                       sample_times_json::text AS sample_times_text,
                        beat_count, beats_json::text AS beats_text,
                        audio_url, audio_duration_ms, audio_words_json::text AS audio_words_text,
                        code_content, code_version, sfx_events_json::text AS sfx_events_text,
                        qc_report_json::text AS qc_report_text,
                        preview_frames_json::text AS preview_frames_text,
+                       contact_sheet_url, blind_contact_sheet_url,
                        preview_clip_url, rendered_clip_url, rendered_fps, status,
                        created_at, updated_at
                 FROM video_scenes
@@ -457,12 +506,15 @@ public class VideoRepository {
             String keyword,
             String narration,
             String visualIntent,
-            int beatCount
+            int beatCount,
+            List<?> subtitles,
+            List<?> sampleTimes
     ) {
         return jdbcTemplate.update(
                 """
                 UPDATE video_scenes
                 SET badge = ?, keyword = ?, narration = ?, visual_intent = ?, beat_count = ?,
+                    subtitles_json = ?::jsonb, sample_times_json = ?::jsonb,
                     rendered_clip_url = '', rendered_fps = 0, status = 'DRAFT', updated_at = NOW()
                 WHERE id = ? AND user_id = ?
                 """,
@@ -471,6 +523,8 @@ public class VideoRepository {
                 narration,
                 visualIntent,
                 beatCount,
+                toJson(subtitles != null ? subtitles : List.of()),
+                toJson(sampleTimes != null ? sampleTimes : List.of()),
                 sceneId,
                 userId
         );
@@ -483,6 +537,8 @@ public class VideoRepository {
             List<?> sfxEvents,
             Map<String, Object> qcReport,
             List<?> previewFrames,
+            String contactSheetUrl,
+            String blindContactSheetUrl,
             String previewClipUrl,
             String status
     ) {
@@ -491,8 +547,8 @@ public class VideoRepository {
                 UPDATE video_scenes
                 SET code_content = ?, code_version = code_version + 1,
                     sfx_events_json = ?::jsonb, qc_report_json = ?::jsonb,
-                    preview_frames_json = ?::jsonb, preview_clip_url = ?,
-                    rendered_clip_url = '', rendered_fps = 0,
+                    preview_frames_json = ?::jsonb, contact_sheet_url = ?, blind_contact_sheet_url = ?,
+                    preview_clip_url = ?, rendered_clip_url = '', rendered_fps = 0,
                     status = ?, updated_at = NOW()
                 WHERE id = ? AND user_id = ?
                 """,
@@ -500,6 +556,8 @@ public class VideoRepository {
                 toJson(sfxEvents != null ? sfxEvents : List.of()),
                 toJson(qcReport != null ? qcReport : Map.of()),
                 toJson(previewFrames != null ? previewFrames : List.of()),
+                contactSheetUrl != null ? contactSheetUrl : "",
+                blindContactSheetUrl != null ? blindContactSheetUrl : "",
                 previewClipUrl != null ? previewClipUrl : "",
                 status,
                 sceneId,
@@ -514,13 +572,15 @@ public class VideoRepository {
             List<?> beats,
             String audioUrl,
             int audioDurationMs,
-            List<?> audioWords
+            List<?> audioWords,
+            List<?> sampleTimes
     ) {
         jdbcTemplate.update(
                 """
                 UPDATE video_scenes
                 SET beat_count = ?, beats_json = ?::jsonb, audio_url = ?, audio_duration_ms = ?,
-                    audio_words_json = ?::jsonb, rendered_clip_url = '', rendered_fps = 0, updated_at = NOW()
+                    audio_words_json = ?::jsonb, sample_times_json = ?::jsonb,
+                    rendered_clip_url = '', rendered_fps = 0, updated_at = NOW()
                 WHERE id = ? AND user_id = ?
                 """,
                 beatCount,
@@ -528,6 +588,7 @@ public class VideoRepository {
                 audioUrl != null ? audioUrl : "",
                 audioDurationMs,
                 toJson(audioWords != null ? audioWords : List.of()),
+                toJson(sampleTimes != null ? sampleTimes : List.of()),
                 sceneId,
                 userId
         );
@@ -537,16 +598,21 @@ public class VideoRepository {
             long userId,
             String sceneId,
             List<?> previewFrames,
+            String contactSheetUrl,
+            String blindContactSheetUrl,
             String previewClipUrl,
             Map<String, Object> qcReport
     ) {
         jdbcTemplate.update(
                 """
                 UPDATE video_scenes
-                SET preview_frames_json = ?::jsonb, preview_clip_url = ?, qc_report_json = ?::jsonb, updated_at = NOW()
+                SET preview_frames_json = ?::jsonb, contact_sheet_url = ?, blind_contact_sheet_url = ?,
+                    preview_clip_url = ?, qc_report_json = ?::jsonb, updated_at = NOW()
                 WHERE id = ? AND user_id = ?
                 """,
                 toJson(previewFrames != null ? previewFrames : List.of()),
+                contactSheetUrl != null ? contactSheetUrl : "",
+                blindContactSheetUrl != null ? blindContactSheetUrl : "",
                 previewClipUrl != null ? previewClipUrl : "",
                 toJson(qcReport != null ? qcReport : Map.of()),
                 sceneId,
@@ -661,6 +727,9 @@ public class VideoRepository {
         m.put("burnSubtitles", rs.getBoolean("burn_subtitles"));
         m.put("targetFps", rs.getInt("target_fps"));
         m.put("aspectRatio", rs.getString("aspect_ratio"));
+        m.put("worldPreset", rs.getString("world_preset"));
+        m.put("conceptMetaphors", parseList(rs.getString("concept_metaphors_text")));
+        m.put("sampleApproved", rs.getBoolean("sample_approved"));
         m.put("ttsProvider", rs.getString("tts_provider"));
         m.put("voiceId", rs.getString("voice_id"));
         m.put("bgmId", rs.getString("bgm_id"));
@@ -685,6 +754,7 @@ public class VideoRepository {
         m.put("sourceType", rs.getString("source_type"));
         m.put("shotType", rs.getString("shot_type"));
         m.put("cameraMove", rs.getString("camera_move"));
+        m.put("drawMode", rs.getString("draw_mode"));
         m.put("stepTag", rs.getString("step_tag"));
         m.put("badge", rs.getString("badge"));
         m.put("keyword", rs.getString("keyword"));
@@ -694,6 +764,8 @@ public class VideoRepository {
         m.put("citation", rs.getString("citation"));
         m.put("factVerificationTag", rs.getString("fact_verification_tag"));
         m.put("evidenceIds", parseList(rs.getString("evidence_ids_text")));
+        m.put("subtitles", parseList(rs.getString("subtitles_text")));
+        m.put("sampleTimes", parseList(rs.getString("sample_times_text")));
         m.put("beatCount", rs.getInt("beat_count"));
         m.put("beats", parseList(rs.getString("beats_text")));
         m.put("audioUrl", rs.getString("audio_url"));
@@ -705,6 +777,8 @@ public class VideoRepository {
         m.put("sfxEvents", parseList(rs.getString("sfx_events_text")));
         m.put("qcReport", parseMap(rs.getString("qc_report_text")));
         m.put("previewFrames", parseList(rs.getString("preview_frames_text")));
+        m.put("contactSheetUrl", rs.getString("contact_sheet_url"));
+        m.put("blindContactSheetUrl", rs.getString("blind_contact_sheet_url"));
         m.put("previewClipUrl", rs.getString("preview_clip_url"));
         m.put("renderedClipUrl", rs.getString("rendered_clip_url"));
         m.put("renderedFps", rs.getInt("rendered_fps"));

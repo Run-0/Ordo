@@ -11,6 +11,7 @@ from app.config import settings
 from app.llm.client import WorkflowError
 from app.main import app
 from app.video.audio.mux import concat_scenes_lossless, generate_srt_content, mux_final_video
+from app.video.audio.sfx import SFX_TYPES, synthesize_ambient_drone_wav, synthesize_sfx_wav
 from app.video.facts import (
     NoKbFactProvider,
     RagKbFactProvider,
@@ -21,7 +22,13 @@ from app.video.facts import (
 import app.video.facts.rag_kb_provider as rag_kb_mod
 from app.video.renderer_client import SkiaRenderClient
 from app.video.styles import BUILTIN_STYLES, compile_style_spec, sanitize_style_input
-from app.video.workflows import generate_scene_code_with_qc, run_storyboard_pipeline
+from app.video.workflows import (
+    compute_cinema_sample_times,
+    generate_scene_code_with_qc,
+    run_concepts_pipeline,
+    run_storyboard_pipeline,
+    validate_cinema_storyboard,
+)
 
 AUTH_HEADERS = {"X-Internal-Token": settings.internal_token}
 
@@ -124,6 +131,7 @@ def test_scene_code_vlm_retry_and_qc_warn_degradation(tmp_path: Path):
     res = generate_scene_code_with_qc(
         scene=scene,
         scene_index=0,
+        aspect_ratio="9:16",
         style_slug=BUILTIN_STYLES[0]["slug"],
         audio_mode="beat_sync",
         max_retries=2,
@@ -141,11 +149,12 @@ def test_end_to_end_beat_sync_and_narrated_plus_fast_remux(tmp_path: Path):
     """Phase 1 acceptance: NONE + beat_sync, KB + narrated, and single-scene edit + lossless -c:v copy remux."""
     client = SkiaRenderClient()
 
-    # 1. NONE + beat_sync (2 short scenes @ 30fps for fast CI)
+    # 1. NONE + beat_sync (legacy 9:16 regression check)
     sb_beat = run_storyboard_pipeline(
         topic="原生 Skia 渲染提速原理",
         knowledge_mode="NONE",
         audio_mode="beat_sync",
+        aspect_ratio="9:16",
         reference_text="跳过浏览器壳，直接把 RGBA 内存管道送给 FFmpeg。单幕修改后支持零重编码秒级重拼。",
         bgm_id="pulse-minimal-120",
         scene_count=3,
@@ -160,6 +169,7 @@ def test_end_to_end_beat_sync_and_narrated_plus_fast_remux(tmp_path: Path):
         gen = generate_scene_code_with_qc(
             scene=short_scene,
             scene_index=idx,
+            aspect_ratio="9:16",
             style_slug="ordo-swiss-cinema",
             audio_mode="beat_sync",
             work_dir=s_dir,
@@ -172,6 +182,8 @@ def test_end_to_end_beat_sync_and_narrated_plus_fast_remux(tmp_path: Path):
             duration=short_scene["durationSec"],
             output_path=clip,
             fps=30,
+            width=1080,
+            height=1920,
             beats=short_scene["beats"],
         )
         rendered.append({**short_scene, "clipPath": str(clip), "sfxEvents": gen["sfxEvents"]})
@@ -196,11 +208,12 @@ def test_end_to_end_beat_sync_and_narrated_plus_fast_remux(tmp_path: Path):
     remux_sec = time.perf_counter() - t0
     assert remux_only.exists() and remux_sec < 3.0
 
-    # 2. KB + narrated (with burned subtitles in Skia layer + SRT)
+    # 2. KB + narrated (legacy 9:16 regression check with burned subtitles + SRT)
     sb_kb = run_storyboard_pipeline(
         topic="父子分块策略",
         knowledge_mode="KB",
         audio_mode="narrated",
+        aspect_ratio="9:16",
         kb_sources=[
             {"id": "kb_1", "title": "RAG 手册", "kind": "knowledge", "content": "父子分块兼顾精准召回与上下文完整，召回率提升 25%。"}
         ],
@@ -212,6 +225,7 @@ def test_end_to_end_beat_sync_and_narrated_plus_fast_remux(tmp_path: Path):
     gen_nar = generate_scene_code_with_qc(
         scene=nar_scene,
         scene_index=0,
+        aspect_ratio="9:16",
         style_slug="ordo-paper-explainer",
         audio_mode="narrated",
         burn_subtitles=True,
@@ -291,15 +305,33 @@ def test_llm_client_video_code_token_cap_guardrail():
         asyncio.run(client.chat([{"role": "user", "content": "hi"}], task_label="draft", max_output_tokens=3200))
     assert exc1.value.status_code == 400
 
-    # Video codegen task requesting > 3200 must also be rejected
+    # Video codegen task requesting > 6144 must also be rejected
     with pytest.raises(LlmError) as exc2:
-        asyncio.run(client.chat([{"role": "user", "content": "hi"}], task_label="video_scene_code_try1", max_output_tokens=4096))
+        asyncio.run(client.chat([{"role": "user", "content": "hi"}], task_label="video_scene_code_try1", max_output_tokens=8192))
     assert exc2.value.status_code == 400
 
-    # Video codegen task requesting 3200 is allowed
-    res = asyncio.run(client.chat([{"role": "user", "content": "hi"}], task_label="video_scene_code_try1", max_output_tokens=3200))
+    # Video codegen task requesting 6144 is allowed
+    res = asyncio.run(client.chat([{"role": "user", "content": "hi"}], task_label="video_scene_code_try1", max_output_tokens=6144))
     assert res.content == "ok"
-    assert captured_payloads[-1]["max_tokens"] == 3200
+    assert captured_payloads[-1]["max_tokens"] == 6144
+
+    # VLM QC task allows image payload > 12KB while still enforcing 12KB text limit
+    big_b64 = "A" * 20_000
+    vlm_res = asyncio.run(
+        client.chat(
+            [
+                {
+                    "role": "user",
+                    "content": [
+                        {"type": "text", "text": "盲测审片"},
+                        {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{big_b64}"}},
+                    ],
+                }
+            ],
+            task_label="video_vlm_qc",
+        )
+    )
+    assert vlm_res.content == "ok"
 
 
 def test_refresh_timing_and_zero_token_preview_only():
@@ -339,6 +371,7 @@ def test_refresh_timing_and_zero_token_preview_only():
             "projectId": "p1",
             "sceneId": "s1",
             "code": code,
+            "aspectRatio": "9:16",
             "durationSec": 1.2,
             "beats": [0.0, 0.5, 1.0],
             "styleMeta": {"bgStops": ["#0B1221", "#162238", "#090E1A"], "textPrimary": "#F8FAFC", "accent": "#F59E0B"},
@@ -349,3 +382,92 @@ def test_refresh_timing_and_zero_token_preview_only():
     assert r_prev.status_code == 200
     assert r_prev.json()["previewClipUrl"].startswith("/api/video/media/u_1/")
     assert len(r_prev.json()["previewFrames"]) == 3
+
+
+def test_v3_16x9_cinema_concepts_storyboard_blind_vlm_and_sfx_mux(tmp_path: Path):
+    tc = TestClient(app)
+
+    # 1. Node 1A standalone concepts API
+    r_concepts = tc.post(
+        "/internal/video/concepts",
+        json={"topic": "高尔顿钉板与正态分布", "knowledgeMode": "NONE"},
+        headers=AUTH_HEADERS,
+    )
+    assert r_concepts.status_code == 200
+    c_body = r_concepts.json()
+    assert c_body["worldPreset"] == "nocturne"
+    assert len(c_body["conceptMetaphors"]) >= 1
+
+    # 2. Static PPT gate catches forbidden terms & micro-cuts
+    bad_errs = validate_cinema_storyboard([{"durationSec": 4.0, "subtitles": [{"text": "灰色框与卡片"}], "visualStage": "柱状图卡"}])
+    assert len(bad_errs) >= 2
+
+    # 3. Node 1B 16:9 cinema storyboard + 6 sampleTimes
+    sb = run_storyboard_pipeline(
+        topic="高尔顿钉板与正态分布",
+        knowledge_mode="NONE",
+        audio_mode="cinema_sfx",
+        aspect_ratio="16:9",
+        world_preset=c_body["worldPreset"],
+        concept_metaphors=c_body["conceptMetaphors"],
+        visual_bible=c_body["visualBible"],
+        scene_count=2,
+    )
+    assert len(sb["scenes"]) == 2
+    seg0 = sb["scenes"][0]
+    assert len(seg0["subtitles"]) >= 3
+    assert len(seg0["sampleTimes"]) == 6
+    assert compute_cinema_sample_times(seg0["subtitles"], seg0["durationSec"]) == seg0["sampleTimes"]
+
+    # 4. 16:9 hand-drawn codegen + blind 6-frame VLM review (verify blind sheet is passed!)
+    seen_sheets: list[str] = []
+
+    def blind_vlm(sheet: Path, _md: str, _scene: dict):
+        seen_sheets.append(sheet.name)
+        return {"enabled": True, "passed": True, "severity": "none", "defects": [], "feedback": "具象清晰"}
+
+    short_seg = {
+        **seg0,
+        "durationSec": 4.0,
+        "subtitles": [
+            {"startSec": 0.2, "endSec": 1.2, "text": "抛一枚硬币谁也猜不到。", "mode": "center_blank", "drawMode": "blank"},
+            {"startSec": 1.5, "endSec": 3.6, "text": "每一次碰撞都是纯粹运气。", "mode": "bottom", "drawMode": "concrete_action"},
+        ],
+        "sampleTimes": [0.7, 1.8, 2.2, 2.7, 3.1, 3.5],
+    }
+    gen = generate_scene_code_with_qc(
+        scene=short_seg,
+        scene_index=0,
+        aspect_ratio="16:9",
+        world_preset="nocturne",
+        audio_mode="cinema_sfx",
+        work_dir=tmp_path / "v3_seg0",
+        vlm_review_fn=blind_vlm,
+    )
+    assert gen["status"] == "CODE_READY"
+    assert len(gen["keyframes"]) == 6
+    assert Path(gen["contactSheetPath"]).exists()
+    assert Path(gen["blindContactSheetPath"]).exists()
+    assert seen_sheets == ["blind_contact_sheet.png"]
+
+    # 5. Cinematic event SFX + ambient drone + subtitles[] SRT + cinema_sfx lossless mux
+    for kind in ("click", "riser", "reveal", "bass_drop"):
+        assert kind in SFX_TYPES
+        w = synthesize_sfx_wav(kind, tmp_path / f"{kind}.wav")
+        assert w.exists() and w.stat().st_size > 200
+    drone = synthesize_ambient_drone_wav(tmp_path / "drone.wav", duration_sec=3.0, world_preset="nocturne", silence_windows=[(0.2, 1.2)])
+    assert drone.exists() and drone.stat().st_size > 1000
+
+    srt = generate_srt_content([short_seg])
+    assert "抛一枚硬币谁也猜不到。" in srt and "每一次碰撞都是纯粹运气。" in srt
+
+    mux_out = mux_final_video(
+        scenes=[{**short_seg, "clipPath": gen["previewClipPath"], "sfxEvents": gen["sfxEvents"]}],
+        output_mp4_path=tmp_path / "v3_cinema_final.mp4",
+        output_srt_path=tmp_path / "v3_cinema_final.srt",
+        audio_mode="cinema_sfx",
+        world_preset="nocturne",
+        work_dir=tmp_path / "v3_mux",
+    )
+    assert mux_out["losslessVideoCopy"] is True
+    assert (tmp_path / "v3_cinema_final.mp4").exists()

@@ -179,6 +179,7 @@ function renderMp4ViaPipe({
   reserveSubtitleBand,
   burnSubtitles,
   audioWords,
+  segmentFadeSec = 0,
   outputPath,
   crf = 20,
   preset = 'veryfast',
@@ -256,6 +257,13 @@ function renderMp4ViaPipe({
             realCtx.restore();
           }
 
+          if (segmentFadeSec > 0) {
+            realCtx.save();
+            realCtx.setTransform(renderScale, 0, 0, renderScale, 0, 0);
+            lib.applySegmentFade(realCtx, t, duration, { fadeInSec: segmentFadeSec, fadeOutSec: segmentFadeSec });
+            realCtx.restore();
+          }
+
           // Zero-copy raw RGBA Buffer direct to FFmpeg stdin
           const frameBuf = canvas.data();
           if (!ff.stdin.write(frameBuf)) {
@@ -277,13 +285,18 @@ function renderMp4ViaPipe({
 export async function runSandboxJob(job) {
   const fontFamilies = ensureFontsRegistered();
   const mode = job.mode || 'qc';
-  const width = Number(job.width) || 1080;
-  const height = Number(job.height) || 1920;
+  const width = Number(job.width) || 1920;
+  const height = Number(job.height) || 1080;
+  const isLandscape = width > height;
   const duration = Math.max(0.5, Math.min(60, Number(job.duration) || 4.0));
   const fps = Number(job.fps) || (mode === 'render' ? 60 : 30);
   const reserveSubtitleBand = Boolean(job.reserveSubtitleBand);
   const burnSubtitles = Boolean(job.burnSubtitles);
   const audioWords = Array.isArray(job.audioWords) ? job.audioWords : [];
+  const subtitles = Array.isArray(job.subtitles) ? job.subtitles : [];
+  const segmentFadeSec = job.segmentFadeSec !== undefined && job.segmentFadeSec !== null
+    ? Math.max(0, Math.min(1.5, Number(job.segmentFadeSec)))
+    : (isLandscape ? 0.35 : 0);
   const beats = Array.isArray(job.beats) && job.beats.length > 0
     ? job.beats
     : buildBeats(duration, Number(job.bpm) || 120, Number(job.beatOffsetMs) || 0);
@@ -295,7 +308,7 @@ export async function runSandboxJob(job) {
   const sfxEvents = Array.isArray(rawSfx)
     ? rawSfx
         .filter((e) => e && typeof e.at === 'number' && Number.isFinite(e.at))
-        .slice(0, 32)
+        .slice(0, 48)
         .map((e) => ({
           at: Math.max(0, Math.min(duration, Number(e.at))),
           type: String(e.type || 'tick').slice(0, 24),
@@ -316,6 +329,7 @@ export async function runSandboxJob(job) {
       reserveSubtitleBand,
       burnSubtitles,
       audioWords,
+      segmentFadeSec,
       outputPath: job.outputPath,
       crf: Number(job.crf) || (fps <= 30 ? 24 : 19),
       preset: job.preset || (fps <= 30 ? 'ultrafast' : 'veryfast'),
@@ -325,11 +339,46 @@ export async function runSandboxJob(job) {
   }
 
   // QC mode (and optional qc_and_preview)
-  const sampleFractions = [0.12, 0.2, 0.35, 0.5, 0.65, 0.8, 0.88];
-  const keyframeFractions = new Set([0.2, 0.5, 0.8]);
+  const useSixFrameCinema = isLandscape || (Array.isArray(job.sampleTimes) && job.sampleTimes.length >= 4);
+  let samplePoints = [];
+  if (useSixFrameCinema) {
+    const customTimes = Array.isArray(job.sampleTimes) && job.sampleTimes.length > 0
+      ? job.sampleTimes
+          .map((v) => Number(v))
+          .filter((v) => Number.isFinite(v))
+          .map((v) => Math.max(0.05, Math.min(Math.max(0.08, duration - 0.05), v)))
+          .slice(0, 6)
+      : [0.12, 0.28, 0.45, 0.62, 0.78, 0.92].map((f) => Number((duration * f).toFixed(4)));
+    samplePoints = customTimes.map((t, idx) => ({
+      t: Number(t.toFixed(4)),
+      frac: duration > 0 ? t / duration : 0.5,
+      isKeyframe: true,
+      label: `${String(idx + 1).padStart(2, '0')} · ${t.toFixed(1)}s`,
+    }));
+  } else {
+    const sampleFractions = [0.12, 0.2, 0.35, 0.5, 0.65, 0.8, 0.88];
+    const kfSet = new Set([0.2, 0.5, 0.8]);
+    samplePoints = sampleFractions.map((frac) => ({
+      t: Number((duration * frac).toFixed(4)),
+      frac,
+      isKeyframe: kfSet.has(frac),
+      label: `${Math.round(frac * 100)}%`,
+    }));
+  }
+
+  const isBlankAtTime = (t) => {
+    if (!subtitles.length) return false;
+    const active = subtitles.find((s) => s && t >= Number(s.startSec ?? 0) && t <= Number(s.endSec ?? 0));
+    if (!active) return false;
+    return active.mode === 'center_blank' || active.drawMode === 'blank';
+  };
+
   const samples = [];
-  const keyframeBuffers = {};
+  const keyframeBuffers = [];
   const keyframeCanvases = [];
+  const keyframeLabels = [];
+  const blindCanvases = [];
+  const blindFrames = [];
 
   const canvas = createCanvas(width, height);
   const realCtx = canvas.getContext('2d');
@@ -351,9 +400,10 @@ export async function runSandboxJob(job) {
   });
   const proxiedCtx = wrapContextForTextCapture(realCtx, (box) => activeBoxes.push(box));
 
-  for (const frac of sampleFractions) {
-    const t = Number((duration * frac).toFixed(4));
+  for (const pt of samplePoints) {
+    const t = pt.t;
     activeBoxes = [];
+    lib.setHideSubtitles(false);
     realCtx.save();
     realCtx.setTransform(1, 0, 0, 1, 0, 0);
     realCtx.globalAlpha = 1;
@@ -368,20 +418,42 @@ export async function runSandboxJob(job) {
       realCtx.restore();
     }
 
-    samples.push({ t, frac, boxes: activeBoxes });
+    samples.push({ t, frac: pt.frac, boxes: activeBoxes });
 
-    if (keyframeFractions.has(frac)) {
-      keyframeBuffers[frac] = Buffer.from(canvas.data());
+    if (pt.isKeyframe) {
+      keyframeBuffers.push(Buffer.from(canvas.data()));
       const copyCanvas = createCanvas(width, height);
       copyCanvas.getContext('2d').drawImage(canvas, 0, 0);
       keyframeCanvases.push(copyCanvas);
+      keyframeLabels.push(pt.label);
+
+      // Render subtitle-free blind pass for VLM blind 3-question review & subtitle-band pollution check
+      if (useSixFrameCinema) {
+        lib.setHideSubtitles(true);
+        realCtx.save();
+        realCtx.setTransform(1, 0, 0, 1, 0, 0);
+        realCtx.globalAlpha = 1;
+        realCtx.clearRect(0, 0, width, height);
+        scene.render(realCtx, t, duration, lib, beats, styleTokens);
+        realCtx.restore();
+        lib.setHideSubtitles(false);
+
+        const blindBuf = Buffer.from(canvas.data());
+        blindFrames.push({ t, buf: blindBuf, isBlank: isBlankAtTime(t) });
+        const blindCopy = createCanvas(width, height);
+        blindCopy.getContext('2d').drawImage(canvas, 0, 0);
+        blindCanvases.push(blindCopy);
+      }
     }
   }
 
+  const firstBuf = keyframeBuffers[0] || null;
+  const midBuf = keyframeBuffers[Math.floor(keyframeBuffers.length / 2)] || null;
+  const lastBuf = keyframeBuffers[keyframeBuffers.length - 1] || null;
   const freezeDiffs = {
-    diff02_05: Number(computeRgbaDiffRatio(keyframeBuffers[0.2], keyframeBuffers[0.5]).toFixed(5)),
-    diff05_08: Number(computeRgbaDiffRatio(keyframeBuffers[0.5], keyframeBuffers[0.8]).toFixed(5)),
-    diff02_08: Number(computeRgbaDiffRatio(keyframeBuffers[0.2], keyframeBuffers[0.8]).toFixed(5)),
+    diff02_05: Number(computeRgbaDiffRatio(firstBuf, midBuf).toFixed(5)),
+    diff05_08: Number(computeRgbaDiffRatio(midBuf, lastBuf).toFixed(5)),
+    diff02_08: Number(computeRgbaDiffRatio(firstBuf, lastBuf).toFixed(5)),
   };
 
   const qcReport = evaluateReadcheck({
@@ -389,23 +461,31 @@ export async function runSandboxJob(job) {
     safeRect: lib.safeRect({ reserveSubtitleBand }),
     duration,
     freezeDiffs,
-    midFrameBuf: keyframeBuffers[0.5] || null,
+    midFrameBuf: midBuf,
+    blindFrames: useSixFrameCinema ? blindFrames : null,
     width,
     height,
   });
 
   const savedKeyframes = [];
   let contactSheetPath = '';
+  let blindContactSheetPath = '';
   if (job.outputDir) {
     fs.mkdirSync(job.outputDir, { recursive: true });
-    const labels = ['kf_20.png', 'kf_50.png', 'kf_80.png'];
     for (let i = 0; i < keyframeCanvases.length; i++) {
-      const p = path.join(job.outputDir, labels[i]);
+      const fname = useSixFrameCinema
+        ? `kf_${String(i + 1).padStart(2, '0')}.png`
+        : (['kf_20.png', 'kf_50.png', 'kf_80.png'][i] || `kf_${i + 1}.png`);
+      const p = path.join(job.outputDir, fname);
       fs.writeFileSync(p, keyframeCanvases[i].toBuffer('image/png'));
       savedKeyframes.push(p);
     }
     contactSheetPath = path.join(job.outputDir, 'contact_sheet.png');
-    fs.writeFileSync(contactSheetPath, buildContactSheetPng(createCanvas, keyframeCanvases, ['20%', '50%', '80%']));
+    fs.writeFileSync(contactSheetPath, buildContactSheetPng(createCanvas, keyframeCanvases, keyframeLabels));
+    if (useSixFrameCinema && blindCanvases.length > 0) {
+      blindContactSheetPath = path.join(job.outputDir, 'blind_contact_sheet.png');
+      fs.writeFileSync(blindContactSheetPath, buildContactSheetPng(createCanvas, blindCanvases, keyframeLabels));
+    }
   }
 
   let previewClip = null;
@@ -414,7 +494,7 @@ export async function runSandboxJob(job) {
       scene,
       width,
       height,
-      renderScale: 0.5, // 540x960 low-bitrate preview -> 4x faster preview rendering
+      renderScale: 0.5, // 960x540 (16:9) or 540x960 (9:16) low-bitrate preview -> 4x faster
       fps: Number(job.previewFps) || 30,
       duration,
       beats,
@@ -422,6 +502,7 @@ export async function runSandboxJob(job) {
       reserveSubtitleBand,
       burnSubtitles,
       audioWords,
+      segmentFadeSec,
       outputPath: job.previewOutputPath,
       crf: 26,
       preset: 'ultrafast',
@@ -436,6 +517,7 @@ export async function runSandboxJob(job) {
     sfxEvents,
     keyframes: savedKeyframes,
     contactSheetPath,
+    blindContactSheetPath,
     previewClip,
   };
 }

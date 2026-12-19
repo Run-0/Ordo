@@ -126,6 +126,24 @@ public class VideoController {
         return videoService.deleteProject(principal.userId(), projectId);
     }
 
+    @PostMapping("/api/video/projects/{id}/concepts")
+    public Map<String, Object> generateConcepts(
+            @AuthenticationPrincipal AuthPrincipal principal,
+            @PathVariable("id") String projectId,
+            @RequestBody(required = false) Map<String, Object> body
+    ) {
+        return videoService.generateConcepts(principal.userId(), projectId, body);
+    }
+
+    @PutMapping("/api/video/projects/{id}/concepts")
+    public Map<String, Object> updateConcepts(
+            @AuthenticationPrincipal AuthPrincipal principal,
+            @PathVariable("id") String projectId,
+            @RequestBody(required = false) Map<String, Object> body
+    ) {
+        return videoService.updateConcepts(principal.userId(), projectId, body);
+    }
+
     @PostMapping("/api/video/projects/{id}/storyboard")
     public Map<String, Object> generateStoryboard(
             @AuthenticationPrincipal AuthPrincipal principal,
@@ -133,6 +151,14 @@ public class VideoController {
             @RequestBody(required = false) Map<String, Object> body
     ) {
         return videoService.generateStoryboard(principal.userId(), projectId, body);
+    }
+
+    @PostMapping("/api/video/projects/{id}/sample-approve")
+    public Map<String, Object> approveSample(
+            @AuthenticationPrincipal AuthPrincipal principal,
+            @PathVariable("id") String projectId
+    ) {
+        return videoService.approveSample(principal.userId(), projectId);
     }
 
     @PostMapping("/api/video/projects/{id}/generate-all-scenes")

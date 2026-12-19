@@ -13,7 +13,10 @@ from app.llm.client import AsyncLlmClient, LlmConfig, MAX_VIDEO_CODE_OUTPUT_TOKE
 from app.video.renderer_client import RenderWorkerError, SkiaRenderClient
 from app.video.storage import get_video_tmp_dir
 from app.video.styles.builtins import get_builtin_style
-from app.video.workflows.scene_templates import generate_deterministic_scene_code
+from app.video.workflows.scene_templates import (
+    generate_deterministic_cinema_16x9_code,
+    generate_deterministic_scene_code,
+)
 
 VlmReviewFn = Callable[[Path, str, dict[str, Any]], dict[str, Any]]
 
@@ -22,6 +25,9 @@ class SceneCodeState(TypedDict, total=False):
     scene: dict[str, Any]
     scene_index: int
     total_scenes: int
+    aspect_ratio: str
+    world_preset: str
+    concept_metaphors: list[dict[str, Any]]
     visual_bible: str
     prev_scene_summary: str
     style_markdown: str
@@ -38,6 +44,7 @@ class SceneCodeState(TypedDict, total=False):
     sfx_events: list[dict[str, Any]]
     keyframes: list[str]
     contact_sheet_path: str
+    blind_contact_sheet_path: str
     preview_clip_path: str
     status: str  # CODE_READY | QC_WARN | QC_FAILED
     work_dir: str
@@ -46,37 +53,80 @@ class SceneCodeState(TypedDict, total=False):
     usage_records: list[dict[str, Any]]
 
 
+def _resolve_dimensions(aspect_ratio: str) -> tuple[int, int]:
+    return (1080, 1920) if str(aspect_ratio or "").strip() == "9:16" else (1920, 1080)
+
+
 def _default_vlm_review(
     contact_sheet_path: Path,
     style_markdown: str,
     scene: dict[str, Any],
     vlm_config: LlmConfig | None,
+    *,
+    is_blind_16x9: bool = True,
 ) -> dict[str, Any]:
     """
-    Level 2 lightweight VLM contact-sheet review (0.2 / 0.5 / 0.8 stitched into one 1080x640 PNG).
+    Level 2 VLM review:
+    - V3 16:9 cinema mode: subtitle-free 6-frame 3x2 contact sheet blind 4-question director audit.
+    - Legacy V2 9:16 mode: 3-frame contact sheet review.
     Zero-cost pass-through when `vlm_config` is not configured.
     """
     if vlm_config is None or not contact_sheet_path.exists():
-        return {"enabled": False, "passed": True, "severity": "none", "notes": ["未配置视觉审核模型，跳过二级 VLM 抽帧终审"]}
+        return {
+            "enabled": False,
+            "passed": True,
+            "severity": "none",
+            "defects": [],
+            "notes": ["未配置视觉审片模型，建议人工抽查 6 帧关键帧拼图后决定是否重写"],
+        }
 
     b64 = base64.b64encode(contact_sheet_path.read_bytes()).decode("ascii")
     try:
         client = AsyncLlmClient(vlm_config)
+        if is_blind_16x9:
+            sys_prompt = (
+                "你是 16:9 无旁白科普短片导演，正在做“遮住字幕盲测审片”。\n"
+                "请看这张按段落关键时刻抽取的 6 帧无字幕拼图，对照分镜意图回答四个硬问题：\n"
+                "1. 【具象度】遮住字幕，你能一眼认出屏上画的是什么具体物体吗？有没有退化成看不懂的抽象圆圈/方块/PPT 卡片？\n"
+                "2. 【动词发生】相邻几帧之间，分镜要求的动作变化与推拉运镜是否真实可见？\n"
+                "3. 【主体与构图】主体是否够大（缩到手机横屏能否分清）？有没有发白糊成一团、文字压在图形上或元素侵入底部 80%-95% 字幕区？\n"
+                "4. 【纯画节奏】无字幕揭晓帧是否干净有力？\n\n"
+                "严格输出 JSON：\n"
+                "{\"passed\": true|false, \"severity\": \"none\"|\"warn\"|\"critical\", "
+                "\"defects\": [{\"frame\": \"02\", \"issue\": \"具体毛病\", \"fixInstruction\": \"精确坐标/比例/绘制修改指令\"}], "
+                "\"feedback\": \"汇总给下一轮代码生成的精简修改清单（<=220字）\"}"
+            )
+            sub_brief = [
+                {
+                    "t": f"{s.get('startSec', 0)}-{s.get('endSec', 0)}s",
+                    "drawMode": s.get("drawMode", ""),
+                    "subject": s.get("subject", ""),
+                    "verb": s.get("verb", ""),
+                }
+                for s in (scene.get("subtitles") or [])[:6]
+                if isinstance(s, dict)
+            ]
+            user_text = (
+                f"段落舞台：{scene.get('visualIntent', '')}\n"
+                f"逐句画面预期：{json.dumps(sub_brief, ensure_ascii=False)[:1400]}\n"
+                f"<style_spec>\n{style_markdown[:1000]}\n</style_spec>"
+            )
+        else:
+            sys_prompt = (
+                "你是短视频画面质检员。请审查这张由 20%/50%/80% 时刻拼成的三联图，仅检查严重视觉缺陷："
+                "1) 实心图形是否遮挡文字；2) 文字与背景对比度是否过低；3) 是否严重偏离 <style_spec>。"
+                "仅返回 JSON：{\"passed\":true/false,\"severity\":\"none|warn|critical\",\"feedback\":\"...\"}"
+            )
+            user_text = f"分镜意图：{scene.get('visualIntent', '')}\n<style_spec>\n{style_markdown[:1500]}\n</style_spec>"
+
         res = asyncio.run(
             client.chat(
                 [
-                    {
-                        "role": "system",
-                        "content": (
-                            "你是短视频画面质检员。请审查这张由 20%/50%/80% 时刻拼成的三联图，仅检查严重视觉缺陷："
-                            "1) 实心图形是否遮挡文字；2) 文字与背景对比度是否过低；3) 是否严重偏离 <style_spec>。"
-                            "仅返回 JSON：{\"passed\":true/false,\"severity\":\"none|warn|critical\",\"feedback\":\"...\"}"
-                        ),
-                    },
+                    {"role": "system", "content": sys_prompt},
                     {
                         "role": "user",
                         "content": [
-                            {"type": "text", "text": f"分镜意图：{scene.get('visualIntent', '')}\n<style_spec>\n{style_markdown[:1500]}\n</style_spec>"},
+                            {"type": "text", "text": user_text},
                             {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{b64}"}},
                         ],
                     },
@@ -86,15 +136,36 @@ def _default_vlm_review(
         )
         raw = re.sub(r"^```(?:json)?\s*", "", res.content.strip()).rstrip("`").strip()
         parsed = json.loads(raw)
+        defects = parsed.get("defects") if isinstance(parsed.get("defects"), list) else []
+        usage_record = {
+            "requestId": res.request_id,
+            "provider": res.provider,
+            "model": res.model,
+            "status": "success",
+            "promptTokens": res.usage.get("prompt_tokens", 0),
+            "completionTokens": res.usage.get("completion_tokens", 0),
+            "totalTokens": res.usage.get("total_tokens", 0),
+            "estimatedCny": res.estimated_cny,
+            "latencyMs": res.latency_ms,
+            "taskLabel": "video_vlm_qc",
+        }
         return {
             "enabled": True,
             "passed": bool(parsed.get("passed", True)),
             "severity": str(parsed.get("severity") or ("none" if parsed.get("passed", True) else "critical")),
+            "defects": defects[:6],
             "feedback": str(parsed.get("feedback") or ""),
             "usage": {"provider": res.provider, "model": res.model, "estimatedCny": res.estimated_cny},
+            "usageRecord": usage_record,
         }
     except Exception as exc:
-        return {"enabled": True, "passed": True, "severity": "warn", "feedback": f"VLM 终审调用异常已降级放行：{exc}"}
+        return {
+            "enabled": True,
+            "passed": True,
+            "severity": "warn",
+            "defects": [],
+            "feedback": f"VLM 终审调用异常已降级放行：{exc}",
+        }
 
 
 def _build_scene_code_graph(
@@ -105,66 +176,97 @@ def _build_scene_code_graph(
         attempt = int(state.get("attempt") or 0) + 1
         llm_config = state.get("llm_config")
         scene = state["scene"]
+        aspect_ratio = state.get("aspect_ratio") or "16:9"
+        world_preset = state.get("world_preset") or "nocturne"
         style_md = state["style_markdown"]
         style_meta = state["style_meta"]
-        audio_mode = state.get("audio_mode") or "beat_sync"
+        audio_mode = state.get("audio_mode") or "cinema_sfx"
         instruction = state.get("instruction") or ""
         feedback = state.get("feedback") or ""
         usage_records = list(state.get("usage_records") or [])
 
         if llm_config is not None:
             s_idx = int(state.get("scene_index") or 0)
-            total_scenes = int(state.get("total_scenes") or 4)
+            total_scenes = int(state.get("total_scenes") or 3)
             visual_bible = str(state.get("visual_bible") or "").strip()
             prev_summary = str(state.get("prev_scene_summary") or "").strip()
-            shot_type = str(scene.get("shotType") or ("hook_title" if s_idx == 0 else ("finale_punch" if s_idx == total_scenes - 1 else "hero_demo"))).strip()
-            camera_move = str(scene.get("cameraMove") or "push_in").strip()
-            system_prompt = (
-                "你是抖音 #Vibe知识大赏（深度对标 HeyChengC/vibe-knowledge-film「夜曲/寓言」电影级短片）的 Canvas 2D 动画导演工程师。\n"
-                "只输出一个紧凑可直接运行的 ES Module 代码块（严禁代码外任何解释、严禁代码注释，控制在 45–75 行）：\n"
-                "```js\n"
-                "export default {\n"
-                "  render(ctx, t, duration, lib, beats = [], style = lib.style) { ... },\n"
-                "  sfxEvents(duration, beats = []) { return [{ at: 0, type: 'whoosh', gain: 0.45 }]; }\n"
-                "};\n"
-                "```\n"
-                "【核心电影法则（vibe-knowledge-film · 80% 纯净画面 + 底部一行极简字幕）】\n"
-                "1. 开头统一铺三层视差舞台：`const stage = lib.drawParallaxStage(ctx, t, duration, { style });`（自动按亮/暗主题呈现「寓言三层视差暖纸剧场」或「夜曲深空光影舞台」，返回 `{ x, y, w, h, cx, cy, groundY, right, bottom }`）。\n"
-                "2. **严禁在中间幕（hero_demo / split_compare / data_reveal）画顶部大标题盒、STEP 角标或灰色 CalloutCard！** 让 80% 画面像默片动画一样纯粹演故事，底部仅用 `lib.drawCinemaCaption(ctx, narration, t, duration, style)` 出一行极简电影字幕（`narrated` 模式勿调用）：\n"
-                "   - `hook_title`（仅开场第 1 幕）：`drawParallaxStage` + `withCamera` 微推 + 大尺寸低透明视觉隐喻主体 + `drawKineticHeadline({ eyebrow, headline, subline, t, duration, style })` + `finishStage`。\n"
-                "   - `hero_demo`（纯净电影演绎）：`drawParallaxStage` + `withCamera` 内画**占画幅宽度 55%–72% 的大比例动态道具/物理形变/色块剪影角色**（如 `lib.drawSilhouetteFigure(ctx, x, stage.groundY, 1.4, { pose:'stand'|'walk'|'think'|'reach', color: style.ink, accent: style.accent, t })` + `drawPoly`/`drawBezierTrace`/`drawArrow`/`drawAngleArc`），不要加顶部大标题盒！最后 `drawCinemaCaption` + `finishStage`。\n"
-                "   - `split_compare`（纯净双栏对照）：`drawParallaxStage` + `drawComparePanel(ctx, stage, { leftTitle, leftBody, rightTitle, rightBody, progress, style })` + `drawCinemaCaption` + `finishStage`。\n"
-                "   - `data_reveal`（纯净数据冲击）：`drawParallaxStage` + `drawMetricBars` / `drawTrendLine` / `drawFlowChain` + `drawCinemaCaption` + `finishStage`。\n"
-                "   - `finale_punch`（电影定格收尾）：`drawParallaxStage` + `withCamera` 轻拉 + 收束图形 + `drawKineticHeadline({ eyebrow, headline, subline, t, duration, style })` + `finishStage`。\n"
-                "3. 运镜与安全区：`lib.withCamera(ctx, { zoom, panX, panY, tilt }, () => { ... })`，缩放控制在 0.96–1.05，确保所有文字留在 `safeRect()` 内。\n"
-                "4. 文字对比度与数学函数：\n"
-                "   - `lib.drawWrappedText(ctx, text, x, y, maxW, { fontSize, weight, family, color, align, maxLines, alpha })`，文字色必须用 `style.ink` / `style.muted` / `style.accent`，严禁浅底画白字或写死纯黑纯白背景！\n"
-                "   - 数学缓动已内置在全局和 `lib`：`clamp01`, `clamp`, `lerp`, `remap`, `smoothstep`, `seg`, `easeOutCubic`, `easeOutQuart`, `easeInOutCubic`, `easeOutExpo`, `spring`, `beatPulse`。\n"
-                "5. 安全红线：严禁 import/require/window/document/fetch/Math.random()/手写 texts()；画面全程连续运动绝不静止。"
-            )
-            scene_brief = {
-                "sceneOrder": scene.get("sceneOrder", s_idx + 1),
-                "shotType": shot_type,
-                "cameraMove": camera_move,
-                "stepTag": scene.get("stepTag") or f"STEP {s_idx + 1:02d}",
-                "badge": scene.get("badge", ""),
-                "keyword": scene.get("keyword", ""),
-                "narration": scene.get("narration", ""),
-                "visualIntent": scene.get("visualIntent", ""),
-                "transitionHint": scene.get("transitionHint", ""),
-                "durationSec": scene.get("durationSec", 4.0),
-                "beats": list(scene.get("beats") or [])[:16],
-            }
-            user_msg = (
-                f"当前第 {s_idx + 1} / {total_scenes} 幕 | 镜头景别 shotType={shot_type} | 运镜 cameraMove={camera_move}\n"
-                + (f"全片跨幕视觉圣经：{visual_bible[:260]}\n" if visual_bible else "")
-                + (f"上一幕衔接：{prev_summary[:180]}\n" if prev_summary else "")
-                + (f"<style_spec>\n{style_md[:1200]}\n</style_spec>\n" if style_md else "")
-                + f"本幕分镜：{json.dumps(scene_brief, ensure_ascii=False)}\n"
-                + f"音频模式：{audio_mode}（beat_sync 时请用 drawCinemaCaption 展示本幕解说文案；narrated 时勿画底部解说，留给系统词级字幕带）\n"
-                + (f"微调指令：{instruction[:240]}\n" if instruction else "")
-                + (f"上次 Skia 质检报错（请针对性修复）：{feedback[:320]}\n" if feedback else "")
-            )
+            metaphors = list(state.get("concept_metaphors") or [])
+
+            if aspect_ratio == "16:9":
+                system_prompt = (
+                    "你是抖音 #Vibe知识大赏（16:9 纯无旁白代码知识短片）的顶级 Canvas 2D 动画导演工程师。\n"
+                    "只输出一个可直接运行的 ES Module 代码块（严禁代码外任何解释；按画面物理与几何复杂度自由编写 150–350 行高质量确定性 Canvas 2D 代码）：\n"
+                    "```js\n"
+                    "export default {\n"
+                    "  render(ctx, t, duration, lib, beats = [], style = lib.style) { ... },\n"
+                    "  sfxEvents(duration, beats = []) { return [{ at: 4.55, type: 'click', gain: 0.48 }]; }\n"
+                    "};\n"
+                    "```\n\n"
+                    "【16:9 纯无旁白电影铁律】\n"
+                    "1. 画布尺寸为 `lib.W = 1920`, `lib.H = 1080`：\n"
+                    "   - 纵向 **0%–78%（y: 40..840）** 是纯粹的视觉舞台，主体物理道具宽度必须占画幅 **40%–65%**，缩到手机横屏也能一眼认清。\n"
+                    "   - 纵向 **80%–95%（y: 864..1026）** 严禁绘制任何图形、底座、刻度或标签，仅在 `render` 最后调用 `lib.drawCinemaSubtitle(ctx, SUBTITLES, t, style)` 输出单行极简电影字幕（`narrated` 模式勿调用）。\n"
+                    "2. **严禁调用任何 PPT 模板组件**：禁止 `drawStageChrome`、`drawStepHeader`、`drawComparePanel`、`drawFlowChain`、`drawMetricBars`、`drawTrendLine`、`drawCalloutCard`、`drawParallaxStage`、`drawSilhouetteFigure`。所有道具（钉板、钢珠、漏斗、细胞、珠链、天平、折纸、齿轮、水槽等）必须用标准 Canvas 2D 矢量路径、多层渐变、高光描边、阴影与 `lib.drawRadialGlow` 从零精绘，画得像它本身！\n"
+                    "3. **消费语义配色 Token（支持 0-Token 换肤）**：背景使用 `lib.drawGradientSky(ctx, style.bgStops, 180)`，高光/强调色使用 `style.accent`，主墨/线框使用 `style.ink`，次级辅助线使用 `style.muted`。\n"
+                    "4. **连续运镜与真实物理**：\n"
+                    "   - 使用 `lib.withCamera(ctx, { zoom, panX, panY, tilt, pivotX, pivotY }, () => { ... })` 实现 0.25x–4.0x 平滑大幅推拉（如 2.1x 特写拉远至 1.0x 全景），段内绝不硬切。\n"
+                    "   - 所有粒子、弹跳、折叠、波纹必须基于确定性随机 `lib.mulberry32(seed)` 在模块顶层预计算轨迹，保证任意 `t` 完全确定、零闪烁。\n"
+                    "   - 字幕出现后 0.3s 内画面必须有清晰对应的动作变化；无字幕空档期保留核心揭示动效（如 `lib.drawPathProgress(ctx, points, progress, { stroke: style.accent, lineWidth: 5 })` 曲线显影）。\n"
+                    "   - 纯数学缓动已内置全局与 `lib`：`clamp01`, `clamp`, `lerp`, `invLerp`, `remap`, `smoothstep`, `seg`, `easeInQuad`, `easeOutQuad`, `easeInOutQuad`, `easeOutCubic`, `easeInOutCubic`, `easeOutQuart`, `easeOutExpo`, `easeOutBack`, `spring`。\n"
+                    "5. **声音事件精准对齐**：在 `sfxEvents(duration)` 中按画面精确时刻注册拟音：`click`（碰撞/落点）、`riser`（拉镜/推进）、`reveal`（曲线或结构揭晓）、`bass_drop`（核心结论落定）、`whoosh`（快速位移）。提问留白句不加嘈杂音效。\n"
+                    "6. **安全红线**：严禁 import/require/window/document/fetch/Math.random()/setTimeout/手写 texts()。"
+                )
+                segment_brief = {
+                    "segmentOrder": scene.get("sceneOrder", s_idx + 1),
+                    "title": scene.get("keyword", ""),
+                    "durationSec": scene.get("durationSec", 16.0),
+                    "visualStage": scene.get("visualIntent", ""),
+                    "subtitles": list(scene.get("subtitles") or [])[:8],
+                }
+                user_msg = (
+                    f"当前第 {s_idx + 1} / {total_scenes} 连续段 | 世界观 worldPreset={world_preset} | 音频模式={audio_mode}\n"
+                    + (f"全片视觉圣经：{visual_bible[:260]}\n" if visual_bible else "")
+                    + (f"核心日常具象物：{json.dumps(metaphors[:4], ensure_ascii=False)[:650]}\n" if metaphors else "")
+                    + (f"上一段衔接：{prev_summary[:180]}\n" if prev_summary else "")
+                    + (f"<style_spec>\n{style_md[:1000]}\n</style_spec>\n" if style_md else "")
+                    + f"本段连续分镜（请把 subtitles 原样定义为顶层常量 SUBTITLES 并传给 lib.drawCinemaSubtitle）：\n{json.dumps(segment_brief, ensure_ascii=False)}\n"
+                    + (f"用户微调指令：{instruction[:260]}\n" if instruction else "")
+                    + (f"上一轮质检/VLM盲测缺陷清单（必须逐项修复）：{feedback[:600]}\n" if feedback else "")
+                )
+            else:
+                shot_type = str(scene.get("shotType") or ("hook_title" if s_idx == 0 else ("finale_punch" if s_idx == total_scenes - 1 else "hero_demo"))).strip()
+                camera_move = str(scene.get("cameraMove") or "push_in").strip()
+                system_prompt = (
+                    "你是抖音 #Vibe知识大赏的 Canvas 2D 动画导演工程师。\n"
+                    "只输出一个可直接运行的 ES Module 代码块（严禁代码外任何解释）：\n"
+                    "```js\n"
+                    "export default {\n"
+                    "  render(ctx, t, duration, lib, beats = [], style = lib.style) { ... },\n"
+                    "  sfxEvents(duration, beats = []) { return [{ at: 0, type: 'whoosh', gain: 0.45 }]; }\n"
+                    "};\n"
+                    "```\n"
+                    "使用 style.ink/style.muted/style.accent 与 lib.safeRect()；严禁 import/require/window/document/fetch/Math.random()。"
+                )
+                scene_brief = {
+                    "sceneOrder": scene.get("sceneOrder", s_idx + 1),
+                    "shotType": shot_type,
+                    "cameraMove": camera_move,
+                    "badge": scene.get("badge", ""),
+                    "keyword": scene.get("keyword", ""),
+                    "narration": scene.get("narration", ""),
+                    "visualIntent": scene.get("visualIntent", ""),
+                    "durationSec": scene.get("durationSec", 4.0),
+                    "beats": list(scene.get("beats") or [])[:16],
+                }
+                user_msg = (
+                    f"第 {s_idx + 1} / {total_scenes} 幕 | shotType={shot_type} | cameraMove={camera_move}\n"
+                    + (f"视觉圣经：{visual_bible[:260]}\n" if visual_bible else "")
+                    + (f"<style_spec>\n{style_md[:1200]}\n</style_spec>\n" if style_md else "")
+                    + f"本幕分镜：{json.dumps(scene_brief, ensure_ascii=False)}\n"
+                    + (f"微调指令：{instruction[:240]}\n" if instruction else "")
+                    + (f"上次质检报错：{feedback[:320]}\n" if feedback else "")
+                )
+
             client = AsyncLlmClient(llm_config)
             res = asyncio.run(
                 client.chat(
@@ -196,19 +298,30 @@ def _build_scene_code_graph(
                 code = fence.group(1).strip()
             return {"attempt": attempt, "code": code, "usage_records": usage_records}
 
-        code = generate_deterministic_scene_code(
-            scene=scene,
-            style_meta=style_meta,
-            audio_mode=audio_mode,
-            scene_index=int(state.get("scene_index") or 0),
-            instruction=f"{instruction} {feedback}".strip(),
-        )
+        if aspect_ratio == "16:9":
+            code = generate_deterministic_cinema_16x9_code(
+                scene=scene,
+                style_meta=style_meta,
+                world_preset=world_preset,
+                scene_index=int(state.get("scene_index") or 0),
+                instruction=f"{instruction} {feedback}".strip(),
+            )
+        else:
+            code = generate_deterministic_scene_code(
+                scene=scene,
+                style_meta=style_meta,
+                audio_mode=audio_mode,
+                scene_index=int(state.get("scene_index") or 0),
+                instruction=f"{instruction} {feedback}".strip(),
+            )
         return {"attempt": attempt, "code": code, "usage_records": usage_records}
 
     def level1_skia_qc(state: SceneCodeState) -> SceneCodeState:
         scene = state["scene"]
         work_dir = Path(state["work_dir"])
         out_dir = work_dir / f"attempt_{state['attempt']}"
+        aspect_ratio = state.get("aspect_ratio") or "16:9"
+        width, height = _resolve_dimensions(aspect_ratio)
         reserve_band = (state.get("audio_mode") == "narrated")
         burn_subtitles = bool(state.get("burn_subtitles", True)) and reserve_band
 
@@ -217,10 +330,14 @@ def _build_scene_code_graph(
                 code=state["code"],
                 duration=float(scene.get("durationSec") or 4.0),
                 beats=list(scene.get("beats") or []),
+                width=width,
+                height=height,
                 style_meta=state.get("style_meta") or {},
                 reserve_subtitle_band=reserve_band,
                 burn_subtitles=burn_subtitles,
                 audio_words=list(scene.get("audioWords") or []),
+                sample_times=list(scene.get("sampleTimes") or []) or None,
+                subtitles=list(scene.get("subtitles") or []) or None,
                 output_dir=out_dir,
             )
             qc = res.get("qcReport") or {"passed": False, "issues": [{"code": "UNKNOWN", "message": "质检结果为空"}]}
@@ -230,6 +347,7 @@ def _build_scene_code_graph(
                 "sfx_events": res.get("sfxEvents") or [],
                 "keyframes": res.get("keyframes") or [],
                 "contact_sheet_path": res.get("contactSheetPath") or "",
+                "blind_contact_sheet_path": res.get("blindContactSheetPath") or "",
                 "feedback": feedback,
             }
         except RenderWorkerError as exc:
@@ -242,6 +360,7 @@ def _build_scene_code_graph(
                 "sfx_events": [],
                 "keyframes": [],
                 "contact_sheet_path": "",
+                "blind_contact_sheet_path": "",
                 "feedback": str(exc),
             }
 
@@ -250,16 +369,36 @@ def _build_scene_code_graph(
         if not qc.get("passed"):
             return {"vlm_report": {"enabled": False, "passed": False, "skipped": True}}
 
-        sheet = Path(state.get("contact_sheet_path") or "")
+        is_16x9 = (state.get("aspect_ratio") or "16:9") == "16:9"
+        blind_path = Path(state.get("blind_contact_sheet_path") or "")
+        sheet = blind_path if (is_16x9 and blind_path.exists()) else Path(state.get("contact_sheet_path") or "")
+
         if vlm_review_fn is not None:
             vlm_res = vlm_review_fn(sheet, state["style_markdown"], state["scene"])
         else:
-            vlm_res = _default_vlm_review(sheet, state["style_markdown"], state["scene"], state.get("vlm_config"))
+            vlm_res = _default_vlm_review(
+                sheet,
+                state["style_markdown"],
+                state["scene"],
+                state.get("vlm_config"),
+                is_blind_16x9=is_16x9,
+            )
+
+        usage_records = list(state.get("usage_records") or [])
+        if isinstance(vlm_res, dict) and isinstance(vlm_res.get("usageRecord"), dict):
+            usage_records.append(vlm_res["usageRecord"])
+            vlm_res = {k: v for k, v in vlm_res.items() if k != "usageRecord"}
 
         feedback = state.get("feedback") or ""
         if not vlm_res.get("passed", True):
-            feedback = str(vlm_res.get("feedback") or "VLM 抽帧终审检测到视觉遮挡或风格偏离")
-        return {"vlm_report": vlm_res, "feedback": feedback}
+            defect_lines = [
+                f"[帧{d.get('frame', '?')}] {d.get('issue', '')} -> {d.get('fixInstruction', '')}"
+                for d in (vlm_res.get("defects") or [])
+                if isinstance(d, dict)
+            ]
+            summary = str(vlm_res.get("feedback") or "VLM 盲测检测到具象度或构图缺陷")
+            feedback = "；".join([summary, *defect_lines[:4]])
+        return {"vlm_report": vlm_res, "feedback": feedback, "usage_records": usage_records}
 
     def finalize_and_preview(state: SceneCodeState) -> SceneCodeState:
         qc_passed = bool((state.get("qc_report") or {}).get("passed"))
@@ -268,6 +407,8 @@ def _build_scene_code_graph(
             i.get("code") == "RUNTIME_ERROR"
             for i in (state.get("qc_report") or {}).get("issues", [])
         )
+        aspect_ratio = state.get("aspect_ratio") or "16:9"
+        width, height = _resolve_dimensions(aspect_ratio)
 
         # Never silently replace real LLM code with a fake template!
         code = state["code"]
@@ -275,18 +416,27 @@ def _build_scene_code_graph(
         if runtime_failed:
             if state.get("llm_config") is not None:
                 raise WorkflowError(
-                    f"单幕代码经自动修复后仍存在运行期错误：{state.get('feedback') or 'JS 执行失败'}。请点单幕重写或更换更强的代码模型。",
+                    f"单段代码经自动修复后仍存在运行期错误：{state.get('feedback') or 'JS 执行失败'}。请点单段重写或更换更强的代码模型。",
                     status_code=422,
                     code="SCENE_CODE_RUNTIME_ERROR",
                     usage_records=state.get("usage_records") or [],
                 )
-            code = generate_deterministic_scene_code(
-                scene=state["scene"],
-                style_meta=state["style_meta"],
-                audio_mode=state.get("audio_mode") or "beat_sync",
-                scene_index=int(state.get("scene_index") or 0),
-                instruction=state.get("instruction") or "",
-            )
+            if aspect_ratio == "16:9":
+                code = generate_deterministic_cinema_16x9_code(
+                    scene=state["scene"],
+                    style_meta=state["style_meta"],
+                    world_preset=state.get("world_preset") or "nocturne",
+                    scene_index=int(state.get("scene_index") or 0),
+                    instruction=state.get("instruction") or "",
+                )
+            else:
+                code = generate_deterministic_scene_code(
+                    scene=state["scene"],
+                    style_meta=state["style_meta"],
+                    audio_mode=state.get("audio_mode") or "beat_sync",
+                    scene_index=int(state.get("scene_index") or 0),
+                    instruction=state.get("instruction") or "",
+                )
             status = "QC_WARN"
 
         scene = state["scene"]
@@ -299,10 +449,14 @@ def _build_scene_code_graph(
             code=code,
             duration=float(scene.get("durationSec") or 4.0),
             beats=list(scene.get("beats") or []),
+            width=width,
+            height=height,
             style_meta=state.get("style_meta") or {},
             reserve_subtitle_band=reserve_band,
             burn_subtitles=burn_subtitles,
             audio_words=list(scene.get("audioWords") or []),
+            sample_times=list(scene.get("sampleTimes") or []) or None,
+            subtitles=list(scene.get("subtitles") or []) or None,
             output_dir=work_dir / "final_kf",
             preview_output_path=preview_mp4,
             preview_fps=30,
@@ -314,6 +468,7 @@ def _build_scene_code_graph(
             "sfx_events": res.get("sfxEvents") or state.get("sfx_events") or [],
             "keyframes": res.get("keyframes") or state.get("keyframes") or [],
             "contact_sheet_path": res.get("contactSheetPath") or state.get("contact_sheet_path") or "",
+            "blind_contact_sheet_path": res.get("blindContactSheetPath") or state.get("blind_contact_sheet_path") or "",
             "preview_clip_path": str(preview_mp4),
         }
 
@@ -350,27 +505,33 @@ def generate_scene_code_with_qc(
     *,
     scene: dict[str, Any],
     scene_index: int = 0,
-    total_scenes: int = 4,
+    total_scenes: int = 3,
+    aspect_ratio: str = "16:9",
+    world_preset: str = "nocturne",
+    concept_metaphors: list[dict[str, Any]] | None = None,
     visual_bible: str = "",
     prev_scene_summary: str = "",
     style_slug: str = "ordo-swiss-cinema",
     style_markdown: str | None = None,
     style_meta: dict[str, Any] | None = None,
-    audio_mode: str = "beat_sync",
+    audio_mode: str = "cinema_sfx",
     burn_subtitles: bool = True,
     instruction: str = "",
-    max_retries: int = 2,
+    max_retries: int | None = None,
     work_dir: Path | None = None,
     llm_config: LlmConfig | None = None,
     vlm_config: LlmConfig | None = None,
     render_client: SkiaRenderClient | None = None,
     vlm_review_fn: VlmReviewFn | None = None,
 ) -> dict[str, Any]:
-    builtin = get_builtin_style(style_slug)
+    effective_aspect = aspect_ratio or "16:9"
+    default_slug = "ordo-paper-explainer" if world_preset == "fable" else "ordo-swiss-cinema"
+    builtin = get_builtin_style(style_slug or default_slug)
     resolved_md = style_markdown if style_markdown is not None else builtin["compiledStyleMarkdown"]
     resolved_meta = style_meta if (isinstance(style_meta, dict) and style_meta) else builtin["meta"]
     resolved_work = (work_dir or (get_video_tmp_dir() / f"scene_{scene_index + 1}")).resolve()
     resolved_work.mkdir(parents=True, exist_ok=True)
+    effective_retries = max_retries if max_retries is not None else (3 if effective_aspect == "16:9" else 2)
 
     client = render_client or SkiaRenderClient()
     compiled = _build_scene_code_graph(render_client=client, vlm_review_fn=vlm_review_fn)
@@ -378,7 +539,10 @@ def generate_scene_code_with_qc(
         {
             "scene": scene,
             "scene_index": scene_index,
-            "total_scenes": max(1, int(total_scenes or 4)),
+            "total_scenes": max(1, int(total_scenes or 3)),
+            "aspect_ratio": effective_aspect,
+            "world_preset": world_preset or "nocturne",
+            "concept_metaphors": list(concept_metaphors or []),
             "visual_bible": visual_bible,
             "prev_scene_summary": prev_scene_summary,
             "style_markdown": resolved_md,
@@ -386,7 +550,7 @@ def generate_scene_code_with_qc(
             "audio_mode": audio_mode,
             "burn_subtitles": burn_subtitles,
             "instruction": instruction,
-            "max_retries": max(1, min(3, max_retries)),
+            "max_retries": max(1, min(3, effective_retries)),
             "attempt": 0,
             "work_dir": str(resolved_work),
             "llm_config": llm_config,
@@ -405,6 +569,7 @@ def generate_scene_code_with_qc(
         "sfxEvents": out.get("sfx_events") or [],
         "keyframes": out.get("keyframes") or [],
         "contactSheetPath": out.get("contact_sheet_path") or "",
+        "blindContactSheetPath": out.get("blind_contact_sheet_path") or "",
         "previewClipPath": out.get("preview_clip_path") or "",
         "usageRecords": out.get("usage_records") or [],
     }

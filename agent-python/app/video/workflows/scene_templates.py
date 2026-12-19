@@ -14,6 +14,184 @@ def _extract_number_highlight(text: str) -> str:
     return re.sub(r"\s+", "", m.group(1)) if m else ""
 
 
+def generate_deterministic_cinema_16x9_code(
+    *,
+    scene: dict[str, Any],
+    style_meta: dict[str, Any],
+    world_preset: str = "nocturne",
+    scene_index: int = 0,
+    instruction: str = "",
+) -> str:
+    """
+    Ordo V3 16:9 Pure-Caption Cinema deterministic fallback / mock / style try-on generator.
+    Draws wide concrete procedural visual mechanisms strictly inside 0%-78% stage
+    with zero PPT cards, continuous camera zoom, and bottom 80%-95% cinema subtitles.
+    """
+    subtitles = scene.get("subtitles") or []
+    if not isinstance(subtitles, list) or not subtitles:
+        nar = str(scene.get("narration") or scene.get("keyword") or "核心机制可视化演绎").strip()
+        dur = float(scene.get("durationSec") or 14.0)
+        subtitles = [
+            {"startSec": 0.3, "endSec": min(dur * 0.35, 3.6), "text": nar[:20], "mode": "center_blank", "drawMode": "blank"},
+            {"startSec": min(dur * 0.38, 4.0), "endSec": max(dur * 0.78, dur - 2.6), "text": nar[:22], "mode": "bottom", "drawMode": "concrete_action"},
+        ]
+    subs_json = json.dumps(subtitles, ensure_ascii=False)
+    is_fable = str(world_preset or "").lower() == "fable"
+    default_bg = ["#FBF8F1", "#F4EDE0", "#ECE3D2"] if is_fable else ["#080E1A", "#111C30", "#060A13"]
+    bg_stops = style_meta.get("bgStops") or default_bg
+    accent = style_meta.get("accent") or ("#DC2626" if is_fable else "#F59E0B")
+    stroke_col = style_meta.get("textPrimary") or ("#1C1917" if is_fable else "#E2E8F0")
+    muted_col = style_meta.get("textSecondary") or ("#57534E" if is_fable else "#64748B")
+    first_non_blank = 0.0
+    for s in subtitles:
+        if isinstance(s, dict) and s.get("mode") != "center_blank" and s.get("drawMode") != "blank":
+            first_non_blank = float(s.get("startSec", 0.0))
+            break
+
+    return f"""const SUBTITLES = {subs_json};
+const SEED = {202607 + scene_index * 131};
+const RNG = (() => {{
+  let a = SEED >>> 0;
+  return () => {{
+    a = (a + 0x6d2b79f5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  }};
+}})();
+
+// Precompute deterministic physics beads for Galton/wave mechanism
+const BEADS = Array.from({{ length: 42 }}, (_, i) => {{
+  const dirs = Array.from({{ length: 6 }}, () => (RNG() > 0.5 ? 1 : -1));
+  return {{
+    delay: {max(0.2, first_non_blank - 0.1):.2f} + i * 0.14,
+    dirs,
+    bin: dirs.reduce((s, d) => s + d, 0),
+    r: 8 + (i % 3) * 1.5,
+  }};
+}});
+
+export default {{
+  render(ctx, t, duration, lib, beats = [], style = lib.style) {{
+    const bg = (style && style.bgStops) ? style.bgStops : {json.dumps(list(bg_stops))};
+    const accent = (style && style.accent) ? style.accent : {_js_str(accent)};
+    const ink = (style && style.ink) ? style.ink : {_js_str(stroke_col)};
+    const muted = (style && style.muted) ? style.muted : {_js_str(muted_col)};
+    lib.drawGradientSky(ctx, bg, 180);
+
+    const introStart = {max(0.0, first_non_blank - 0.2):.2f};
+    const stageAlpha = easeOutQuart(seg(t, introStart, introStart + 0.65));
+    const camZoom = lerp(1.65, 1.0, easeInOutCubic(seg(t, introStart, Math.min(duration * 0.68, introStart + 6.5))));
+    const panY = lerp(80, 0, easeInOutCubic(seg(t, introStart, Math.min(duration * 0.68, introStart + 6.5))));
+
+    if (stageAlpha > 0.01) {{
+      ctx.save();
+      ctx.globalAlpha = stageAlpha;
+      lib.withCamera(ctx, {{ zoom: camZoom, panY, pivotX: lib.W * 0.5, pivotY: lib.H * 0.39 }}, () => {{
+        lib.drawRadialGlow(ctx, lib.W * 0.5, 420, 440, accent, 0.22);
+
+        // Glass funnel + structural frame strictly inside y: 90..780 (0%-72%)
+        ctx.strokeStyle = muted;
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        ctx.moveTo(lib.W * 0.44, 96);
+        ctx.lineTo(lib.W * 0.485, 168);
+        ctx.moveTo(lib.W * 0.56, 96);
+        ctx.lineTo(lib.W * 0.515, 168);
+        ctx.stroke();
+
+        // 6-row metallic diamond pegboard spanning ~52% of 1920px width
+        const startY = 205;
+        const rowGap = 64;
+        const colGap = 112;
+        for (let r = 0; r < 6; r++) {{
+          const cnt = r + 3;
+          for (let c = 0; c < cnt; c++) {{
+            const px = lib.W * 0.5 + (c - (cnt - 1) / 2) * colGap;
+            const py = startY + r * rowGap;
+            ctx.fillStyle = ink;
+            ctx.beginPath();
+            ctx.moveTo(px, py - 9);
+            ctx.lineTo(px + 9, py);
+            ctx.lineTo(px, py + 9);
+            ctx.lineTo(px - 9, py);
+            ctx.closePath();
+            ctx.fill();
+          }}
+        }}
+
+        // Floor shelf + graduated glass cylinders (bottom strictly at y = 760 < 78% of 1080)
+        const floorY = 760;
+        const binCounts = new Map();
+        for (const b of BEADS) {{
+          const age = t - b.delay;
+          if (age < 0) continue;
+          const fallDur = 1.9;
+          const u = clamp01(age / fallDur);
+          if (u < 1) {{
+            const stepF = u * 6;
+            const row = Math.floor(stepF);
+            const frac = stepF - row;
+            let xOff = 0;
+            for (let k = 0; k < row; k++) xOff += b.dirs[k] * (colGap * 0.5);
+            const nextShift = (b.dirs[row] || 0) * (colGap * 0.5) * easeOutQuad(frac);
+            const bx = lib.W * 0.5 + xOff + nextShift;
+            const by = 150 + u * (floorY - 175) - Math.sin(frac * Math.PI) * 18;
+            lib.drawRadialGlow(ctx, bx, by, 26, accent, 0.35);
+            ctx.fillStyle = accent;
+            ctx.beginPath();
+            ctx.arc(bx, by, b.r, 0, Math.PI * 2);
+            ctx.fill();
+          }} else {{
+            const k = b.bin;
+            const cur = binCounts.get(k) || 0;
+            binCounts.set(k, cur + 1);
+            const bx = lib.W * 0.5 + k * (colGap * 0.5);
+            const by = floorY - 12 - cur * 18;
+            ctx.fillStyle = accent;
+            ctx.beginPath();
+            ctx.arc(bx, Math.max(560, by), b.r * 0.9, 0, Math.PI * 2);
+            ctx.fill();
+          }}
+        }}
+
+        ctx.strokeStyle = muted;
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        ctx.moveTo(lib.W * 0.16, floorY);
+        ctx.lineTo(lib.W * 0.84, floorY);
+        ctx.stroke();
+
+        // Gaussian bell envelope reveal via drawPathProgress
+        const curvePts = [];
+        for (let i = 0; i <= 40; i++) {{
+          const u = i / 40;
+          const x = lerp(lib.W * 0.17, lib.W * 0.83, u);
+          const z = (u - 0.5) * 4.4;
+          const y = floorY - 14 - Math.exp(-0.5 * z * z) * 340;
+          curvePts.push([x, y]);
+        }}
+        const curveP = easeInOutCubic(seg(t, Math.max(introStart + 1.4, duration * 0.48), duration * 0.88));
+        lib.drawPathProgress(ctx, curvePts, curveP, {{ stroke: accent, lineWidth: 5 }});
+      }});
+      ctx.restore();
+    }}
+
+    lib.drawCinemaSubtitle(ctx, SUBTITLES, t, style);
+    lib.drawVignette(ctx, style && style.isLight ? 0.14 : 0.34);
+  }},
+  sfxEvents(duration) {{
+    return [
+      {{ at: Math.min(duration * 0.28, 3.5), type: 'click', gain: 0.45 }},
+      {{ at: Math.min(duration * 0.42, 5.2), type: 'riser', gain: 0.38 }},
+      {{ at: Math.min(duration * 0.65, Math.max(1.5, duration - 4.0)), type: 'reveal', gain: 0.48 }},
+      {{ at: Math.max(0.5, duration - 1.8), type: 'bass_drop', gain: 0.42 }},
+    ];
+  }}
+}};
+"""
+
+
 def generate_deterministic_scene_code(
     *,
     scene: dict[str, Any],

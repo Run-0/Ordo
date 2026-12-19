@@ -19,8 +19,9 @@ from app.config import settings
 logger = logging.getLogger("ordo.llm")
 
 MAX_REQUEST_BYTES = 12_000
+MAX_VLM_IMAGE_BYTES = 1_500_000
 MAX_OUTPUT_TOKENS = 1_600
-MAX_VIDEO_CODE_OUTPUT_TOKENS = 3_200
+MAX_VIDEO_CODE_OUTPUT_TOKENS = 6_144
 MIN_ACCOUNT_BALANCE_CNY = 1.0
 
 _REASONER_RE = re.compile(r"reasoner|r1|qwq|^o[134]", re.IGNORECASE)
@@ -318,7 +319,29 @@ class AsyncLlmClient:
 
         serialized = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
         payload_bytes = len(serialized.encode("utf-8"))
-        if payload_bytes > MAX_REQUEST_BYTES:
+        if str(task_label or "") == "video_vlm_qc":
+            text_only_payload = {
+                **payload,
+                "messages": [
+                    {
+                        **m,
+                        "content": [
+                            p for p in m["content"] if not (isinstance(p, dict) and p.get("type") == "image_url")
+                        ]
+                        if isinstance(m.get("content"), list)
+                        else m.get("content"),
+                    }
+                    for m in messages
+                ],
+            }
+            text_bytes = len(json.dumps(text_only_payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
+            if text_bytes > MAX_REQUEST_BYTES or payload_bytes > (MAX_REQUEST_BYTES + MAX_VLM_IMAGE_BYTES):
+                raise LlmError(
+                    f"VLM 审片请求超出费用保护上限（文本上限 {MAX_REQUEST_BYTES} 字节，图像上限 {MAX_VLM_IMAGE_BYTES} 字节）。",
+                    status_code=400,
+                    usage_records=self.usage_records,
+                )
+        elif payload_bytes > MAX_REQUEST_BYTES:
             raise LlmError(
                 f"本次资料过长，超过单次费用保护上限（{MAX_REQUEST_BYTES} 字节）。请缩短资料后重试。",
                 status_code=400,

@@ -2,7 +2,7 @@
   <section id="page-video" class="vp-page" aria-labelledby="video-title">
     <h1 id="video-title" class="sr-only" tabindex="-1">{{ wb.l('视频制作', 'Video Studio') }}</h1>
 
-    <!-- 顶栏：精简对齐 -->
+    <!-- 顶栏：项目管理 + 主模型 / 审片视觉模型 / 风格 / 导出 -->
     <header class="vp-topbar ios-card">
       <div class="vp-topbar-group">
         <n-select
@@ -34,6 +34,16 @@
       <div class="vp-topbar-group">
         <ModelSelector id="video-model-selector" :wb="wb" />
         <n-select
+          id="video-vlm-selector"
+          v-model:value="selectedVlmKey"
+          size="small"
+          class="vp-select-vlm"
+          :options="vlmSelectOptions"
+          :consistent-menu-width="false"
+          :disabled="busy"
+          placeholder="审片模型(可选)"
+        />
+        <n-select
           v-if="activeProject"
           :value="activeProject.styleId || ''"
           size="small"
@@ -43,14 +53,15 @@
           @update:value="runSwitchProjectStyle"
         />
         <n-button
+          v-if="activeProject"
           id="video-local-storyboard-btn"
           size="small"
           secondary
           :loading="busyAction === 'storyboard'"
-          :disabled="busy || (!activeProject && !canCreateProject)"
+          :disabled="busy"
           @click="handleStoryboardAction"
         >
-          {{ activeProject ? wb.l('重新分镜', 'Re-split') : wb.l('生成分镜', 'Storyboard') }}
+          {{ wb.l('重新分镜', 'Re-split') }}
         </n-button>
         <n-button-group size="small">
           <n-button
@@ -116,11 +127,14 @@
       @change="onStyleFileSelected"
     />
 
-    <!-- 新建视频工作区：宽幅双栏、紧凑干净、无冗余解释小字 -->
+    <!-- 新建视频工作区：宽幅双栏（默认 16:9 纯无旁白电影模式） -->
     <div v-if="!activeProject" class="vp-create-wrap">
       <div class="vp-create-card ios-card">
         <div class="vp-create-head">
-          <h2 class="vp-create-title">{{ wb.l('新建视频', 'New Video') }}</h2>
+          <div class="vp-create-title-row">
+            <h2 class="vp-create-title">{{ wb.l('新建 16:9 代码短片', 'New 16:9 Code Film') }}</h2>
+            <span class="vp-pill">1920×1080 · 无旁白字幕</span>
+          </div>
           <div class="vp-create-head-actions">
             <n-select
               v-if="articleOptions.length"
@@ -150,7 +164,7 @@
               <n-input
                 v-model:value="createForm.topic"
                 :input-props="{ id: 'video-topic-input', maxlength: 200 }"
-                placeholder="输入视频主题或标题"
+                placeholder="如：为什么随机叠加反而长出钟形曲线？"
                 :disabled="busy"
               />
             </div>
@@ -161,7 +175,7 @@
                 v-model:value="createForm.referenceText"
                 type="textarea"
                 :autosize="{ minRows: 7, maxRows: 12 }"
-                placeholder="粘贴提纲、干货段落或数据"
+                placeholder="粘贴提纲、核心机制段落或数据"
                 :disabled="busy"
               />
             </div>
@@ -247,11 +261,22 @@
                 id="video-start-create-btn"
                 type="primary"
                 block
+                :loading="busyAction === 'concepts'"
+                :disabled="!canCreateProject || busy"
+                @click="createAndFindConcepts"
+              >
+                第一步：找日常具象形象
+              </n-button>
+              <n-button
+                id="video-quick-storyboard-btn"
+                size="small"
+                quaternary
+                block
                 :loading="busyAction === 'storyboard'"
                 :disabled="!canCreateProject || busy"
                 @click="createAndGenerateStoryboard"
               >
-                生成分镜
+                跳过形象确认，直接生成分镜
               </n-button>
             </div>
           </div>
@@ -259,208 +284,454 @@
       </div>
     </div>
 
-    <!-- 三栏单幕工作台（已有项目） -->
-    <div v-else class="vp-studio-grid">
-      <!-- 左栏：单幕列表 -->
-      <aside class="vp-pane ios-card">
-        <div class="vp-pane-head">
-          <strong>分镜 ({{ scenes.length }})</strong>
-          <div class="vp-pane-head-ops">
+    <!-- 已有项目：4 步导演条 + 动态工作台 -->
+    <template v-else>
+      <nav v-if="isLandscapeCinema" class="vp-stepper ios-card" aria-label="四步导演流">
+        <button
+          type="button"
+          class="vp-step-item"
+          :class="{ active: studioStep === 'concepts', done: conceptMetaphorsDraft.length > 0 }"
+          @click="studioStep = 'concepts'"
+        >
+          <span class="vp-step-num">1</span>
+          <span>找具象形象</span>
+        </button>
+        <span class="vp-step-sep">→</span>
+        <button
+          type="button"
+          class="vp-step-item"
+          :class="{ active: studioStep === 'studio' && !firstSceneHasPreview, done: scenes.length > 0 }"
+          :disabled="scenes.length === 0"
+          @click="studioStep = 'studio'"
+        >
+          <span class="vp-step-num">2</span>
+          <span>段落分镜 ({{ scenes.length }})</span>
+        </button>
+        <span class="vp-step-sep">→</span>
+        <button
+          type="button"
+          class="vp-step-item"
+          :class="{ active: studioStep === 'studio' && firstSceneHasPreview && !activeProject.sampleApproved, done: activeProject.sampleApproved }"
+          :disabled="scenes.length === 0"
+          @click="focusFirstSample"
+        >
+          <span class="vp-step-num">3</span>
+          <span>30s 样片验收</span>
+        </button>
+        <span class="vp-step-sep">→</span>
+        <button
+          type="button"
+          class="vp-step-item"
+          :class="{ active: studioStep === 'studio' && activeProject.sampleApproved, done: Boolean(activeProject.outputVideoUrl) }"
+          :disabled="scenes.length === 0"
+          @click="openFullPreviewTab"
+        >
+          <span class="vp-step-num">4</span>
+          <span>全片与导出</span>
+        </button>
+      </nav>
+
+      <!-- Step 1 视图：概念与日常具象形象确认/编辑 -->
+      <div v-if="isLandscapeCinema && (studioStep === 'concepts' || scenes.length === 0)" class="vp-concepts-panel ios-card">
+        <div class="vp-concepts-head">
+          <div>
+            <h2 class="vp-create-title">{{ activeProject.title || activeProject.topic }}</h2>
+            <p v-if="conceptsMeta.oneLineThesis" class="vp-thesis-line">{{ conceptsMeta.oneLineThesis }}</p>
+          </div>
+          <div class="vp-concepts-actions">
+            <n-select
+              v-model:value="conceptsWorldPreset"
+              size="small"
+              style="width: 176px;"
+              :options="worldPresetOptions"
+              :disabled="busy"
+            />
+            <n-button size="small" secondary :loading="busyAction === 'concepts'" :disabled="busy" @click="runGenerateConcepts">
+              重新找形象
+            </n-button>
+            <n-button size="small" secondary :loading="busyAction === 'save_concepts'" :disabled="busy" @click="runSaveConcepts">
+              保存修改
+            </n-button>
             <n-button
-              id="video-gen-all-scenes-btn"
-              size="tiny"
+              id="video-confirm-concepts-btn"
+              size="small"
               type="primary"
-              secondary
-              :loading="busyAction === 'gen_all'"
-              :disabled="busy || !scenes.length"
-              @click="runGenerateAllScenes"
+              :loading="busyAction === 'storyboard'"
+              :disabled="busy"
+              @click="confirmConceptsAndStoryboard"
             >
-              一键生成全部画面
+              确认形象，生成连续分镜 →
             </n-button>
           </div>
         </div>
 
-        <div v-if="activeVisualBible" class="vp-visual-bible">
-          <strong>视觉主线：</strong>{{ activeVisualBible }}
+        <div class="vp-concepts-bible-row">
+          <div class="vp-field">
+            <label>视觉圣经（贯通全片的核心道具与演进主线）</label>
+            <n-input v-model:value="conceptsVisualBible" type="textarea" :autosize="{ minRows: 2, maxRows: 4 }" size="small" />
+          </div>
+          <div v-if="conceptsMeta.ahaMoment" class="vp-aha-box">
+            <strong>「哦——」核心揭晓瞬间：</strong>{{ conceptsMeta.ahaMoment }}
+          </div>
         </div>
 
-        <div id="video-scenes-list" class="vp-scenes-scroll">
-          <article
-            v-for="scene in scenes"
-            :key="scene.id"
-            class="vp-scene-card"
-            :class="{ active: activeSceneId === scene.id, warn: scene.status === 'QC_WARN' }"
-            @click="activeSceneId = scene.id"
-          >
-            <div class="vp-scene-head">
-              <span class="vp-scene-idx">#{{ scene.sceneOrder }}</span>
-              <span v-if="scene.shotType" class="vp-shot-pill">{{ formatShotType(scene.shotType) }}</span>
-              <span class="vp-status-pill" :class="'st-' + (scene.status || 'DRAFT').toLowerCase()">
-                {{ formatSceneStatus(scene.status) }}
-              </span>
-              <span class="vp-scene-dur">{{ Number(scene.durationSec || 4).toFixed(1) }}s</span>
+        <div class="vp-metaphor-grid">
+          <article v-for="(item, idx) in conceptMetaphorsDraft" :key="idx" class="vp-metaphor-card">
+            <div class="vp-metaphor-head">
+              <span class="vp-scene-idx">#{{ idx + 1 }}</span>
+              <n-button text size="tiny" type="error" :disabled="busy" @click="removeMetaphor(idx)">删除</n-button>
             </div>
-            <div class="vp-scene-kw">{{ scene.keyword || scene.badge }}</div>
-            <p class="vp-scene-nar">{{ scene.narration }}</p>
-            <div v-if="scene.citation || scene.factVerificationTag" class="vp-scene-tags">
-              <span v-if="scene.factVerificationTag" class="vp-mini-tag">{{ scene.factVerificationTag }}</span>
-              <span v-if="scene.citation && scene.citation !== scene.factVerificationTag" class="vp-mini-tag">{{ scene.citation }}</span>
+            <div class="vp-field">
+              <label>抽象概念</label>
+              <n-input v-model:value="item.concept" size="small" placeholder="要讲的核心概念" />
+            </div>
+            <div class="vp-field">
+              <label>日常具象物体（禁止卡片/方块）</label>
+              <n-input v-model:value="item.everydayMetaphor" size="small" placeholder="如：7 层高尔顿钉板与 200 颗滚落钢珠" />
+            </div>
+            <div class="vp-field">
+              <label>视觉结构特征</label>
+              <n-input v-model:value="item.visualAnchor" size="small" placeholder="玻璃漏斗、金属菱形钉阵、量筒" />
+            </div>
+            <div class="vp-field">
+              <label>外行秒懂原因</label>
+              <n-input v-model:value="item.whyItClicks" type="textarea" :autosize="{ minRows: 2, maxRows: 3 }" size="small" />
             </div>
           </article>
+          <button type="button" class="vp-metaphor-add" :disabled="busy" @click="addMetaphor">+ 添加具象概念</button>
         </div>
-      </aside>
+      </div>
 
-      <!-- 中栏：服务端 Skia 预览舞台（支持单幕预览 & 整片串联预览） -->
-      <section class="vp-pane ios-card">
-        <div class="vp-pane-head">
-          <strong>{{ previewTab === 'full' ? (activeProject.outputVideoUrl ? '整片成片 (1080p)' : '整片预览 (30fps)') : (activeScene ? `第 ${activeScene.sceneOrder} 幕` : '预览') }}</strong>
-          <div class="vp-pane-head-ops">
-            <n-button
-              v-if="previewTab === 'full' && allScenesHavePreview"
-              size="tiny"
-              secondary
-              :loading="busyAction === 'preview_full'"
-              :disabled="busy"
-              @click="runBuildFullPreview"
-            >
-              刷新整片
-            </n-button>
-            <n-select
-              v-model:value="previewTab"
-              size="tiny"
-              style="width: 112px;"
-              :options="previewTabOptions"
-            />
-          </div>
-        </div>
-
-        <div class="vp-stage-wrap">
-          <div class="vp-phone-frame">
-            <video
-              v-if="previewTab === 'full' && fullPreviewVideoUrl"
-              :key="fullPreviewVideoUrl"
-              :src="fullPreviewVideoUrl"
-              controls
-              playsinline
-              class="vp-video-el"
-            />
-            <div v-else-if="previewTab === 'full'" class="vp-stage-empty">
+      <!-- Steps 2–4 主工作台：三栏结构 -->
+      <div v-else class="vp-studio-grid" :class="{ 'vp-studio-wide': isLandscapeCinema }">
+        <!-- 左栏：连续段落分镜列表 -->
+        <aside class="vp-pane ios-card">
+          <div class="vp-pane-head">
+            <strong>{{ isLandscapeCinema ? `段落 (${scenes.length})` : `分镜 (${scenes.length})` }}</strong>
+            <div class="vp-pane-head-ops">
               <n-button
-                v-if="allScenesHavePreview"
-                id="video-build-full-preview-btn"
-                size="small"
+                v-if="isLandscapeCinema && !activeProject.sampleApproved && scenes.length > 1 && !firstSceneHasPreview"
+                id="video-gen-sample-btn"
+                size="tiny"
                 type="primary"
-                :loading="busyAction === 'preview_full'"
+                :loading="busyAction === 'gen_sample'"
                 :disabled="busy"
-                @click="runBuildFullPreview"
+                @click="runGenerateFirstSample"
               >
-                拼接整片预览
+                先出第 1 段样片
+              </n-button>
+              <n-button
+                v-else-if="isLandscapeCinema && !activeProject.sampleApproved && scenes.length > 1 && firstSceneHasPreview"
+                id="video-approve-sample-btn"
+                size="tiny"
+                type="primary"
+                :loading="busyAction === 'gen_all'"
+                :disabled="busy"
+                @click="approveAndGenerateAll"
+              >
+                放行生成全片
               </n-button>
               <n-button
                 v-else
-                size="small"
+                id="video-gen-all-scenes-btn"
+                size="tiny"
                 type="primary"
+                secondary
                 :loading="busyAction === 'gen_all'"
                 :disabled="busy || !scenes.length"
                 @click="runGenerateAllScenes"
               >
-                生成全部并预览整片
+                生成全部画面
               </n-button>
             </div>
-            <video
-              v-else-if="activeScene?.previewClipUrl"
-              :key="activeScene.previewClipUrl + '_' + activeScene.codeVersion + '_' + (activeScene.updatedAt || '')"
-              :src="activeScene.previewClipUrl"
-              controls
-              playsinline
-              class="vp-video-el"
-            />
-            <div v-else class="vp-stage-empty">
+          </div>
+
+          <div v-if="activeVisualBible" class="vp-visual-bible">
+            <strong>{{ activeProject.worldPreset === 'fable' ? '寓言暖纸' : '夜曲深空' }} · 视觉主线：</strong>{{ activeVisualBible }}
+          </div>
+
+          <div id="video-scenes-list" class="vp-scenes-scroll">
+            <article
+              v-for="scene in scenes"
+              :key="scene.id"
+              class="vp-scene-card"
+              :class="{ active: activeSceneId === scene.id, warn: scene.status === 'QC_WARN' }"
+              @click="activeSceneId = scene.id"
+            >
+              <div class="vp-scene-head">
+                <span class="vp-scene-idx">#{{ scene.sceneOrder }}</span>
+                <span v-if="isLandscapeCinema && scene.sceneOrder === 1" class="vp-shot-pill">30s 样片</span>
+                <span v-else-if="scene.shotType" class="vp-shot-pill">{{ formatShotType(scene.shotType) }}</span>
+                <span class="vp-status-pill" :class="'st-' + (scene.status || 'DRAFT').toLowerCase()">
+                  {{ formatSceneStatus(scene.status) }}
+                </span>
+                <span class="vp-scene-dur">{{ Number(scene.durationSec || 4).toFixed(1) }}s</span>
+              </div>
+              <div class="vp-scene-kw">{{ scene.keyword || scene.badge }}</div>
+              <p class="vp-scene-nar">{{ scene.narration }}</p>
+              <div class="vp-scene-tags">
+                <span v-if="Array.isArray(scene.subtitles) && scene.subtitles.length" class="vp-mini-tag">
+                  {{ scene.subtitles.length }} 句字幕
+                </span>
+                <span v-if="scene.factVerificationTag" class="vp-mini-tag">{{ scene.factVerificationTag }}</span>
+                <span v-if="scene.citation && scene.citation !== scene.factVerificationTag" class="vp-mini-tag">{{ scene.citation }}</span>
+              </div>
+            </article>
+          </div>
+        </aside>
+
+        <!-- 中栏：16:9 宽屏 / 9:16 竖屏预览舞台 + 6 帧双接触表 + 样片门禁条 -->
+        <section class="vp-pane ios-card">
+          <div class="vp-pane-head">
+            <strong>
+              {{
+                previewTab === 'full'
+                  ? (activeProject.outputVideoUrl ? '整片成片 (1080p)' : '整片预览 (30fps)')
+                  : (activeScene ? `第 ${activeScene.sceneOrder} ${isLandscapeCinema ? '段' : '幕'}` : '预览')
+              }}
+            </strong>
+            <div class="vp-pane-head-ops">
               <n-button
-                size="small"
-                type="primary"
-                :loading="busyAction === 'scene_code'"
-                :disabled="!activeScene || busy"
-                @click="runRegenerateSceneCode"
+                v-if="previewTab === 'full' && allScenesHavePreview"
+                size="tiny"
+                secondary
+                :loading="busyAction === 'preview_full'"
+                :disabled="busy"
+                @click="runBuildFullPreview"
               >
-                生成本幕预览
+                刷新整片
               </n-button>
+              <n-select
+                v-model:value="previewTab"
+                size="tiny"
+                style="width: 112px;"
+                :options="previewTabOptions"
+              />
             </div>
           </div>
 
-          <div v-if="previewTab === 'scene' && activeScene?.previewFrames?.length" class="vp-kf-strip">
-            <img
-              v-for="(url, kidx) in activeScene.previewFrames"
-              :key="url"
-              :src="url"
-              :alt="'关键帧 ' + (kidx + 1)"
-              class="vp-kf-thumb"
-            />
+          <div class="vp-stage-wrap">
+            <div :class="isLandscapeCinema ? 'vp-cinema-frame' : 'vp-phone-frame'">
+              <video
+                v-if="previewTab === 'full' && fullPreviewVideoUrl"
+                :key="fullPreviewVideoUrl"
+                :src="fullPreviewVideoUrl"
+                controls
+                playsinline
+                class="vp-video-el"
+              />
+              <div v-else-if="previewTab === 'full'" class="vp-stage-empty">
+                <n-button
+                  v-if="allScenesHavePreview"
+                  id="video-build-full-preview-btn"
+                  size="small"
+                  type="primary"
+                  :loading="busyAction === 'preview_full'"
+                  :disabled="busy"
+                  @click="runBuildFullPreview"
+                >
+                  拼接整片预览
+                </n-button>
+                <n-button
+                  v-else-if="isLandscapeCinema && !activeProject.sampleApproved && scenes.length > 1"
+                  size="small"
+                  type="primary"
+                  :loading="busyAction === 'gen_sample'"
+                  :disabled="busy"
+                  @click="runGenerateFirstSample"
+                >
+                  先生成第 1 段样片验收
+                </n-button>
+                <n-button
+                  v-else
+                  size="small"
+                  type="primary"
+                  :loading="busyAction === 'gen_all'"
+                  :disabled="busy || !scenes.length"
+                  @click="runGenerateAllScenes"
+                >
+                  生成全部并预览整片
+                </n-button>
+              </div>
+              <video
+                v-else-if="activeScene?.previewClipUrl"
+                :key="activeScene.previewClipUrl + '_' + activeScene.codeVersion + '_' + (activeScene.updatedAt || '')"
+                :src="activeScene.previewClipUrl"
+                controls
+                playsinline
+                class="vp-video-el"
+              />
+              <div v-else class="vp-stage-empty">
+                <n-button
+                  size="small"
+                  type="primary"
+                  :loading="busyAction === 'scene_code' || busyAction === 'gen_sample'"
+                  :disabled="!activeScene || busy"
+                  @click="runRegenerateSceneCode"
+                >
+                  {{ isLandscapeCinema && activeScene?.sceneOrder === 1 ? '生成第 1 段 30 秒样片' : '生成本段预览' }}
+                </n-button>
+              </div>
+            </div>
+
+            <!-- 30 秒样片门禁确认条 -->
+            <div
+              v-if="previewTab === 'scene' && isLandscapeCinema && !activeProject.sampleApproved && scenes.length > 1 && firstSceneHasPreview"
+              class="vp-sample-gate-bar"
+            >
+              <span>第 1 段样片已出，满意后放行生成剩余 {{ scenes.length - 1 }} 段（不满意可在右侧输入修改指令重绘）</span>
+              <n-button
+                type="primary"
+                size="small"
+                :loading="busyAction === 'gen_all'"
+                :disabled="busy"
+                @click="approveAndGenerateAll"
+              >
+                画风满意，生成全片
+              </n-button>
+            </div>
+
+            <!-- 6 帧 3x2 接触表预览（含字幕 / 无字幕盲测切换） -->
+            <div
+              v-if="previewTab === 'scene' && (activeScene?.contactSheetUrl || activeScene?.blindContactSheetUrl)"
+              class="vp-sheet-box"
+            >
+              <div class="vp-sheet-head">
+                <strong>6 帧关键帧抽查（3×2）</strong>
+                <div class="vp-sheet-tabs">
+                  <button
+                    type="button"
+                    class="vp-sheet-tab"
+                    :class="{ active: sheetViewMode === 'subtitled' }"
+                    @click="sheetViewMode = 'subtitled'"
+                  >
+                    含字幕版
+                  </button>
+                  <button
+                    v-if="activeScene?.blindContactSheetUrl"
+                    type="button"
+                    class="vp-sheet-tab"
+                    :class="{ active: sheetViewMode === 'blind' }"
+                    @click="sheetViewMode = 'blind'"
+                  >
+                    无字幕盲测版
+                  </button>
+                </div>
+              </div>
+              <a
+                :href="sheetViewMode === 'blind' && activeScene?.blindContactSheetUrl ? activeScene.blindContactSheetUrl : activeScene.contactSheetUrl"
+                target="_blank"
+                rel="noopener"
+              >
+                <img
+                  :src="sheetViewMode === 'blind' && activeScene?.blindContactSheetUrl ? activeScene.blindContactSheetUrl : activeScene.contactSheetUrl"
+                  alt="6 帧关键帧拼图"
+                  class="vp-sheet-img"
+                />
+              </a>
+            </div>
+
+            <!-- 兼容旧 V2 9:16 项目的 3 帧缩略图 -->
+            <div
+              v-else-if="previewTab === 'scene' && activeScene?.previewFrames?.length"
+              class="vp-kf-strip"
+            >
+              <img
+                v-for="(url, kidx) in activeScene.previewFrames"
+                :key="url"
+                :src="url"
+                :alt="'关键帧 ' + (kidx + 1)"
+                class="vp-kf-thumb"
+              />
+            </div>
+
+            <!-- VLM 审片意见 / 质检告警 -->
+            <div v-if="previewTab === 'scene' && activeVlmSummary" class="vp-vlm-box" :class="{ warn: activeVlmSummary.warn }">
+              <strong>{{ activeVlmSummary.title }}：</strong>{{ activeVlmSummary.text }}
+            </div>
+
+            <div v-if="previewTab === 'scene' && activeScene?.status === 'QC_WARN'" class="vp-qc-warn-box">
+              <strong>质检告警：</strong>
+              <span v-if="activeQcWarnings.length">{{ activeQcWarnings.join('；') }}</span>
+              <span v-else>建议右侧输入微调指令重写本段。</span>
+            </div>
+          </div>
+        </section>
+
+        <!-- 右栏：单段字幕时间轴与画面微调 -->
+        <aside class="vp-pane ios-card">
+          <div class="vp-pane-head">
+            <strong>{{ isLandscapeCinema ? '单段字幕与微调' : '单幕微调' }}</strong>
+            <n-button text size="tiny" type="primary" :disabled="busy" @click="openStyleModal">导入风格</n-button>
           </div>
 
-          <div v-if="previewTab === 'scene' && activeScene?.status === 'QC_WARN'" class="vp-qc-warn-box">
-            <strong>质检告警：</strong>
-            <span v-if="activeQcWarnings.length">{{ activeQcWarnings.join('；') }}</span>
-            <span v-else>建议右侧输入微调指令单幕重写。</span>
-          </div>
-        </div>
-      </section>
+          <div v-if="activeScene" class="vp-inspector">
+            <div class="vp-field">
+              <label>{{ isLandscapeCinema ? '段落标题' : '标题关键词' }}</label>
+              <n-input v-model:value="sceneEdit.keyword" size="small" />
+            </div>
 
-      <!-- 右栏：单幕微调 -->
-      <aside class="vp-pane ios-card">
-        <div class="vp-pane-head">
-          <strong>单幕微调</strong>
-          <n-button text size="tiny" type="primary" :disabled="busy" @click="openStyleModal">导入风格</n-button>
-        </div>
+            <div class="vp-field">
+              <label>{{ isLandscapeCinema ? '统一舞台与道具意图' : '画面意图' }}</label>
+              <n-input v-model:value="sceneEdit.visualIntent" type="textarea" :autosize="{ minRows: 2, maxRows: 4 }" size="small" />
+            </div>
 
-        <div v-if="activeScene" class="vp-inspector">
-          <div class="vp-field">
-            <label>标题关键词</label>
-            <n-input v-model:value="sceneEdit.keyword" size="small" />
-          </div>
-          <div class="vp-field">
-            <label>文案</label>
-            <n-input v-model:value="sceneEdit.narration" type="textarea" :autosize="{ minRows: 3, maxRows: 5 }" size="small" />
-          </div>
-          <div class="vp-field">
-            <label>画面意图</label>
-            <n-input v-model:value="sceneEdit.visualIntent" type="textarea" :autosize="{ minRows: 2, maxRows: 4 }" size="small" />
-          </div>
-          <div v-if="activeProject?.audioMode === 'beat_sync'" class="vp-field">
-            <label>节拍时长</label>
-            <n-select v-model:value="sceneEdit.beatCount" size="small" :options="beatCountOptions" />
-          </div>
+            <!-- V3 多句电影字幕时间轴 -->
+            <div v-if="sceneEdit.subtitles.length" class="vp-sub-list">
+              <label>逐句字幕时间轴 ({{ sceneEdit.subtitles.length }} 句)</label>
+              <div v-for="(sub, sidx) in sceneEdit.subtitles" :key="sidx" class="vp-sub-row">
+                <div class="vp-sub-meta">
+                  <span class="vp-sub-time">{{ Number(sub.startSec || 0).toFixed(1) }}s–{{ Number(sub.endSec || 0).toFixed(1) }}s</span>
+                  <span class="vp-mini-tag" :class="{ 'vp-tag-blank': sub.drawMode === 'blank' || sub.mode === 'center_blank' }">
+                    {{ sub.drawMode === 'blank' || sub.mode === 'center_blank' ? '留白不画' : (sub.drawMode || '动作') }}
+                  </span>
+                </div>
+                <n-input v-model:value="sub.text" size="tiny" placeholder="底部单行字幕" />
+                <div v-if="sub.verb" class="vp-sub-verb">{{ sub.subject ? `${sub.subject} · ` : '' }}{{ sub.verb }}</div>
+              </div>
+            </div>
 
-          <n-button size="small" secondary block :loading="busyAction === 'save_scene'" :disabled="busy" @click="saveActiveScene">
-            保存文案
-          </n-button>
+            <div v-else class="vp-field">
+              <label>文案</label>
+              <n-input v-model:value="sceneEdit.narration" type="textarea" :autosize="{ minRows: 3, maxRows: 5 }" size="small" />
+            </div>
 
-          <hr class="vp-divider" />
+            <div v-if="activeProject?.audioMode === 'beat_sync'" class="vp-field">
+              <label>节拍时长</label>
+              <n-select v-model:value="sceneEdit.beatCount" size="small" :options="beatCountOptions" />
+            </div>
 
-          <div class="vp-field">
-            <label>画面微调指令</label>
-            <n-input
-              v-model:value="rewriteInstruction"
-              type="textarea"
-              :autosize="{ minRows: 2, maxRows: 3 }"
+            <n-button size="small" secondary block :loading="busyAction === 'save_scene'" :disabled="busy" @click="saveActiveScene">
+              保存分镜修改
+            </n-button>
+
+            <hr class="vp-divider" />
+
+            <div class="vp-field">
+              <label>画面微调指令</label>
+              <n-input
+                v-model:value="rewriteInstruction"
+                type="textarea"
+                :autosize="{ minRows: 2, maxRows: 3 }"
+                size="small"
+                placeholder="如：把钉板放大占屏 60%，拉远镜头再慢一点"
+              />
+            </div>
+            <n-button
+              id="video-regen-scene-btn"
+              type="primary"
               size="small"
-              placeholder="如：换成左右对比卡片"
-            />
+              block
+              :loading="busyAction === 'scene_code'"
+              :disabled="busy"
+              @click="runRegenerateSceneCode"
+            >
+              {{ isLandscapeCinema ? '重写本段并预览' : '单幕重写并预览' }}
+            </n-button>
           </div>
-          <n-button
-            id="video-regen-scene-btn"
-            type="primary"
-            size="small"
-            block
-            :loading="busyAction === 'scene_code'"
-            :disabled="busy"
-            @click="runRegenerateSceneCode"
-          >
-            单幕重写并预览
-          </n-button>
-        </div>
-      </aside>
-    </div>
+        </aside>
+      </div>
+    </template>
 
     <!-- 风格导入与 5 秒试妆弹窗（n-modal 内层根元素不加 v-if） -->
     <n-modal :show="styleModalOpen" :mask-closable="true" :close-on-esc="true" @update:show="v => { styleModalOpen = v; }">
@@ -578,9 +849,12 @@ const activeProjectId = ref(null);
 const activeProject = ref(null);
 const scenes = ref([]);
 const activeSceneId = ref('');
+const studioStep = ref('studio'); // 'concepts' | 'studio'
 const previewTab = ref('scene');
+const sheetViewMode = ref('subtitled'); // 'subtitled' | 'blind'
 const exportFps = ref(60);
 const importItemId = ref(null);
+const selectedVlmKey = ref(''); // '' = disabled, or 'providerId::model'
 
 const bgmFileInputRef = ref(null);
 const styleFileInputRef = ref(null);
@@ -589,14 +863,20 @@ const useKnowledgeBase = ref(false);
 const createForm = reactive({
   topic: '',
   referenceText: '',
-  styleId: '', // 默认无
-  audioMode: 'beat_sync',
+  styleId: '',
+  audioMode: 'cinema_sfx',
   burnSubtitles: true,
-  bgmId: '', // 默认无
+  bgmId: '',
   bgmBpm: 120,
   bgmBeatOffsetMs: 0,
   voiceId: 'zh-CN-XiaoxiaoNeural',
 });
+
+// Step 1 editable concept metaphors state
+const conceptsWorldPreset = ref('nocturne');
+const conceptsVisualBible = ref('');
+const conceptMetaphorsDraft = ref([]);
+const conceptsMeta = reactive({ oneLineThesis: '', ahaMoment: '' });
 
 const sceneEdit = reactive({
   badge: '',
@@ -604,6 +884,7 @@ const sceneEdit = reactive({
   narration: '',
   visualIntent: '',
   beatCount: 8,
+  subtitles: [],
 });
 const rewriteInstruction = ref('');
 
@@ -613,13 +894,14 @@ const importedStyle = ref(null);
 const importedAdaptNotes = ref([]);
 const stylePreviewResult = reactive({ previewFrameUrl: '', previewClipUrl: '' });
 
-const fpsOptions = [
-  { label: '30fps', value: 30 },
-  { label: '60fps', value: 60 },
-];
 const audioModeOptions = [
-  { label: '纯音乐踩点', value: 'beat_sync' },
+  { label: '纯无旁白电影拟音（默认）', value: 'cinema_sfx' },
+  { label: '纯音乐 BPM 踩点', value: 'beat_sync' },
   { label: 'AI 口播旁白', value: 'narrated' },
+];
+const worldPresetOptions = [
+  { label: '夜曲 · 深空机制（推荐科普）', value: 'nocturne' },
+  { label: '寓言 · 暖纸舞台（推荐人文）', value: 'fable' },
 ];
 const beatCountOptions = [
   { label: '4 拍', value: 4 },
@@ -629,9 +911,46 @@ const beatCountOptions = [
   { label: '16 拍', value: 16 },
 ];
 
+const isLandscapeCinema = computed(() => (activeProject.value?.aspectRatio || '16:9') !== '9:16');
 const activeScene = computed(() => scenes.value.find((s) => s.id === activeSceneId.value) || scenes.value[0] || null);
+const firstSceneHasPreview = computed(() => Boolean(scenes.value[0]?.previewClipUrl || scenes.value[0]?.codeContent));
 const activeVisualBible = computed(() => String(activeProject.value?.factBundle?.visualBible || '').trim());
 const customStyles = computed(() => styles.value.filter((s) => s.userId != null));
+
+const vlmSelectOptions = computed(() => {
+  const base = [{ label: '审片 VLM：关闭（人工看拼图）', value: '' }];
+  const list = props.wb.connectionData?.value?.providers;
+  if (!Array.isArray(list)) return base;
+  const groups = list
+    .filter((p) => p.hasKey)
+    .map((p) => {
+      const models = Array.isArray(p.visibleModels)
+        ? p.visibleModels
+        : (Array.isArray(p.selectedModels) ? p.selectedModels : (Array.isArray(p.models) ? p.models : []));
+      return {
+        type: 'group',
+        label: p.name,
+        key: `vlm-${p.id}`,
+        children: models.map((m) => ({
+          label: `VLM · ${p.name} / ${m}`,
+          value: `${p.id}::${m}`,
+        })),
+      };
+    })
+    .filter((g) => g.children.length > 0);
+  return [...base, ...groups];
+});
+
+function buildVlmBodyFields() {
+  const raw = String(selectedVlmKey.value || '').trim();
+  const sep = raw.indexOf('::');
+  if (sep <= 0) return {};
+  return {
+    vlmProviderId: raw.slice(0, sep),
+    vlmModel: raw.slice(sep + 2),
+  };
+}
+
 const activeQcWarnings = computed(() => {
   const qc = activeScene.value?.qcReport;
   if (!qc || typeof qc !== 'object') return [];
@@ -644,8 +963,29 @@ const activeQcWarnings = computed(() => {
     l1.warnings.forEach((it) => { if (it?.message) list.push(String(it.message)); });
   }
   if (qc.level2Vlm?.feedback) list.push(String(qc.level2Vlm.feedback));
-  return list.slice(0, 3);
+  return list.slice(0, 4);
 });
+
+const activeVlmSummary = computed(() => {
+  const vlm = activeScene.value?.qcReport?.level2Vlm;
+  if (!vlm || typeof vlm !== 'object' || vlm.skipped) return null;
+  if (!vlm.enabled) {
+    return {
+      title: '视觉审片提示',
+      text: '未配置视觉审片模型，建议抽查上方 6 帧无字幕拼图后决定是否微调重写。',
+      warn: false,
+    };
+  }
+  const defects = Array.isArray(vlm.defects) && vlm.defects.length
+    ? vlm.defects.map((d) => `[帧${d.frame || '?'}] ${d.issue || ''}`).join('；')
+    : '';
+  return {
+    title: vlm.passed ? 'VLM 盲测通过' : 'VLM 盲测建议修改',
+    text: [vlm.feedback, defects].filter(Boolean).join(' · ') || '已完成 6 帧无字幕盲测审片',
+    warn: !vlm.passed,
+  };
+});
+
 const kbBlocked = computed(() => useKnowledgeBase.value && knowledgeSourceCount.value === 0);
 const canCreateProject = computed(() => !kbBlocked.value && createForm.topic.trim().length > 0);
 
@@ -653,21 +993,21 @@ const articleOptions = computed(() =>
   (props.wb.state?.items || []).map((it) => ({ label: it.title || it.id, value: it.id }))
 );
 const projectSelectOptions = computed(() =>
-  projects.value.map((p) => ({ label: p.title || p.topic, value: p.id }))
+  projects.value.map((p) => ({ label: `${p.aspectRatio === '9:16' ? '[9:16] ' : ''}${p.title || p.topic}`, value: p.id }))
 );
 const styleSelectOptions = computed(() => [
-  { label: '无', value: '' },
+  { label: '无（按世界观自动）', value: '' },
   ...styles.value.map((s) => ({ label: s.name, value: s.id })),
 ]);
 const bgmSelectOptions = computed(() => [
-  { label: '无', value: '' },
+  { label: '无（自动微弱空间底噪）', value: '' },
   ...bgmTracks.value.map((b) => ({ label: `${b.name} (${b.bpm} BPM)`, value: b.id })),
 ]);
 const voiceSelectOptions = computed(() =>
   voices.value.map((v) => ({ label: v.label || v.id, value: v.id }))
 );
 const previewTabOptions = computed(() => [
-  { label: '单幕预览', value: 'scene' },
+  { label: isLandscapeCinema.value ? '单段预览' : '单幕预览', value: 'scene' },
   { label: '整片预览', value: 'full' },
 ]);
 const fullPreviewVideoUrl = computed(() =>
@@ -686,13 +1026,28 @@ const exportDropdownOptions = computed(() => [
 
 function formatShotType(st) {
   const map = {
-    hook_title: '开场大字',
-    hero_demo: '主体特写',
-    split_compare: '分屏对比',
-    data_reveal: '数据图解',
+    hook_title: '开场引入',
+    hero_demo: '核心演示',
+    split_compare: '对照实验',
+    data_reveal: '规律揭示',
     finale_punch: '定格收尾',
   };
   return map[st] || '';
+}
+
+function syncConceptsFromProject(proj) {
+  if (!proj) return;
+  conceptsWorldPreset.value = proj.worldPreset || 'nocturne';
+  conceptsVisualBible.value = String(proj.factBundle?.visualBible || '');
+  conceptsMeta.oneLineThesis = String(proj.factBundle?.oneLineThesis || '');
+  conceptsMeta.ahaMoment = String(proj.factBundle?.ahaMoment || '');
+  const list = Array.isArray(proj.conceptMetaphors) ? proj.conceptMetaphors : [];
+  conceptMetaphorsDraft.value = list.map((m) => ({
+    concept: m.concept || '',
+    everydayMetaphor: m.everydayMetaphor || '',
+    visualAnchor: m.visualAnchor || '',
+    whyItClicks: m.whyItClicks || '',
+  }));
 }
 
 watch(activeScene, (sc) => {
@@ -702,9 +1057,11 @@ watch(activeScene, (sc) => {
   sceneEdit.narration = sc.narration || '';
   sceneEdit.visualIntent = sc.visualIntent || '';
   sceneEdit.beatCount = sc.beatCount || 8;
+  sceneEdit.subtitles = Array.isArray(sc.subtitles)
+    ? sc.subtitles.map((s) => ({ ...s }))
+    : [];
 });
 
-// 登录态就绪或切回视频页时自动刷新数据（解决未登录态挂载时 401）
 watch(
   () => [props.wb.auth?.user?.id, props.wb.page?.value],
   ([uid, page]) => {
@@ -820,8 +1177,28 @@ function startNewProject() {
   activeProject.value = null;
   scenes.value = [];
   activeSceneId.value = '';
+  studioStep.value = 'studio';
   previewTab.value = 'scene';
   errorMsg.value = '';
+}
+
+function focusFirstSample() {
+  studioStep.value = 'studio';
+  previewTab.value = 'scene';
+  if (scenes.value[0]) activeSceneId.value = scenes.value[0].id;
+}
+
+function openFullPreviewTab() {
+  studioStep.value = 'studio';
+  previewTab.value = 'full';
+}
+
+function addMetaphor() {
+  conceptMetaphorsDraft.value.push({ concept: '', everydayMetaphor: '', visualAnchor: '', whyItClicks: '' });
+}
+
+function removeMetaphor(idx) {
+  conceptMetaphorsDraft.value.splice(idx, 1);
 }
 
 async function loadProjectDetail(projectId, { preserveError = false } = {}) {
@@ -831,12 +1208,148 @@ async function loadProjectDetail(projectId, { preserveError = false } = {}) {
     const data = await props.wb.request(`/api/video/projects/${projectId}`);
     activeProjectId.value = projectId;
     activeProject.value = data.project;
+    syncConceptsFromProject(data.project);
     scenes.value = data.scenes || [];
     activeSceneId.value = scenes.value[0]?.id || '';
+    studioStep.value = scenes.value.length === 0 ? 'concepts' : 'studio';
     exportFps.value = data.project?.targetFps === 30 ? 30 : 60;
     previewTab.value = (data.project?.outputVideoUrl || data.project?.previewVideoUrl) ? 'full' : 'scene';
   } catch (err) {
     errorMsg.value = err.message;
+  }
+}
+
+async function createBaseProject() {
+  const knowledgeMode = useKnowledgeBase.value ? 'KB' : 'NONE';
+  const created = await props.wb.request('/api/video/projects', {
+    method: 'POST',
+    body: {
+      itemId: importItemId.value,
+      topic: createForm.topic.trim(),
+      referenceText: createForm.referenceText.trim(),
+      knowledgeMode,
+      styleId: createForm.styleId || '',
+      audioMode: createForm.audioMode,
+      burnSubtitles: createForm.burnSubtitles,
+      targetFps: exportFps.value,
+      aspectRatio: '16:9',
+      worldPreset: 'nocturne',
+      bgmId: createForm.bgmId || '',
+      bgmBpm: createForm.bgmBpm,
+      bgmBeatOffsetMs: createForm.bgmBeatOffsetMs,
+      voiceId: createForm.voiceId,
+    },
+  });
+  return created.project;
+}
+
+async function createAndFindConcepts() {
+  if (!canCreateProject.value) return;
+  errorMsg.value = '';
+  busyAction.value = 'concepts';
+  try {
+    const proj = await createBaseProject();
+    const res = await props.wb.request(`/api/video/projects/${proj.id}/concepts`, {
+      method: 'POST',
+      body: { knowledgeMode: proj.knowledgeMode },
+    });
+    const updated = res.project || proj;
+    projects.value = [updated, ...projects.value.filter((p) => p.id !== proj.id)];
+    activeProjectId.value = proj.id;
+    activeProject.value = updated;
+    syncConceptsFromProject(updated);
+    scenes.value = [];
+    studioStep.value = 'concepts';
+    props.wb.notify?.({ type: 'success', title: `已找到 ${conceptMetaphorsDraft.value.length} 个日常具象形象，确认后生成分镜` });
+  } catch (err) {
+    errorMsg.value = err.message;
+  } finally {
+    busyAction.value = '';
+  }
+}
+
+async function runGenerateConcepts() {
+  if (!activeProject.value) return;
+  errorMsg.value = '';
+  busyAction.value = 'concepts';
+  try {
+    const res = await props.wb.request(`/api/video/projects/${activeProject.value.id}/concepts`, {
+      method: 'POST',
+      body: { knowledgeMode: activeProject.value.knowledgeMode, worldPreset: conceptsWorldPreset.value },
+    });
+    if (res.project) {
+      activeProject.value = res.project;
+      syncConceptsFromProject(res.project);
+    }
+    props.wb.notify?.({ type: 'success', title: '具象形象已重新生成' });
+  } catch (err) {
+    errorMsg.value = err.message;
+  } finally {
+    busyAction.value = '';
+  }
+}
+
+async function runSaveConcepts() {
+  if (!activeProject.value) return;
+  errorMsg.value = '';
+  busyAction.value = 'save_concepts';
+  try {
+    const res = await props.wb.request(`/api/video/projects/${activeProject.value.id}/concepts`, {
+      method: 'PUT',
+      body: {
+        worldPreset: conceptsWorldPreset.value,
+        visualBible: conceptsVisualBible.value.trim(),
+        conceptMetaphors: conceptMetaphorsDraft.value,
+      },
+    });
+    if (res.project) {
+      activeProject.value = res.project;
+      syncConceptsFromProject(res.project);
+    }
+    props.wb.notify?.({ type: 'success', title: '具象形象与世界观已保存' });
+  } catch (err) {
+    errorMsg.value = err.message;
+  } finally {
+    busyAction.value = '';
+  }
+}
+
+async function confirmConceptsAndStoryboard() {
+  if (!activeProject.value) return;
+  errorMsg.value = '';
+  busyAction.value = 'storyboard';
+  try {
+    await props.wb.request(`/api/video/projects/${activeProject.value.id}/concepts`, {
+      method: 'PUT',
+      body: {
+        worldPreset: conceptsWorldPreset.value,
+        visualBible: conceptsVisualBible.value.trim(),
+        conceptMetaphors: conceptMetaphorsDraft.value,
+      },
+    });
+    const sb = await props.wb.request(`/api/video/projects/${activeProject.value.id}/storyboard`, {
+      method: 'POST',
+      body: {
+        knowledgeMode: activeProject.value.knowledgeMode,
+        worldPreset: conceptsWorldPreset.value,
+        conceptMetaphors: conceptMetaphorsDraft.value,
+        sceneCount: 3,
+        synthesizeTts: activeProject.value.audioMode === 'narrated',
+      },
+    });
+    if (sb.project) {
+      activeProject.value = sb.project;
+      syncConceptsFromProject(sb.project);
+    }
+    scenes.value = sb.scenes || [];
+    activeSceneId.value = scenes.value[0]?.id || '';
+    studioStep.value = 'studio';
+    previewTab.value = 'scene';
+    props.wb.notify?.({ type: 'success', title: `连续段落分镜已生成（${scenes.value.length} 段），请先生成第 1 段样片验收` });
+  } catch (err) {
+    errorMsg.value = err.message;
+  } finally {
+    busyAction.value = '';
   }
 }
 
@@ -845,35 +1358,16 @@ async function createAndGenerateStoryboard() {
   errorMsg.value = '';
   busyAction.value = 'storyboard';
   try {
-    const knowledgeMode = useKnowledgeBase.value ? 'KB' : 'NONE';
-    const created = await props.wb.request('/api/video/projects', {
-      method: 'POST',
-      body: {
-        itemId: importItemId.value,
-        topic: createForm.topic.trim(),
-        referenceText: createForm.referenceText.trim(),
-        knowledgeMode,
-        styleId: createForm.styleId || '',
-        audioMode: createForm.audioMode,
-        burnSubtitles: createForm.burnSubtitles,
-        targetFps: exportFps.value,
-        aspectRatio: '9:16',
-        bgmId: createForm.bgmId || '',
-        bgmBpm: createForm.bgmBpm,
-        bgmBeatOffsetMs: createForm.bgmBeatOffsetMs,
-        voiceId: createForm.voiceId,
-      },
-    });
-    const proj = created.project;
+    const proj = await createBaseProject();
     const sb = await props.wb.request(`/api/video/projects/${proj.id}/storyboard`, {
       method: 'POST',
       body: {
         knowledgeMode: proj.knowledgeMode,
-        sceneCount: 4,
+        sceneCount: 3,
         synthesizeTts: proj.audioMode === 'narrated',
       },
     });
-    const enrichedProj = {
+    const enrichedProj = sb.project || {
       ...proj,
       factBundle: sb.factBundle || proj.factBundle || {},
       status: 'STORYBOARD_READY',
@@ -881,9 +1375,12 @@ async function createAndGenerateStoryboard() {
     projects.value = [enrichedProj, ...projects.value.filter((p) => p.id !== proj.id)];
     activeProjectId.value = proj.id;
     activeProject.value = enrichedProj;
+    syncConceptsFromProject(enrichedProj);
     scenes.value = sb.scenes || [];
     activeSceneId.value = scenes.value[0]?.id || '';
-    props.wb.notify?.({ type: 'success', title: `分镜已生成（${scenes.value.length} 幕）` });
+    studioStep.value = 'studio';
+    previewTab.value = 'scene';
+    props.wb.notify?.({ type: 'success', title: `分镜已生成（${scenes.value.length} 段）` });
   } catch (err) {
     errorMsg.value = err.message;
   } finally {
@@ -903,15 +1400,20 @@ async function handleStoryboardAction() {
       method: 'POST',
       body: {
         knowledgeMode: activeProject.value.knowledgeMode,
-        sceneCount: Math.max(3, scenes.value.length || 4),
+        worldPreset: conceptsWorldPreset.value || activeProject.value.worldPreset,
+        conceptMetaphors: conceptMetaphorsDraft.value,
+        sceneCount: isLandscapeCinema.value ? 3 : Math.max(3, scenes.value.length || 4),
         synthesizeTts: activeProject.value.audioMode === 'narrated',
       },
     });
-    if (sb.factBundle && activeProject.value) {
-      activeProject.value = { ...activeProject.value, factBundle: sb.factBundle };
+    if (sb.project) {
+      activeProject.value = sb.project;
+      syncConceptsFromProject(sb.project);
     }
     scenes.value = sb.scenes || [];
     activeSceneId.value = scenes.value[0]?.id || '';
+    studioStep.value = 'studio';
+    previewTab.value = 'scene';
     props.wb.notify?.({ type: 'success', title: '分镜已重新生成' });
   } catch (err) {
     errorMsg.value = err.message;
@@ -925,13 +1427,25 @@ async function saveActiveScene() {
   errorMsg.value = '';
   busyAction.value = 'save_scene';
   try {
+    const body = {
+      badge: sceneEdit.badge,
+      keyword: sceneEdit.keyword,
+      narration: sceneEdit.subtitles.length
+        ? sceneEdit.subtitles.map((s) => s.text).filter(Boolean).join(' ')
+        : sceneEdit.narration,
+      visualIntent: sceneEdit.visualIntent,
+      beatCount: sceneEdit.beatCount,
+    };
+    if (sceneEdit.subtitles.length) {
+      body.subtitles = sceneEdit.subtitles;
+    }
     const res = await props.wb.request(`/api/video/scenes/${activeScene.value.id}`, {
       method: 'PUT',
-      body: { ...sceneEdit },
+      body,
     });
     const idx = scenes.value.findIndex((s) => s.id === activeScene.value.id);
     if (idx >= 0) scenes.value[idx] = res.scene;
-    props.wb.notify?.({ type: 'success', title: '文案已保存' });
+    props.wb.notify?.({ type: 'success', title: '分镜修改已保存' });
   } catch (err) {
     errorMsg.value = err.message;
   } finally {
@@ -946,7 +1460,10 @@ async function runRegenerateSceneCode() {
   try {
     const res = await props.wb.request(`/api/video/scenes/${activeScene.value.id}/regenerate-code`, {
       method: 'POST',
-      body: { instruction: rewriteInstruction.value.trim() },
+      body: {
+        instruction: rewriteInstruction.value.trim(),
+        ...buildVlmBodyFields(),
+      },
     });
     const idx = scenes.value.findIndex((s) => s.id === activeScene.value.id);
     if (idx >= 0) scenes.value[idx] = res.scene;
@@ -954,7 +1471,7 @@ async function runRegenerateSceneCode() {
     rewriteInstruction.value = '';
     props.wb.notify?.({
       type: res.scene?.status === 'QC_WARN' ? 'warning' : 'success',
-      title: res.scene?.status === 'QC_WARN' ? '预览已生成（含质检告警）' : '单幕预览已生成',
+      title: res.scene?.status === 'QC_WARN' ? '预览已生成（含质检告警）' : '本段预览与 6 帧拼图已生成',
     });
   } catch (err) {
     errorMsg.value = err.message;
@@ -987,11 +1504,10 @@ async function awaitVideoJob(jobId, fallbackMsg = '任务执行中…') {
       });
     }
   } catch {
-    // Fallback to snapshot polling if SSE connection closed transiently
+    // Fallback to snapshot polling
   }
 
-  // Verify terminal status via snapshot polling when SSE closes early
-  for (let i = 0; i < 120 && !terminalStatus; i++) {
+  for (let i = 0; i < 160 && !terminalStatus; i++) {
     const snap = await props.wb.request(`/api/video/jobs/${jobId}`);
     const job = snap.job || {};
     if (typeof job.progress === 'number') jobProgress.percent = job.progress;
@@ -1008,6 +1524,52 @@ async function awaitVideoJob(jobId, fallbackMsg = '任务执行中…') {
   }
 }
 
+async function runGenerateFirstSample() {
+  if (!activeProject.value) return;
+  const projectId = activeProject.value.id;
+  errorMsg.value = '';
+  busyAction.value = 'gen_sample';
+  let succeeded = false;
+  try {
+    const res = await props.wb.request(`/api/video/projects/${projectId}/generate-all-scenes`, {
+      method: 'POST',
+      body: { sampleOnly: true, force: false, async: true, ...buildVlmBodyFields() },
+    });
+    if (res.async && res.jobId) {
+      await awaitVideoJob(res.jobId, '正在生成第 1 段 30 秒样片代码、6 帧拼图与预览…');
+    }
+    succeeded = true;
+  } catch (err) {
+    errorMsg.value = err.message;
+  } finally {
+    jobProgress.active = false;
+    busyAction.value = '';
+    try {
+      await loadProjectDetail(projectId, { preserveError: !succeeded });
+      previewTab.value = 'scene';
+      if (succeeded) {
+        props.wb.notify?.({ type: 'success', title: '第 1 段 30 秒样片已就绪，请检查视频与 6 帧拼图后决定放行' });
+      }
+    } catch {
+    }
+  }
+}
+
+async function approveAndGenerateAll() {
+  if (!activeProject.value) return;
+  errorMsg.value = '';
+  try {
+    const appRes = await props.wb.request(`/api/video/projects/${activeProject.value.id}/sample-approve`, {
+      method: 'POST',
+      body: {},
+    });
+    if (appRes.project) activeProject.value = appRes.project;
+    await runGenerateAllScenes();
+  } catch (err) {
+    errorMsg.value = err.message;
+  }
+}
+
 async function runGenerateAllScenes() {
   if (!activeProject.value) return;
   const projectId = activeProject.value.id;
@@ -1017,10 +1579,10 @@ async function runGenerateAllScenes() {
   try {
     const res = await props.wb.request(`/api/video/projects/${projectId}/generate-all-scenes`, {
       method: 'POST',
-      body: { force: false, async: true },
+      body: { force: false, async: true, ...buildVlmBodyFields() },
     });
     if (res.async && res.jobId) {
-      await awaitVideoJob(res.jobId, '正在批量生成各幕动态画面并拼接整片预览…');
+      await awaitVideoJob(res.jobId, '正在生成剩余段落并无损瞬拼整片预览…');
     } else if (Array.isArray(res.scenes)) {
       scenes.value = res.scenes;
     }
@@ -1030,15 +1592,13 @@ async function runGenerateAllScenes() {
   } finally {
     jobProgress.active = false;
     busyAction.value = '';
-    // Always sync latest DB state even on partial failure so already-generated scenes display immediately
     try {
       await loadProjectDetail(projectId, { preserveError: !succeeded });
       if (succeeded && (activeProject.value?.previewVideoUrl || activeProject.value?.outputVideoUrl)) {
         previewTab.value = 'full';
-        props.wb.notify?.({ type: 'success', title: `全部 ${scenes.value.length} 幕与整片预览已就绪` });
+        props.wb.notify?.({ type: 'success', title: `全部 ${scenes.value.length} 段与整片预览已就绪` });
       }
     } catch {
-      // Preserve existing error banner
     }
   }
 }
@@ -1104,7 +1664,7 @@ async function runSwitchProjectStyle(newStyleId) {
     });
     activeProject.value = res.project;
     scenes.value = res.scenes || scenes.value;
-    props.wb.notify?.({ type: 'success', title: '已切换风格（0 Token，当前幕预览已更新）' });
+    props.wb.notify?.({ type: 'success', title: '已切换风格（0 Token，当前段预览已更新）' });
   } catch (err) {
     errorMsg.value = err.message;
   } finally {
@@ -1145,7 +1705,7 @@ async function runDeleteActiveProject() {
   const ok = props.wb.confirmAction
     ? await props.wb.confirmAction({
         title: '删除视频项目',
-        message: `确认删除「${activeProject.value.title || activeProject.value.topic}」及其所有分镜吗？此操作不可撤销。`,
+        message: `确认删除「${activeProject.value.title || activeProject.value.topic}」及其所有段落吗？此操作不可撤销。`,
         confirmText: '确认删除',
         danger: true,
       })
@@ -1298,10 +1858,10 @@ onMounted(() => {
   display: flex;
   flex-direction: column;
   width: 100%;
-  max-width: 1320px;
+  max-width: 1420px;
   margin: 0 auto;
-  padding: 16px 22px 24px;
-  gap: 14px;
+  padding: 14px 20px 24px;
+  gap: 12px;
   min-height: calc(100vh - 20px);
   box-sizing: border-box;
 }
@@ -1309,27 +1869,110 @@ onMounted(() => {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  gap: 10px;
   flex-wrap: wrap;
-  padding: 10px 16px;
+  padding: 10px 14px;
 }
 .vp-topbar-group {
   display: flex;
   align-items: center;
   gap: 8px;
+  flex-wrap: wrap;
 }
-.vp-select-project {
-  width: 240px;
+.vp-select-project { width: 220px; }
+.vp-select-vlm { width: 176px; }
+.vp-select-style-top { width: 152px; }
+.vp-split-arrow { padding: 0 8px !important; }
+.vp-stepper {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 14px;
+  flex-wrap: wrap;
 }
-.vp-select-fps {
-  width: 92px;
+.vp-step-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 13px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  cursor: pointer;
 }
-.vp-select-style-top {
-  width: 156px;
+.vp-step-item:disabled { opacity: 0.45; cursor: not-allowed; }
+.vp-step-item.active {
+  background: var(--accent-soft, rgba(245, 158, 11, 0.14));
+  color: var(--accent-text, #b45309);
+  font-weight: 600;
 }
-.vp-split-arrow {
-  padding: 0 8px !important;
+.vp-step-item.done .vp-step-num {
+  background: #10b981;
+  color: #fff;
 }
+.vp-step-num {
+  width: 20px;
+  height: 20px;
+  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 11px;
+  font-weight: 700;
+  background: rgba(148, 163, 184, 0.22);
+}
+.vp-step-sep { color: var(--text-secondary); opacity: 0.5; font-size: 12px; }
+
+.vp-concepts-panel {
+  padding: 18px 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.vp-concepts-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.vp-thesis-line { margin: 4px 0 0; font-size: 13px; color: var(--text-secondary); }
+.vp-concepts-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.vp-concepts-bible-row { display: flex; flex-direction: column; gap: 10px; }
+.vp-aha-box {
+  padding: 8px 12px;
+  border-radius: 10px;
+  background: var(--accent-soft, rgba(245, 158, 11, 0.10));
+  font-size: 13px;
+  color: var(--text-primary);
+}
+.vp-metaphor-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
+  gap: 12px;
+}
+.vp-metaphor-card {
+  padding: 12px;
+  border-radius: 12px;
+  border: 1px solid var(--border-subtle, rgba(0, 0, 0, 0.09));
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.vp-metaphor-head { display: flex; align-items: center; justify-content: space-between; }
+.vp-metaphor-add {
+  min-height: 160px;
+  border: 1.5px dashed var(--border-subtle, rgba(148, 163, 184, 0.4));
+  border-radius: 12px;
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
+  font-size: 13px;
+}
+.vp-metaphor-add:hover { border-color: var(--accent, #f59e0b); color: var(--text-primary); }
+
 .vp-shot-pill {
   font-size: 10.5px;
   padding: 1px 6px;
@@ -1337,11 +1980,7 @@ onMounted(() => {
   background: var(--accent-soft, rgba(245, 158, 11, 0.14));
   color: var(--accent-text, #b45309);
 }
-.vp-pane-head-ops {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
+.vp-pane-head-ops { display: flex; align-items: center; gap: 6px; }
 .vp-visual-bible {
   padding: 8px 12px;
   font-size: 12px;
@@ -1350,9 +1989,7 @@ onMounted(() => {
   background: var(--accent-soft, rgba(245, 158, 11, 0.08));
   border-bottom: 1px solid var(--border-subtle, rgba(0, 0, 0, 0.08));
 }
-.vp-select-article {
-  width: 220px;
-}
+.vp-select-article { width: 220px; }
 .vp-error-bar {
   display: flex;
   justify-content: space-between;
@@ -1364,24 +2001,9 @@ onMounted(() => {
   margin: 0;
   font-size: 13px;
 }
-.vp-icon-close {
-  border: none;
-  background: transparent;
-  cursor: pointer;
-  font-size: 18px;
-  color: inherit;
-  line-height: 1;
-}
-.vp-create-wrap {
-  width: 100%;
-}
-.vp-create-card {
-  width: 100%;
-  padding: 22px 24px;
-  display: flex;
-  flex-direction: column;
-  gap: 18px;
-}
+.vp-icon-close { border: none; background: transparent; cursor: pointer; font-size: 18px; color: inherit; line-height: 1; }
+.vp-create-wrap { width: 100%; }
+.vp-create-card { width: 100%; padding: 22px 24px; display: flex; flex-direction: column; gap: 18px; }
 .vp-create-head {
   display: flex;
   align-items: center;
@@ -1391,166 +2013,51 @@ onMounted(() => {
   padding-bottom: 14px;
   border-bottom: 1px solid var(--border-subtle, rgba(0, 0, 0, 0.08));
 }
-.vp-create-title {
-  margin: 0;
-  font-size: 17px;
-  font-weight: 650;
-}
-.vp-create-head-actions {
-  display: flex;
-  align-items: center;
-  gap: 16px;
-  flex-wrap: wrap;
-}
-.vp-kb-switch {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  font-size: 13px;
-  font-weight: 500;
-  color: var(--text-primary);
-  cursor: pointer;
-}
-.vp-kb-count {
-  font-size: 12px;
-  padding: 2px 8px;
-  border-radius: 999px;
-  background: var(--accent-soft, rgba(245, 158, 11, 0.14));
-  color: var(--accent-text, #b45309);
-}
-.vp-kb-count.empty {
-  background: rgba(239, 68, 68, 0.14);
-  color: #dc2626;
-}
-.vp-create-grid {
-  display: grid;
-  grid-template-columns: minmax(0, 1.55fr) minmax(300px, 1fr);
-  gap: 24px;
-  align-items: start;
-}
-.vp-col-main, .vp-col-side {
-  display: flex;
-  flex-direction: column;
-  gap: 14px;
-}
-.vp-field {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-.vp-field label {
-  font-size: 13px;
-  font-weight: 550;
-  color: var(--text-secondary);
-}
-.vp-field-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-}
-.vp-field-ops {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-}
-.vp-progress-bar {
-  padding: 10px 16px;
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-.vp-progress-top {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  font-size: 13px;
-}
-.vp-progress-msg {
-  color: var(--text-primary);
-}
-.vp-progress-pct {
-  color: var(--accent-text, #b45309);
-  font-variant-numeric: tabular-nums;
-}
-.vp-progress-track {
-  height: 6px;
-  border-radius: 999px;
-  background: rgba(148, 163, 184, 0.22);
-  overflow: hidden;
-}
-.vp-progress-fill {
-  height: 100%;
-  border-radius: 999px;
-  background: var(--accent, #f59e0b);
-  transition: width 0.25s ease;
-}
-.vp-custom-style-list {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  padding-top: 8px;
-  border-top: 1px solid var(--border-subtle, rgba(0, 0, 0, 0.08));
-}
-.vp-custom-style-list label {
-  font-size: 12px;
-  color: var(--text-secondary);
-}
-.vp-custom-style-item {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 6px 10px;
-  border-radius: 8px;
-  background: rgba(148, 163, 184, 0.08);
-  font-size: 13px;
-}
-.vp-inline-switch {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  font-size: 13px;
-  color: var(--text-secondary);
-  padding-top: 2px;
-}
-.vp-side-foot {
-  margin-top: 8px;
-}
+.vp-create-title-row { display: flex; align-items: center; gap: 10px; }
+.vp-create-title { margin: 0; font-size: 17px; font-weight: 650; }
+.vp-create-head-actions { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; }
+.vp-kb-switch { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; font-weight: 500; color: var(--text-primary); cursor: pointer; }
+.vp-kb-count { font-size: 12px; padding: 2px 8px; border-radius: 999px; background: var(--accent-soft, rgba(245, 158, 11, 0.14)); color: var(--accent-text, #b45309); }
+.vp-kb-count.empty { background: rgba(239, 68, 68, 0.14); color: #dc2626; }
+.vp-create-grid { display: grid; grid-template-columns: minmax(0, 1.55fr) minmax(300px, 1fr); gap: 24px; align-items: start; }
+.vp-col-main, .vp-col-side { display: flex; flex-direction: column; gap: 14px; }
+.vp-field { display: flex; flex-direction: column; gap: 5px; }
+.vp-field label { font-size: 12.5px; font-weight: 550; color: var(--text-secondary); }
+.vp-field-head { display: flex; align-items: center; justify-content: space-between; }
+.vp-field-ops { display: flex; align-items: center; gap: 10px; }
+.vp-progress-bar { padding: 10px 16px; display: flex; flex-direction: column; gap: 6px; }
+.vp-progress-top { display: flex; align-items: center; justify-content: space-between; font-size: 13px; }
+.vp-progress-msg { color: var(--text-primary); }
+.vp-progress-pct { color: var(--accent-text, #b45309); font-variant-numeric: tabular-nums; }
+.vp-progress-track { height: 6px; border-radius: 999px; background: rgba(148, 163, 184, 0.22); overflow: hidden; }
+.vp-progress-fill { height: 100%; border-radius: 999px; background: var(--accent, #f59e0b); transition: width 0.25s ease; }
+.vp-custom-style-list { display: flex; flex-direction: column; gap: 6px; padding-top: 8px; border-top: 1px solid var(--border-subtle, rgba(0, 0, 0, 0.08)); }
+.vp-custom-style-list label { font-size: 12px; color: var(--text-secondary); }
+.vp-custom-style-item { display: flex; align-items: center; justify-content: space-between; padding: 6px 10px; border-radius: 8px; background: rgba(148, 163, 184, 0.08); font-size: 13px; }
+.vp-inline-switch { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--text-secondary); padding-top: 2px; }
+.vp-side-foot { margin-top: 8px; display: flex; flex-direction: column; gap: 6px; }
+
 .vp-studio-grid {
   display: grid;
-  grid-template-columns: 320px minmax(340px, 1fr) 320px;
-  gap: 14px;
+  grid-template-columns: 280px minmax(360px, 1fr) 320px;
+  gap: 12px;
   flex: 1;
   min-height: 620px;
 }
-.vp-pane {
-  display: flex;
-  flex-direction: column;
-  padding: 0;
-  overflow: hidden;
+.vp-studio-grid.vp-studio-wide {
+  grid-template-columns: 265px minmax(460px, 1.45fr) 330px;
 }
+.vp-pane { display: flex; flex-direction: column; padding: 0; overflow: hidden; }
 .vp-pane-head {
   display: flex;
   justify-content: space-between;
   align-items: center;
-  padding: 12px 14px;
+  padding: 11px 14px;
   border-bottom: 1px solid var(--border-subtle, rgba(0, 0, 0, 0.08));
   font-size: 13.5px;
 }
-.vp-pill {
-  font-size: 11.5px;
-  padding: 2px 8px;
-  border-radius: 999px;
-  background: var(--accent-soft, rgba(245, 158, 11, 0.14));
-  color: var(--accent-text, #b45309);
-}
-.vp-scenes-scroll {
-  padding: 10px;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  overflow-y: auto;
-  flex: 1;
-}
+.vp-pill { font-size: 11.5px; padding: 2px 8px; border-radius: 999px; background: var(--accent-soft, rgba(245, 158, 11, 0.14)); color: var(--accent-text, #b45309); }
+.vp-scenes-scroll { padding: 10px; display: flex; flex-direction: column; gap: 8px; overflow-y: auto; flex: 1; }
 .vp-scene-card {
   padding: 10px 12px;
   border-radius: 12px;
@@ -1561,73 +2068,40 @@ onMounted(() => {
   gap: 4px;
   transition: border-color 0.15s ease;
 }
-.vp-scene-card.active {
-  border-color: var(--accent, #f59e0b);
-  background: var(--accent-soft, rgba(245, 158, 11, 0.08));
-}
-.vp-scene-card.warn {
-  border-color: #f59e0b;
-}
-.vp-scene-head {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 12px;
-}
-.vp-scene-idx {
-  font-weight: 700;
-}
-.vp-scene-dur {
-  margin-left: auto;
-  color: var(--text-secondary);
-}
-.vp-status-pill {
-  font-size: 11px;
-  padding: 1px 7px;
-  border-radius: 999px;
-  background: rgba(100, 116, 139, 0.14);
-}
-.vp-status-pill.st-code_ready, .vp-status-pill.st-rendered {
-  background: rgba(16, 185, 129, 0.16);
-  color: #059669;
-}
-.vp-status-pill.st-qc_warn {
-  background: rgba(245, 158, 11, 0.2);
-  color: #d97706;
-  font-weight: 700;
-}
-.vp-scene-kw {
-  font-weight: 650;
-  font-size: 13.5px;
-}
-.vp-scene-nar {
-  margin: 0;
-  font-size: 12px;
-  color: var(--text-secondary);
-  line-height: 1.45;
-}
-.vp-scene-tags {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-  margin-top: 2px;
-}
-.vp-mini-tag {
-  font-size: 11px;
-  padding: 1px 6px;
-  border-radius: 6px;
-  background: rgba(148, 163, 184, 0.14);
-  color: var(--text-secondary);
-}
+.vp-scene-card.active { border-color: var(--accent, #f59e0b); background: var(--accent-soft, rgba(245, 158, 11, 0.08)); }
+.vp-scene-card.warn { border-color: #f59e0b; }
+.vp-scene-head { display: flex; align-items: center; gap: 6px; font-size: 12px; }
+.vp-scene-idx { font-weight: 700; }
+.vp-scene-dur { margin-left: auto; color: var(--text-secondary); }
+.vp-status-pill { font-size: 11px; padding: 1px 7px; border-radius: 999px; background: rgba(100, 116, 139, 0.14); }
+.vp-status-pill.st-code_ready, .vp-status-pill.st-rendered { background: rgba(16, 185, 129, 0.16); color: #059669; }
+.vp-status-pill.st-qc_warn { background: rgba(245, 158, 11, 0.2); color: #d97706; font-weight: 700; }
+.vp-scene-kw { font-weight: 650; font-size: 13.5px; }
+.vp-scene-nar { margin: 0; font-size: 12px; color: var(--text-secondary); line-height: 1.45; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.vp-scene-tags { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 2px; }
+.vp-mini-tag { font-size: 11px; padding: 1px 6px; border-radius: 6px; background: rgba(148, 163, 184, 0.14); color: var(--text-secondary); }
+.vp-tag-blank { background: rgba(99, 102, 241, 0.14); color: #4f46e5; }
+
 .vp-stage-wrap {
   flex: 1;
   display: flex;
   flex-direction: column;
   align-items: center;
-  justify-content: center;
-  padding: 16px;
+  padding: 14px;
   gap: 12px;
   overflow-y: auto;
+}
+.vp-cinema-frame {
+  width: 100%;
+  max-width: 720px;
+  aspect-ratio: 16 / 9;
+  border-radius: 14px;
+  overflow: hidden;
+  background: #080e1a;
+  border: 1.5px solid rgba(148, 163, 184, 0.24);
+  display: flex;
+  align-items: center;
+  justify-content: center;
 }
 .vp-phone-frame {
   width: 280px;
@@ -1640,47 +2114,92 @@ onMounted(() => {
   align-items: center;
   justify-content: center;
 }
-.vp-video-el {
+.vp-video-el { width: 100%; height: 100%; object-fit: contain; background: #000; }
+.vp-stage-empty { display: flex; align-items: center; justify-content: center; }
+
+.vp-sample-gate-bar {
   width: 100%;
-  height: 100%;
-  object-fit: cover;
-}
-.vp-stage-empty {
+  max-width: 720px;
   display: flex;
   align-items: center;
-  justify-content: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 14px;
+  border-radius: 12px;
+  background: rgba(16, 185, 129, 0.10);
+  border: 1px solid rgba(16, 185, 129, 0.28);
+  font-size: 12.5px;
+  color: var(--text-primary);
 }
-.vp-kf-strip {
+.vp-sheet-box {
+  width: 100%;
+  max-width: 720px;
   display: flex;
-  gap: 8px;
-  justify-content: center;
+  flex-direction: column;
+  gap: 6px;
 }
-.vp-kf-thumb {
-  width: 72px;
-  aspect-ratio: 9 / 16;
-  object-fit: cover;
-  border-radius: 8px;
-  border: 1px solid var(--border-subtle);
+.vp-sheet-head { display: flex; align-items: center; justify-content: space-between; font-size: 12.5px; }
+.vp-sheet-tabs { display: flex; gap: 6px; }
+.vp-sheet-tab {
+  border: 1px solid var(--border-subtle, rgba(0, 0, 0, 0.12));
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 11.5px;
+  padding: 2px 9px;
+  border-radius: 999px;
+  cursor: pointer;
 }
+.vp-sheet-tab.active {
+  background: var(--accent-soft, rgba(245, 158, 11, 0.16));
+  border-color: var(--accent, #f59e0b);
+  color: var(--accent-text, #b45309);
+  font-weight: 600;
+}
+.vp-sheet-img {
+  width: 100%;
+  border-radius: 10px;
+  border: 1px solid var(--border-subtle, rgba(0, 0, 0, 0.12));
+  display: block;
+}
+.vp-kf-strip { display: flex; gap: 8px; justify-content: center; }
+.vp-kf-thumb { width: 72px; aspect-ratio: 9 / 16; object-fit: cover; border-radius: 8px; border: 1px solid var(--border-subtle); }
+.vp-vlm-box {
+  width: 100%;
+  max-width: 720px;
+  padding: 8px 12px;
+  border-radius: 10px;
+  background: rgba(59, 130, 246, 0.09);
+  color: var(--text-primary);
+  font-size: 12px;
+  line-height: 1.5;
+}
+.vp-vlm-box.warn { background: rgba(245, 158, 11, 0.14); color: #b45309; }
 .vp-qc-warn-box {
+  width: 100%;
+  max-width: 720px;
   padding: 8px 12px;
   border-radius: 10px;
   background: rgba(245, 158, 11, 0.14);
   color: #b45309;
   font-size: 12px;
 }
-.vp-inspector {
-  padding: 14px;
+
+.vp-inspector { padding: 12px 14px; display: flex; flex-direction: column; gap: 11px; overflow-y: auto; }
+.vp-sub-list { display: flex; flex-direction: column; gap: 8px; }
+.vp-sub-list > label { font-size: 12.5px; font-weight: 550; color: var(--text-secondary); }
+.vp-sub-row {
+  padding: 8px;
+  border-radius: 9px;
+  border: 1px solid var(--border-subtle, rgba(0, 0, 0, 0.08));
   display: flex;
   flex-direction: column;
-  gap: 12px;
-  overflow-y: auto;
+  gap: 5px;
 }
-.vp-divider {
-  border: none;
-  border-top: 1px solid var(--border-subtle, rgba(0, 0, 0, 0.08));
-  margin: 2px 0;
-}
+.vp-sub-meta { display: flex; align-items: center; justify-content: space-between; font-size: 11px; }
+.vp-sub-time { font-family: monospace; color: var(--text-secondary); }
+.vp-sub-verb { font-size: 11px; color: var(--text-secondary); line-height: 1.4; }
+.vp-divider { border: none; border-top: 1px solid var(--border-subtle, rgba(0, 0, 0, 0.08)); margin: 2px 0; }
+
 .vp-modal-card {
   width: min(640px, 94vw);
   max-height: 86vh;
@@ -1691,52 +2210,17 @@ onMounted(() => {
   padding: 18px 20px;
   box-shadow: 0 20px 60px rgba(0, 0, 0, 0.25);
 }
-.vp-modal-head {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  margin-bottom: 14px;
-}
-.vp-modal-head h3 {
-  margin: 0;
-  font-size: 16px;
-}
-.vp-modal-head-ops {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-}
-.vp-modal-body {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-}
-.vp-btn-row {
-  display: flex;
-  gap: 8px;
-  align-items: center;
-}
-.vp-adapt-box {
-  padding: 8px 12px;
-  border-radius: 10px;
-  background: rgba(245, 158, 11, 0.12);
-  font-size: 12px;
-  line-height: 1.5;
-}
-.vp-tryon-preview {
-  display: flex;
-  gap: 12px;
-  align-items: center;
-}
-.vp-tryon-img, .vp-tryon-video {
-  width: 136px;
-  aspect-ratio: 9 / 16;
-  border-radius: 10px;
-  object-fit: cover;
-  background: #0b1120;
-}
-@media (max-width: 960px) {
-  .vp-create-grid, .vp-studio-grid {
+.vp-modal-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 14px; }
+.vp-modal-head h3 { margin: 0; font-size: 16px; }
+.vp-modal-head-ops { display: flex; align-items: center; gap: 10px; }
+.vp-modal-body { display: flex; flex-direction: column; gap: 12px; }
+.vp-btn-row { display: flex; gap: 8px; align-items: center; }
+.vp-adapt-box { padding: 8px 12px; border-radius: 10px; background: rgba(245, 158, 11, 0.12); font-size: 12px; line-height: 1.5; }
+.vp-tryon-preview { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; }
+.vp-tryon-img, .vp-tryon-video { width: 220px; aspect-ratio: 16 / 9; border-radius: 10px; object-fit: cover; background: #0b1120; }
+
+@media (max-width: 1080px) {
+  .vp-create-grid, .vp-studio-grid, .vp-studio-grid.vp-studio-wide {
     grid-template-columns: 1fr;
   }
 }

@@ -7,7 +7,7 @@ import subprocess
 from typing import Any, Sequence
 
 from app.video.audio.bgm_catalog import get_bgm_info, synthesize_procedural_bgm_wav
-from app.video.audio.sfx import synthesize_sfx_wav
+from app.video.audio.sfx import synthesize_ambient_drone_wav, synthesize_sfx_wav
 
 
 def resolve_ffmpeg_bin() -> str:
@@ -39,15 +39,31 @@ def _fmt_srt_time(ms: int) -> str:
 
 
 def generate_srt_content(scenes: Sequence[dict[str, Any]]) -> str:
-    """Builds millisecond-aligned SRT subtitles from per-scene audioWords[] or narration."""
+    """Builds millisecond-aligned SRT subtitles from V3 subtitles[], V2 audioWords[], or narration."""
     blocks: list[str] = []
     idx = 1
     cursor_ms = 0
 
     for scene in scenes:
         dur_ms = int(round(float(scene.get("durationSec") or 4.0) * 1000))
+        subtitles = scene.get("subtitles") or []
         words = scene.get("audioWords") or []
-        if isinstance(words, list) and words:
+        if isinstance(subtitles, list) and subtitles:
+            for sub in subtitles:
+                if not isinstance(sub, dict):
+                    continue
+                text = str(sub.get("text") or "").strip()
+                if not text:
+                    continue
+                s_ms = max(0, int(round(float(sub.get("startSec", sub.get("start", 0.0))) * 1000)))
+                e_ms = min(dur_ms, int(round(float(sub.get("endSec", sub.get("end", 0.0))) * 1000)))
+                if e_ms <= s_ms:
+                    e_ms = min(dur_ms, s_ms + 1500)
+                blocks.append(
+                    f"{idx}\n{_fmt_srt_time(cursor_ms + s_ms)} --> {_fmt_srt_time(cursor_ms + e_ms)}\n{text}\n"
+                )
+                idx += 1
+        elif isinstance(words, list) and words:
             cur_text = ""
             cur_start = 0
             cur_end = 0
@@ -120,7 +136,8 @@ def mux_final_video(
     scenes: Sequence[dict[str, Any]],
     output_mp4_path: Path,
     output_srt_path: Path,
-    audio_mode: str = "beat_sync",
+    audio_mode: str = "cinema_sfx",
+    world_preset: str = "nocturne",
     bgm_id: str | None = None,
     bgm_path: Path | None = None,
     bgm_bpm: int | None = None,
@@ -150,9 +167,10 @@ def mux_final_video(
     video_only = tmp / "concat_video_only.mp4"
     concat_scenes_lossless(clip_paths, video_only, ffmpeg_bin=ff)
 
-    # 3. Prepare BGM track (optional: empty/none means no BGM)
+    # 3. Prepare BGM / Ambient drone track
     bgm_disabled = (bgm_path is None) and (not bgm_id or str(bgm_id).strip().lower() in ("none", ""))
     resolved_bgm: Path | None = None
+    using_ambient_drone = False
     if bgm_path and bgm_path.exists():
         resolved_bgm = bgm_path
     elif not bgm_disabled:
@@ -164,6 +182,25 @@ def mux_final_video(
             bpm=effective_bpm,
             mood=str(bgm_meta.get("mood") or "tech_minimal"),
         )
+    elif audio_mode == "cinema_sfx":
+        # Ultra-subtle -28dBFS ambient room tone when no external BGM is selected
+        silence_windows: list[tuple[float, float]] = []
+        w_cursor = 0.0
+        for sc in scenes:
+            for sub in sc.get("subtitles") or []:
+                if isinstance(sub, dict) and (sub.get("drawMode") == "blank" or sub.get("mode") == "center_blank"):
+                    silence_windows.append((
+                        w_cursor + float(sub.get("startSec", 0.0)),
+                        w_cursor + float(sub.get("endSec", 0.0)),
+                    ))
+            w_cursor += float(sc.get("durationSec") or 4.0)
+        resolved_bgm = synthesize_ambient_drone_wav(
+            tmp / f"ambient_{world_preset}_{int(round(total_duration * 10))}.wav",
+            duration_sec=total_duration + 0.5,
+            world_preset=world_preset,
+            silence_windows=silence_windows,
+        )
+        using_ambient_drone = True
 
     # 4. Collect global SFX events
     sfx_dir = tmp / "sfx_cache"
@@ -179,7 +216,7 @@ def mux_final_video(
             global_sfx.append((delay_ms, wav, gain))
         cursor_sec += float(scene.get("durationSec") or 4.0)
     # Cap SFX inputs to avoid huge FFmpeg filtergraph
-    global_sfx = global_sfx[:24]
+    global_sfx = global_sfx[:36]
 
     # 5. Build FFmpeg audio mix + `-c:v copy` mux command
     inputs: list[str] = ["-i", str(video_only)]
@@ -246,7 +283,7 @@ def mux_final_video(
     for k, (delay_ms, wav_path, gain) in enumerate(global_sfx):
         inputs.extend(["-i", str(wav_path)])
         lbl = f"sfx{k}"
-        vol = gain * (0.45 if audio_mode == "narrated" else 0.65)
+        vol = gain * (0.45 if audio_mode == "narrated" else (0.78 if audio_mode == "cinema_sfx" else 0.65))
         filter_parts.append(
             f"[{next_idx}:a]aformat=sample_rates=44100:channel_layouts=stereo,volume={vol:.3f},adelay={delay_ms}|{delay_ms}[{lbl}]"
         )
@@ -269,8 +306,10 @@ def mux_final_video(
             f"{''.join(mix_inputs)}amix=inputs={len(mix_inputs)}:duration=longest:dropout_transition=0:normalize=0,alimiter=limit=0.95[aout]"
         )
     else:
+        # cinema_sfx: ambient drone already mastered at -28dBFS (1.0); external BGM softly ducked to 0.24 so SFX shine
+        bgm_vol = 1.0 if using_ambient_drone else (0.24 if audio_mode == "cinema_sfx" else 0.72)
         filter_parts.append(
-            f"[{bgm_input_idx}:a]aformat=sample_rates=44100:channel_layouts=stereo,volume=0.72[bgm_main]"
+            f"[{bgm_input_idx}:a]aformat=sample_rates=44100:channel_layouts=stereo,volume={bgm_vol:.2f}[bgm_main]"
         )
         mix_inputs = ["[bgm_main]", *sfx_labels]
         if len(mix_inputs) == 1:

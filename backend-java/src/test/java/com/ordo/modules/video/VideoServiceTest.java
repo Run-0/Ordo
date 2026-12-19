@@ -74,7 +74,7 @@ class VideoServiceTest {
     }
 
     @Test
-    void createProjectRejectsPhase3FpsAndAspectRatio() {
+    void createProjectRejectsUnsupportedFpsAndAspectRatio() {
         assertThatThrownBy(() -> service.createProject(1L, Map.of(
                 "topic", "测试 120fps",
                 "knowledgeMode", "NONE",
@@ -84,12 +84,39 @@ class VideoServiceTest {
                 .hasMessageContaining("30fps");
 
         assertThatThrownBy(() -> service.createProject(1L, Map.of(
-                "topic", "测试横屏",
+                "topic", "测试异常画幅",
                 "knowledgeMode", "NONE",
-                "aspectRatio", "16:9"
+                "aspectRatio", "4:3"
         )))
                 .isInstanceOf(ApiException.class)
-                .hasMessageContaining("9:16");
+                .hasMessageContaining("16:9");
+    }
+
+    @Test
+    void sampleGateBlocksFullGenerationUntilFirstSampleApproved() {
+        when(repository.findProject(1L, "vproj_v3")).thenReturn(Optional.of(Map.of(
+                "id", "vproj_v3",
+                "aspectRatio", "16:9",
+                "audioMode", "cinema_sfx",
+                "worldPreset", "nocturne",
+                "sampleApproved", false
+        )));
+        when(repository.listScenes(1L, "vproj_v3")).thenReturn(List.of(
+                Map.of("id", "vsc_1", "sceneOrder", 1, "codeContent", "export default { render() {} };", "previewClipUrl", "/api/video/media/u_1/p1.mp4"),
+                Map.of("id", "vsc_2", "sceneOrder", 2, "codeContent", "")
+        ));
+
+        assertThatThrownBy(() -> service.generateAllScenes(1L, "vproj_v3", Map.of("useLlm", false)))
+                .isInstanceOf(ApiException.class)
+                .satisfies(ex -> {
+                    ApiException apiEx = (ApiException) ex;
+                    assertThat(apiEx.getStatus()).isEqualTo(HttpStatus.CONFLICT);
+                    assertThat(apiEx.getCode()).isEqualTo("SAMPLE_APPROVAL_REQUIRED");
+                });
+
+        Map<String, Object> approved = service.approveSample(1L, "vproj_v3");
+        assertThat(approved.get("sampleApproved")).isEqualTo(true);
+        verify(repository).updateProjectSampleApproved(1L, "vproj_v3", true);
     }
 
     @Test
@@ -143,6 +170,8 @@ class VideoServiceTest {
                 "sfxEvents", List.of(),
                 "qcReport", Map.of("level1", Map.of("passed", true)),
                 "previewFrames", List.of("/api/video/media/u_1/kf_0.png"),
+                "contactSheetUrl", "/api/video/media/u_1/contact_sheet.png",
+                "blindContactSheetUrl", "/api/video/media/u_1/blind_contact_sheet.png",
                 "previewClipUrl", "/api/video/media/u_1/preview_30fps.mp4"
         ));
 
@@ -150,6 +179,8 @@ class VideoServiceTest {
         assertThat(out.get("ok")).isEqualTo(true);
         verify(repository).updateSceneCodeAndPreview(
                 eq(1L), eq("vsc_1"), anyString(), any(), anyMap(), any(),
+                eq("/api/video/media/u_1/contact_sheet.png"),
+                eq("/api/video/media/u_1/blind_contact_sheet.png"),
                 eq("/api/video/media/u_1/preview_30fps.mp4"), eq("QC_WARN")
         );
         verify(repository).updateJobStatus(anyString(), eq("DONE"), eq(100), eq(""), anyMap());
@@ -230,7 +261,9 @@ class VideoServiceTest {
                 "previewSceneId", "vsc_1"
         ));
         assertThat(sw.get("ok")).isEqualTo(true);
-        verify(repository).updateScenePreviewOnly(eq(1L), eq("vsc_1"), any(), eq("/api/video/media/u_1/preview_30fps.mp4"), anyMap());
+        verify(repository).updateScenePreviewOnly(
+                eq(1L), eq("vsc_1"), any(), eq(""), eq(""), eq("/api/video/media/u_1/preview_30fps.mp4"), anyMap()
+        );
 
         Map<String, Object> asyncOut = service.renderProject(1L, "vproj_1", Map.of("fps", 60, "async", true));
         assertThat(asyncOut.get("ok")).isEqualTo(true);

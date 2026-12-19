@@ -122,6 +122,8 @@ test('full QC + contact sheet + real Skia->FFmpeg MP4 render (30fps preview & 60
     const qcRes = await runSandboxJob({
       mode: 'qc_and_preview',
       code: GOOD_SCENE_CODE,
+      width: 1080,
+      height: 1920,
       duration: 2.0,
       bpm: 120,
       beatOffsetMs: 0,
@@ -138,6 +140,8 @@ test('full QC + contact sheet + real Skia->FFmpeg MP4 render (30fps preview & 60
     const prodRes = await runSandboxJob({
       mode: 'render',
       code: GOOD_SCENE_CODE,
+      width: 1080,
+      height: 1920,
       duration: 1.5,
       fps: 60,
       reserveSubtitleBand: true,
@@ -178,6 +182,8 @@ test('#Web知识大赏 stage chrome + diagram primitives pass QC cleanly across 
   const lightRes = await runSandboxJob({
     mode: 'qc',
     code: diagramScene,
+    width: 1080,
+    height: 1920,
     duration: 3.0,
     styleMeta: { bgStops: ['#FBF8F1', '#F4EDE0', '#EFE6D5'], textPrimary: '#1C1917', accent: '#DC2626' },
   });
@@ -187,6 +193,8 @@ test('#Web知识大赏 stage chrome + diagram primitives pass QC cleanly across 
   const darkRes = await runSandboxJob({
     mode: 'qc',
     code: diagramScene,
+    width: 1080,
+    height: 1920,
     duration: 3.0,
     styleMeta: { bgStops: ['#0B1221', '#162238', '#090E1A'], textPrimary: '#F8FAFC', accent: '#F59E0B' },
   });
@@ -253,8 +261,130 @@ test('drawWrappedText object-overload, pixel contrast check, and director camera
   const fableRes = await runSandboxJob({
     mode: 'qc',
     code: fableScene,
+    width: 1080,
+    height: 1920,
     duration: 2.5,
     styleMeta: { bgStops: ['#FBF8F1', '#F4EDE0', '#EFE6D5'], textPrimary: '#1C1917', accent: '#DC2626' },
   });
   assert.equal(fableRes.qcReport.passed, true, JSON.stringify(fableRes.qcReport.issues));
+});
+
+test('V3 16:9 pure-caption cinema mode: dual 3x2 contact sheets, drawPathProgress/drawRadialGlow, and hard QC gates', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ordo-v3-cinema-'));
+  try {
+    const cinemaSubtitles = [
+      { startSec: 0.2, endSec: 2.0, text: '抛一枚硬币，谁也猜不到结果。', mode: 'center_blank', drawMode: 'blank' },
+      { startSec: 2.4, endSec: 5.5, text: '每一次碰撞，都像一次纯粹的运气。', mode: 'bottom', drawMode: 'concrete_action' },
+    ];
+    const cinemaScene = `
+      const SUBTITLES = ${JSON.stringify(cinemaSubtitles)};
+      export default {
+        render(ctx, t, duration, lib, beats = [], style = lib.style) {
+          lib.drawGradientSky(ctx, ['#080E1A', '#111C30', '#060A13'], 180);
+          const zoom = lerp(1.9, 1.0, easeOutCubic(seg(t, 2.2, 5.2)));
+          if (t >= 2.0) {
+            lib.withCamera(ctx, { zoom, pivotX: lib.W * 0.5, pivotY: lib.H * 0.42 }, () => {
+              // Wide concrete Galton peg array inside 0%-78% stage
+              lib.drawRadialGlow(ctx, lib.W * 0.5, lib.H * 0.42, 340, style.accent, 0.28);
+              ctx.strokeStyle = '#94A3B8';
+              ctx.lineWidth = 4;
+              for (let row = 0; row < 5; row++) {
+                const count = row + 4;
+                for (let c = 0; c < count; c++) {
+                  const px = lib.W * 0.5 + (c - (count - 1) / 2) * 140;
+                  const py = 180 + row * 115;
+                  ctx.fillStyle = '#CBD5E1';
+                  ctx.beginPath();
+                  ctx.arc(px, py, 10, 0, Math.PI * 2);
+                  ctx.fill();
+                }
+              }
+              const curvePts = [];
+              for (let i = 0; i <= 32; i++) {
+                const u = i / 32;
+                const x = lerp(lib.W * 0.16, lib.W * 0.84, u);
+                const z = (u - 0.5) * 4.2;
+                const y = 720 - Math.exp(-0.5 * z * z) * 420;
+                curvePts.push([x, y]);
+              }
+              lib.drawPathProgress(ctx, curvePts, seg(t, 2.5, 5.5), { stroke: style.accent, lineWidth: 6 });
+            });
+          }
+          lib.drawCinemaSubtitle(ctx, SUBTITLES, t, style);
+        },
+        sfxEvents() {
+          return [
+            { at: 2.6, type: 'click', gain: 0.5 },
+            { at: 4.0, type: 'reveal', gain: 0.45 },
+          ];
+        }
+      };
+    `;
+
+    const previewMp4 = path.join(tmpDir, 'v3_16x9_preview.mp4');
+    const res = await runSandboxJob({
+      mode: 'qc_and_preview',
+      code: cinemaScene,
+      width: 1920,
+      height: 1080,
+      duration: 6.0,
+      sampleTimes: [1.0, 2.8, 3.6, 4.3, 5.0, 5.6],
+      subtitles: cinemaSubtitles,
+      outputDir: tmpDir,
+      previewOutputPath: previewMp4,
+      styleMeta: { bgStops: ['#080E1A', '#111C30', '#060A13'], textPrimary: '#F8FAFC', accent: '#F59E0B' },
+    });
+    assert.equal(res.ok, true);
+    assert.equal(res.qcReport.passed, true, JSON.stringify(res.qcReport.issues));
+    assert.equal(res.keyframes.length, 6);
+    assert.ok(fs.existsSync(res.contactSheetPath));
+    assert.ok(fs.existsSync(res.blindContactSheetPath));
+    assert.ok(fs.existsSync(previewMp4) && fs.statSync(previewMp4).size > 5000);
+    assert.equal(res.previewClip.width, 960);
+    assert.equal(res.previewClip.height, 540);
+
+    // 1. Subtitle band pollution gate must block objects drawn in 82%-96% band
+    const pollutedScene = `
+      export default {
+        render(ctx, t, duration, lib) {
+          lib.drawGradientSky(ctx, ['#080E1A', '#111C30'], 180);
+          ctx.fillStyle = '#F59E0B';
+          ctx.fillRect(200 + t * 20, 880, 1400, 140);
+        }
+      };
+    `;
+    const pollRes = await runSandboxJob({
+      mode: 'qc',
+      code: pollutedScene,
+      width: 1920,
+      height: 1080,
+      duration: 4.0,
+    });
+    assert.equal(pollRes.qcReport.passed, false);
+    assert.ok(pollRes.qcReport.issues.some((i) => i.code === 'SUBTITLE_BAND_POLLUTION'));
+
+    // 2. Hero scale too small gate must block tiny <25% width props
+    const tinyScene = `
+      export default {
+        render(ctx, t, duration, lib) {
+          lib.drawGradientSky(ctx, ['#080E1A', '#111C30'], 180);
+          ctx.fillStyle = '#F59E0B';
+          ctx.beginPath();
+          ctx.arc(960 + t * 20, 420, 40, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      };
+    `;
+    const tinyRes = await runSandboxJob({
+      mode: 'qc',
+      code: tinyScene,
+      width: 1920,
+      height: 1080,
+      duration: 4.0,
+    });
+    assert.equal(tinyRes.qcReport.passed, false);
+    assert.ok(tinyRes.qcReport.issues.some((i) => i.code === 'HERO_SCALE_TOO_SMALL'));
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
 });

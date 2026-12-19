@@ -108,12 +108,70 @@ function measureHeroVisualCoverage(buf, width, height) {
   return total > 0 ? active / total : 1;
 }
 
+function measureSubtitleBandPollution(blindBuf, width, height) {
+  if (!blindBuf || !width || !height || width <= height) return 0;
+  // Compare y in [82%, 96%] against clean baseline at y = 98% for the same x to ignore smooth gradients/vignettes
+  const x0 = Math.floor(width * 0.08);
+  const x1 = Math.floor(width * 0.92);
+  const y0 = Math.floor(height * 0.82);
+  const y1 = Math.floor(height * 0.96);
+  const baseY = Math.min(height - 2, Math.floor(height * 0.985));
+  let polluted = 0;
+  let total = 0;
+  for (let y = y0; y < y1; y += 6) {
+    for (let x = x0; x < x1; x += 8) {
+      total++;
+      const idx = (y * width + x) * 4;
+      const bIdx = (baseY * width + x) * 4;
+      const delta =
+        Math.abs(blindBuf[idx] - blindBuf[bIdx]) +
+        Math.abs(blindBuf[idx + 1] - blindBuf[bIdx + 1]) +
+        Math.abs(blindBuf[idx + 2] - blindBuf[bIdx + 2]);
+      if (delta > 38) polluted++;
+    }
+  }
+  return total > 0 ? polluted / total : 0;
+}
+
+function measureStageHeroWidthRatio(blindBuf, width, height) {
+  if (!blindBuf || !width || !height) return 1;
+  // Background reference from top-left and top-right corners
+  const refA = (Math.floor(height * 0.03) * width + Math.floor(width * 0.03)) * 4;
+  const refB = (Math.floor(height * 0.03) * width + Math.floor(width * 0.97)) * 4;
+  const rA = blindBuf[refA] || 0, gA = blindBuf[refA + 1] || 0, bA = blindBuf[refA + 2] || 0;
+  const rB = blindBuf[refB] || 0, gB = blindBuf[refB + 1] || 0, bB = blindBuf[refB + 2] || 0;
+
+  const x0 = Math.floor(width * 0.08);
+  const x1 = Math.floor(width * 0.92);
+  const y0 = Math.floor(height * 0.08);
+  const y1 = Math.floor(height * 0.78);
+
+  let minX = width;
+  let maxX = 0;
+  let active = 0;
+  for (let y = y0; y < y1; y += 8) {
+    for (let x = x0; x < x1; x += 8) {
+      const idx = (y * width + x) * 4;
+      const dA = Math.abs(blindBuf[idx] - rA) + Math.abs(blindBuf[idx + 1] - gA) + Math.abs(blindBuf[idx + 2] - bA);
+      const dB = Math.abs(blindBuf[idx] - rB) + Math.abs(blindBuf[idx + 1] - gB) + Math.abs(blindBuf[idx + 2] - bB);
+      if (Math.min(dA, dB) > 32) {
+        active++;
+        if (x < minX) minX = x;
+        if (x > maxX) maxX = x;
+      }
+    }
+  }
+  if (active < 12 || maxX <= minX) return 0;
+  return (maxX - minX) / width;
+}
+
 export function evaluateReadcheck({
   samples,
   safeRect,
   duration,
   freezeDiffs,
   midFrameBuf = null,
+  blindFrames = null,
   width = 1080,
   height = 1920,
 }) {
@@ -254,41 +312,94 @@ export function evaluateReadcheck({
     }
   }
 
+  // 5. Ordo V3 16:9 cinema hard checks on subtitle-free peak frames
+  let maxSubtitleBandPollution = 0;
+  let maxStageHeroWidthRatio = null;
+  if (width > height && Array.isArray(blindFrames) && blindFrames.length > 0) {
+    let pollutedFrame = null;
+    let nonBlankChecked = 0;
+    let bestHeroWidth = 0;
+    for (const bf of blindFrames) {
+      if (!bf || !bf.buf) continue;
+      const poll = measureSubtitleBandPollution(bf.buf, width, height);
+      if (poll > maxSubtitleBandPollution) {
+        maxSubtitleBandPollution = poll;
+        pollutedFrame = bf;
+      }
+      if (!bf.isBlank) {
+        nonBlankChecked++;
+        const ratio = measureStageHeroWidthRatio(bf.buf, width, height);
+        if (ratio > bestHeroWidth) bestHeroWidth = ratio;
+      }
+    }
+    if (maxSubtitleBandPollution > 0.06 && pollutedFrame) {
+      issues.push({
+        code: 'SUBTITLE_BAND_POLLUTION',
+        at: Number((pollutedFrame.t ?? 0).toFixed(2)),
+        pollutionRatio: Number(maxSubtitleBandPollution.toFixed(4)),
+        message: `t=${(pollutedFrame.t ?? 0).toFixed(2)}s 时主体图形侵入底部 82%–96% 字幕带（占比 ${(maxSubtitleBandPollution * 100).toFixed(1)}% > 6%），请将所有主体图形严格上移到纵向 0%–78%（y: 40..840）舞台区。`,
+      });
+    }
+    if (nonBlankChecked > 0) {
+      maxStageHeroWidthRatio = Number(bestHeroWidth.toFixed(4));
+      if (bestHeroWidth < 0.25) {
+        issues.push({
+          code: 'HERO_SCALE_TOO_SMALL',
+          heroWidthRatio: maxStageHeroWidthRatio,
+          message: `16:9 舞台区主体视觉宽度仅占画幅 ${(bestHeroWidth * 100).toFixed(1)}%（< 25%），缩到手机横屏将难以看清，请放大核心物理道具至占画幅宽度 40%–65%。`,
+        });
+      }
+    }
+  }
+
   return {
     passed: issues.length === 0,
     issues,
     warnings,
     freezeDiffs: freezeDiffs || {},
     heroCoverage,
+    maxSubtitleBandPollution: Number(maxSubtitleBandPollution.toFixed(4)),
+    maxStageHeroWidthRatio,
     capturedTextCount: textPresence.size,
   };
 }
 
 /**
- * Stitch 3 sampled canvases (at 0.2 / 0.5 / 0.8) into one 1080x640 contact sheet PNG
- * for low-cost Flash VLM review.
+ * Stitch sampled canvases into a contact sheet PNG for VLM / user review:
+ * - <= 3 frames (legacy V2): 1080x640 single-row 3-up strip
+ * - >= 4 frames (V3 16:9 cinema): 1920x780 crisp 3x2 grid
  */
 export function buildContactSheetPng(createCanvas, keyframeCanvases, labels = ['20%', '50%', '80%']) {
-  const sheetW = 1080;
-  const sheetH = 640;
+  const count = Math.max(1, keyframeCanvases.length);
+  const isGrid = count >= 4;
+  const cols = isGrid ? 3 : count;
+  const rows = isGrid ? Math.ceil(count / cols) : 1;
+  const sheetW = isGrid ? 1920 : 1080;
+  const sheetH = isGrid ? 780 : 640;
+
   const sheet = createCanvas(sheetW, sheetH);
   const sctx = sheet.getContext('2d');
   sctx.fillStyle = '#0B1120';
   sctx.fillRect(0, 0, sheetW, sheetH);
 
-  const count = Math.max(1, keyframeCanvases.length);
   const gap = 16;
-  const cellW = Math.floor((sheetW - gap * (count + 1)) / count);
-  const cellH = sheetH - 48;
+  const labelH = 30;
+  const cellW = Math.floor((sheetW - gap * (cols + 1)) / cols);
+  const cellH = Math.floor((sheetH - gap * (rows + 1)) / rows) - labelH;
 
   for (let i = 0; i < count; i++) {
     const src = keyframeCanvases[i];
     if (!src) continue;
+    const col = i % cols;
+    const row = Math.floor(i / cols);
+    const cellX = gap + col * (cellW + gap);
+    const cellY = gap + row * (cellH + labelH + gap);
+
     const scale = Math.min(cellW / src.width, cellH / src.height);
     const dw = Math.round(src.width * scale);
     const dh = Math.round(src.height * scale);
-    const dx = gap + i * (cellW + gap) + Math.floor((cellW - dw) / 2);
-    const dy = 36 + Math.floor((cellH - dh) / 2);
+    const dx = cellX + Math.floor((cellW - dw) / 2);
+    const dy = cellY + labelH + Math.floor((cellH - dh) / 2);
 
     sctx.drawImage(src, dx, dy, dw, dh);
     sctx.strokeStyle = 'rgba(255,255,255,0.22)';
@@ -297,7 +408,7 @@ export function buildContactSheetPng(createCanvas, keyframeCanvases, labels = ['
 
     sctx.fillStyle = '#E2E8F0';
     sctx.font = '700 18px sans-serif';
-    sctx.fillText(labels[i] || `Frame ${i + 1}`, dx + 6, 24);
+    sctx.fillText(labels[i] || `Frame ${String(i + 1).padStart(2, '0')}`, dx + 6, cellY + 22);
   }
 
   return sheet.toBuffer('image/png');

@@ -310,8 +310,17 @@ export function createLib({
 
   let grainTile = null;
   let grainPattern = null;
+  let hideSubtitles = false;
   const skyCache = new Map();
   const vignetteCache = new Map();
+
+  function setHideSubtitles(flag) {
+    hideSubtitles = Boolean(flag);
+  }
+
+  function isHideSubtitles() {
+    return hideSubtitles;
+  }
 
   function safeRect(opts = {}) {
     const reserve = opts.reserveSubtitleBand ?? reserveSubtitleBand;
@@ -1080,16 +1089,144 @@ export function createLib({
 
   function withCamera(ctx, { zoom = 1, panX = 0, panY = 0, tilt = 0, pivotX = W / 2, pivotY = H / 2 } = {}, fn) {
     if (typeof fn !== 'function') return;
+    const safeZoom = clamp(zoom, 0.25, 4.0);
     ctx.save();
     ctx.translate(pivotX + panX, pivotY + panY);
     if (tilt) ctx.rotate(tilt);
-    if (zoom !== 1) ctx.scale(zoom, zoom);
+    if (safeZoom !== 1) ctx.scale(safeZoom, safeZoom);
     ctx.translate(-pivotX, -pivotY);
     try {
       fn();
     } finally {
       ctx.restore();
     }
+  }
+
+  function parseRgbTriplet(rgbOrHex, fallback = '245,158,11') {
+    const raw = String(rgbOrHex || '').trim();
+    if (!raw) return fallback;
+    const hex = raw.match(/^#?([0-9a-f]{3}|[0-9a-f]{6})$/i);
+    if (hex) {
+      let h = hex[1];
+      if (h.length === 3) h = h[0] + h[0] + h[1] + h[1] + h[2] + h[2];
+      return `${parseInt(h.slice(0, 2), 16)},${parseInt(h.slice(2, 4), 16)},${parseInt(h.slice(4, 6), 16)}`;
+    }
+    const rgb = raw.match(/^rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)/i);
+    if (rgb) return `${rgb[1]},${rgb[2]},${rgb[3]}`;
+    if (/^\d+\s*,\s*\d+\s*,\s*\d+$/.test(raw)) return raw;
+    return fallback;
+  }
+
+  function drawRadialGlow(ctx, x, y, radius = 180, rgbOrHex = '', alpha = 0.35) {
+    const r = Math.max(8, Number(radius) || 180);
+    const op = clamp(alpha, 0, 0.95);
+    if (op <= 0.002) return;
+    const rgb = parseRgbTriplet(rgbOrHex || defaultStyle.accent || '#F59E0B');
+    const grad = ctx.createRadialGradient(x, y, 0, x, y, r);
+    grad.addColorStop(0, `rgba(${rgb}, ${op.toFixed(3)})`);
+    grad.addColorStop(0.35, `rgba(${rgb}, ${(op * 0.45).toFixed(3)})`);
+    grad.addColorStop(0.7, `rgba(${rgb}, ${(op * 0.14).toFixed(3)})`);
+    grad.addColorStop(1, `rgba(${rgb}, 0)`);
+    ctx.save();
+    ctx.fillStyle = grad;
+    ctx.beginPath();
+    ctx.arc(x, y, r, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  }
+
+  function drawPathProgress(ctx, points, progress = 1, {
+    stroke = '',
+    lineWidth = 4,
+    glowColor = '',
+    dash = null,
+    tipSpark = true,
+  } = {}) {
+    if (!Array.isArray(points) || points.length < 2) return null;
+    const p = clamp01(progress);
+    if (p <= 0.001) return null;
+    const norm = points.map((pt) => (Array.isArray(pt) ? { x: Number(pt[0]), y: Number(pt[1]) } : { x: Number(pt.x), y: Number(pt.y) }));
+    const segLens = [];
+    let totalLen = 0;
+    for (let i = 1; i < norm.length; i++) {
+      const len = Math.hypot(norm[i].x - norm[i - 1].x, norm[i].y - norm[i - 1].y);
+      segLens.push(len);
+      totalLen += len;
+    }
+    if (totalLen <= 0.001) return null;
+
+    const targetLen = totalLen * p;
+    const strokeCol = stroke || defaultStyle.accent || '#F59E0B';
+    const glowCol = glowColor || strokeCol;
+
+    let acc = 0;
+    let tip = norm[0];
+    ctx.save();
+    ctx.beginPath();
+    ctx.moveTo(norm[0].x, norm[0].y);
+    for (let i = 0; i < segLens.length; i++) {
+      const len = segLens[i];
+      if (acc + len <= targetLen) {
+        ctx.lineTo(norm[i + 1].x, norm[i + 1].y);
+        tip = norm[i + 1];
+        acc += len;
+      } else {
+        const u = len > 0 ? clamp01((targetLen - acc) / len) : 0;
+        tip = {
+          x: lerp(norm[i].x, norm[i + 1].x, u),
+          y: lerp(norm[i].y, norm[i + 1].y, u),
+        };
+        ctx.lineTo(tip.x, tip.y);
+        break;
+      }
+    }
+
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    if (dash) ctx.setLineDash(dash);
+
+    if (glowColor || !defaultStyle.isLight) {
+      ctx.save();
+      ctx.strokeStyle = `rgba(${parseRgbTriplet(glowCol)}, 0.24)`;
+      ctx.lineWidth = lineWidth * 3.2;
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    ctx.strokeStyle = strokeCol;
+    ctx.lineWidth = lineWidth;
+    ctx.stroke();
+    ctx.restore();
+
+    if (tipSpark && p > 0.01 && p < 0.995) {
+      drawRadialGlow(ctx, tip.x, tip.y, Math.max(18, lineWidth * 5.5), glowCol, 0.55);
+      ctx.save();
+      ctx.fillStyle = '#FFFFFF';
+      ctx.beginPath();
+      ctx.arc(tip.x, tip.y, Math.max(2.5, lineWidth * 0.7), 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+    return tip;
+  }
+
+  function applySegmentFade(ctx, t = 0, duration = 4, { fadeInSec = 0.35, fadeOutSec = 0.35, color = '#000000' } = {}) {
+    const fin = Math.max(0, Number(fadeInSec) || 0);
+    const fout = Math.max(0, Number(fadeOutSec) || 0);
+    let fadeAlpha = 0;
+    if (fin > 0 && t < fin) {
+      fadeAlpha = Math.max(fadeAlpha, 1 - easeOutQuad(clamp01(t / fin)));
+    }
+    if (fout > 0 && t > duration - fout) {
+      fadeAlpha = Math.max(fadeAlpha, easeInQuad(clamp01((t - (duration - fout)) / fout)));
+    }
+    if (fadeAlpha <= 0.002) return;
+    ctx.save();
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.globalAlpha = clamp01(fadeAlpha);
+    ctx.fillStyle = color;
+    ctx.fillRect(0, 0, W, H);
+    ctx.restore();
   }
 
   function drawSpotlight(ctx, x, y, radius = 440, { color = '', opacity = 0.22 } = {}) {
@@ -1343,7 +1480,7 @@ export function createLib({
   }
 
   function drawCinemaCaption(ctx, text, t = 0, duration = 4, style = defaultStyle) {
-    if (!text || reserveSubtitleBand) return;
+    if (!text || reserveSubtitleBand || hideSubtitles) return;
     const st = style || defaultStyle;
     const safe = safeRect();
     const cin = easeOutQuart(seg(t, 0.10, 0.36));
@@ -1384,7 +1521,86 @@ export function createLib({
     ctx.restore();
   }
 
+  /**
+   * Ordo V3 16:9 Pure-Caption Cinema Subtitle Engine.
+   * Automatically handles fade-in (0.28s) / fade-out (0.25s), silent reveal gaps,
+   * center_blank philosophical statements, and strict 80%-95% bottom band lock.
+   */
+  function drawCinemaSubtitle(ctx, subtitles, t = 0, style = defaultStyle) {
+    if (hideSubtitles || reserveSubtitleBand) return;
+    if (typeof subtitles === 'string') {
+      drawCinemaCaption(ctx, subtitles, t, 4, style);
+      return;
+    }
+    if (!Array.isArray(subtitles) || subtitles.length === 0) return;
+
+    const active = subtitles.find((sub) => {
+      if (!sub || !sub.text) return false;
+      const start = Number(sub.startSec ?? sub.start ?? 0);
+      const end = Number(sub.endSec ?? sub.end ?? 0);
+      return t >= start && t <= end;
+    });
+    if (!active) return;
+
+    const st = style || defaultStyle;
+    const start = Number(active.startSec ?? active.start ?? 0);
+    const end = Number(active.endSec ?? active.end ?? start + 3);
+    const span = Math.max(0.4, end - start);
+    const fadeIn = Math.min(0.28, span * 0.25);
+    const fadeOut = Math.min(0.25, span * 0.25);
+    const cin = easeOutQuart(seg(t, start, start + fadeIn));
+    const cout = 1 - easeInOutCubic(seg(t, Math.max(start + fadeIn, end - fadeOut), end));
+    const alpha = clamp01(cin * cout);
+    if (alpha <= 0.015) return;
+
+    const isLandscape = W > H;
+    const isCenterBlank = active.mode === 'center_blank' || active.drawMode === 'blank';
+
+    ctx.save();
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    if (isCenterBlank) {
+      const fontSize = isLandscape ? 58 : 54;
+      const yPos = Math.round(H * 0.455 + (1 - cin) * 14);
+      drawWrappedText(ctx, String(active.text), W / 2, yPos, Math.round(W * 0.78), {
+        fontSize,
+        weight: 700,
+        family: 'serif',
+        color: st.ink,
+        align: 'center',
+        lineHeight: 1.32,
+        maxLines: 2,
+        alpha,
+        shadowColor: st.isLight ? 'rgba(255,255,255,0.45)' : 'rgba(0,0,0,0.55)',
+        shadowBlur: 12,
+        isSubtitleOverlay: true,
+        id: 'cinema_sub_center',
+      });
+    } else {
+      const fontSize = isLandscape ? 45 : 38;
+      // Strictly locked inside 80%-95% bottom safe band for 16:9 (no grey card box)
+      const yPos = isLandscape
+        ? Math.round(H * 0.865 + (1 - cin) * 8)
+        : Math.round(safeRect().bottom - 88 + (1 - cin) * 10);
+      drawWrappedText(ctx, String(active.text), W / 2, yPos, Math.round(W * 0.84), {
+        fontSize,
+        weight: 600,
+        family: 'sans',
+        color: st.ink,
+        align: 'center',
+        lineHeight: 1.24,
+        maxLines: 2,
+        alpha,
+        shadowColor: st.isLight ? 'rgba(255,255,255,0.75)' : 'rgba(0,0,0,0.78)',
+        shadowBlur: 10,
+        isSubtitleOverlay: true,
+        id: 'cinema_sub_bottom',
+      });
+    }
+    ctx.restore();
+  }
+
   function drawSubtitleOverlay(ctx, t, audioWords = [], opts = {}) {
+    if (hideSubtitles) return;
     if (!Array.isArray(audioWords) || audioWords.length === 0) return;
     const tMs = t * 1000;
     const groups = [];
@@ -1497,10 +1713,16 @@ export function createLib({
     drawFlowChain,
     withCamera,
     drawSpotlight,
+    drawRadialGlow,
+    drawPathProgress,
+    applySegmentFade,
     drawParallaxStage,
     drawSilhouetteFigure,
     drawKineticHeadline,
     drawCinemaCaption,
+    drawCinemaSubtitle,
     drawSubtitleOverlay,
+    setHideSubtitles,
+    isHideSubtitles,
   });
 }

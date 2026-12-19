@@ -22,6 +22,11 @@ class StoryboardState(TypedDict, total=False):
     topic: str
     knowledge_mode: str
     audio_mode: str
+    aspect_ratio: str
+    world_preset: str
+    concept_metaphors: list[dict[str, Any]]
+    one_line_thesis: str
+    aha_moment: str
     reference_text: str
     user_id: int | None
     kb_sources: list[dict[str, Any]] | None
@@ -40,16 +45,19 @@ class StoryboardState(TypedDict, total=False):
     usage_records: list[dict[str, Any]]
 
 
+VALID_SHOT_TYPES = ("hook_title", "hero_demo", "split_compare", "data_reveal", "finale_punch")
+VALID_CAMERA_MOVES = ("push_in", "pull_out", "pan_right", "steady_pulse")
+VALID_DRAW_MODES = ("blank", "concrete_action", "camera_zoom", "split_experiment", "mass_simulation", "curve_reveal")
+VALID_AUDIO_MODES = ("cinema_sfx", "beat_sync", "narrated")
+FORBIDDEN_PPT_TERMS = ("卡片", "柱状图卡", "STEP 角标", "灰框", "灰色框", "对比框", "流程图节点", "顶部大标题盒")
+
+
 def _extract_keyword(text: str, fallback: str = "核心要点") -> str:
     clean = re.sub(r"\s+", " ", str(text or "")).strip()
     if not clean:
         return fallback
     first = re.split(r"[。！？；;\n]", clean)[0].strip()
     return first[:22] if first else fallback
-
-
-VALID_SHOT_TYPES = ("hook_title", "hero_demo", "split_compare", "data_reveal", "finale_punch")
-VALID_CAMERA_MOVES = ("push_in", "pull_out", "pan_right", "steady_pulse")
 
 
 def _default_shot_type(idx_zero: int, total: int) -> str:
@@ -65,6 +73,310 @@ def _default_camera_move(idx_zero: int) -> str:
     return VALID_CAMERA_MOVES[idx_zero % len(VALID_CAMERA_MOVES)]
 
 
+def _infer_world_preset(topic: str, style_name: str = "", explicit: str = "") -> str:
+    if explicit in ("nocturne", "fable"):
+        return explicit
+    if any(k in style_name for k in ("寓言", "暖纸", "纸感")):
+        return "fable"
+    if any(k in style_name for k in ("夜曲", "暗调", "蓝图", "黑")):
+        return "nocturne"
+    if any(k in topic for k in ("心理", "偏差", "行为", "实验", "人性", "认知", "社交", "习惯", "寓言", "故事", "历史")):
+        return "fable"
+    return "nocturne"
+
+
+def compute_cinema_sample_times(subtitles: list[dict[str, Any]], duration_sec: float) -> list[float]:
+    """Computes up to 6 keyframe timestamps covering non-blank subtitle peaks & >=2.0s silent reveal gaps."""
+    dur = max(2.0, float(duration_sec or 14.0))
+    candidates: list[float] = []
+    ordered = sorted(
+        [s for s in (subtitles or []) if isinstance(s, dict)],
+        key=lambda x: float(x.get("startSec", 0.0)),
+    )
+    prev_end = 0.0
+    for sub in ordered:
+        start = max(0.0, float(sub.get("startSec", 0.0)))
+        end = min(dur, float(sub.get("endSec", start + 3.0)))
+        if start - prev_end >= 2.0:
+            # Silent visual reveal gap midpoint
+            candidates.append(round(prev_end + (start - prev_end) * 0.5, 2))
+        if sub.get("mode") != "center_blank" and sub.get("drawMode") != "blank":
+            candidates.append(round(start + (end - start) * 0.65, 2))
+        elif not candidates:
+            candidates.append(round(start + (end - start) * 0.55, 2))
+        prev_end = max(prev_end, end)
+
+    if dur - prev_end >= 2.0:
+        candidates.append(round(prev_end + (dur - prev_end) * 0.5, 2))
+
+    # Deduplicate close timestamps (< 0.45s apart) and clamp inside [0.15, dur - 0.15]
+    dedup: list[float] = []
+    for ts in sorted(candidates):
+        clamped = round(max(0.15, min(dur - 0.15, ts)), 2)
+        if not dedup or abs(clamped - dedup[-1]) >= 0.45:
+            dedup.append(clamped)
+
+    # Pad evenly to 6 timestamps if fewer than 6
+    if len(dedup) < 6:
+        fallback_fracs = (0.12, 0.28, 0.45, 0.62, 0.78, 0.92)
+        for frac in fallback_fracs:
+            if len(dedup) >= 6:
+                break
+            cand = round(max(0.15, min(dur - 0.15, dur * frac)), 2)
+            if all(abs(cand - x) >= 0.35 for x in dedup):
+                dedup.append(cand)
+        dedup.sort()
+
+    if len(dedup) > 6:
+        # Pick 6 evenly spaced indices from candidates
+        step = (len(dedup) - 1) / 5.0
+        dedup = [dedup[round(i * step)] for i in range(6)]
+
+    return dedup[:6]
+
+
+def validate_cinema_storyboard(segments: list[dict[str, Any]]) -> list[str]:
+    """Deterministic static gate blocking PPT vocabulary and micro-cut regressions."""
+    errors: list[str] = []
+    if not segments:
+        return ["未产出任何连续电影段落"]
+    for idx, seg in enumerate(segments, start=1):
+        subs = seg.get("subtitles") or []
+        dur = float(seg.get("durationSec") or 0.0)
+        if not isinstance(subs, list) or len(subs) < 2:
+            errors.append(f"第 {idx} 段字幕句数不足（须 >= 2 句连续演进）")
+        if dur < 10.0:
+            errors.append(f"第 {idx} 段时长过短（{dur:.1f}s < 10s），禁止 3-4 秒硬切")
+        blob = json.dumps(seg, ensure_ascii=False)
+        for bad in FORBIDDEN_PPT_TERMS:
+            if bad in blob:
+                errors.append(f"第 {idx} 段包含禁止的 PPT 词汇「{bad}」，必须改为具体日常物体与连续物理动作")
+                break
+    return errors
+
+
+def _build_deterministic_concepts(
+    *,
+    topic: str,
+    facts: list[dict[str, Any]],
+    style_name: str = "",
+    explicit_preset: str = "",
+) -> dict[str, Any]:
+    preset = _infer_world_preset(topic, style_name=style_name, explicit=explicit_preset)
+    metaphors: list[dict[str, Any]] = []
+    sample_objects = (
+        ("高尔顿钉板与滚落钢珠", "透明玻璃漏斗、7 层金属菱形钉阵与底部量筒", "单颗钢珠碰钉的偶然性与群体堆积成钟形曲线的必然性一眼可见"),
+        ("精密铜制天平与砝码", "左右悬吊黄铜托盘、指针刻度与逐颗落下的金属砝码", "每次条件变化如何打破平衡并推向新稳态，外行看托盘倾斜瞬间就懂"),
+        ("可折叠白纸与激光刻度尺", "悬浮折叠纸面、发光折痕折线与旁边垂直上升的高度标尺", "纸张每次对折厚度翻倍的视觉冲击比抽象数字直观十倍"),
+        ("透明玻璃水槽与波纹浮标", "横截面水面、匀速下落的石子与扩散叠加的同心波纹", "干扰与共振的叠加规律在水面起伏中自然显现"),
+    )
+    src_facts = facts[:4] if facts else [{"claim": topic}, {"claim": "底层驱动机制"}, {"claim": "边界与收束结论"}]
+    for i, f in enumerate(src_facts):
+        obj_name, anchor, why = sample_objects[i % len(sample_objects)]
+        metaphors.append(
+            {
+                "concept": _extract_keyword(str(f.get("claim") or f"核心机制 {i + 1}"), f"核心概念 {i + 1}"),
+                "everydayMetaphor": obj_name,
+                "visualAnchor": anchor,
+                "whyItClicks": why,
+            }
+        )
+    return {
+        "worldPreset": preset,
+        "oneLineThesis": f"{topic[:24]}的本质：看得见的日常物理演变",
+        "ahaMoment": f"镜头从{metaphors[0]['everydayMetaphor']}局部特写平滑拉远，全局秩序在无字幕留白中自然浮现",
+        "visualBible": (
+            f"采用{'寓言暖纸插画舞台' if preset == 'fable' else '夜曲深邃石板蓝机制空间'}，"
+            f"以「{metaphors[0]['everydayMetaphor']}」为核心物理道具贯穿全片，主体宽占 45%–62%，"
+            "通过连续推拉运镜在底部极简单行电影字幕伴随下把规律直接演出来。"
+        ),
+        "conceptMetaphors": metaphors,
+    }
+
+
+def _build_deterministic_cinema_segments(
+    *,
+    topic: str,
+    facts: list[dict[str, Any]],
+    concept_metaphors: list[dict[str, Any]],
+    scene_count: int = 3,
+    knowledge_mode: str = "NONE",
+) -> list[dict[str, Any]]:
+    target = max(2, min(5, scene_count or 3))
+    verify_tag = "知识库证据已关联" if knowledge_mode == "KB" else "公开通识/待核实"
+    segments: list[dict[str, Any]] = []
+    for idx in range(target):
+        fact = facts[min(idx, len(facts) - 1)] if facts else {}
+        metaphor = concept_metaphors[min(idx, len(concept_metaphors) - 1)] if concept_metaphors else {
+            "concept": topic[:16],
+            "everydayMetaphor": "7 层高尔顿钉板与滚落钢珠",
+            "visualAnchor": "玻璃漏斗、金属菱形钉阵与底部透明量筒",
+        }
+        claim = str(fact.get("claim") or f"{topic}的核心拆解").strip()
+        obj = str(metaphor.get("everydayMetaphor") or "日常物理道具")
+        anchor = str(metaphor.get("visualAnchor") or obj)
+
+        if idx == 0:
+            subs = [
+                {
+                    "index": 1,
+                    "startSec": 0.2,
+                    "endSec": 3.0,
+                    "text": f"关于{topic[:12]}，为什么直觉总会骗我们？",
+                    "mode": "center_blank",
+                    "drawMode": "blank",
+                    "subject": "纯净舞台微光底色",
+                    "verb": "居中衬线提问轻柔浮现并留出呼吸停顿",
+                    "camera": "静止微呼吸",
+                    "sfxHint": "silent",
+                },
+                {
+                    "index": 2,
+                    "startSec": 3.5,
+                    "endSec": 7.5,
+                    "text": f"先只看眼前的{obj[:12]}。",
+                    "mode": "bottom",
+                    "drawMode": "concrete_action",
+                    "subject": obj,
+                    "verb": f"{anchor}在舞台中央显现，第一颗高亮物体落下并触发清晰碰撞涟漪",
+                    "camera": "1.85x 局部特写锁定关键接触点",
+                    "sfxHint": "click",
+                },
+                {
+                    "index": 3,
+                    "startSec": 7.9,
+                    "endSec": 11.8,
+                    "text": claim[:20] if len(claim) >= 8 else "一次次微小选择开始不断累积。",
+                    "mode": "bottom",
+                    "drawMode": "camera_zoom",
+                    "subject": obj,
+                    "verb": "更多粒子沿结构连续运动并叠加出可见分布轮廓",
+                    "camera": "从 1.85x 平滑拉远至 1.0x 全景",
+                    "sfxHint": "riser",
+                },
+                {
+                    "index": 4,
+                    "startSec": 14.4,
+                    "endSec": 17.6,
+                    "text": "混乱背后，秩序其实早已写好。",
+                    "mode": "bottom",
+                    "drawMode": "curve_reveal",
+                    "subject": f"{obj}与高亮包络曲线",
+                    "verb": "经过 2.6s 无字幕纯画演进后，金色曲线沿轮廓平滑显影定格",
+                    "camera": "1.0x 全景稳态定格",
+                    "sfxHint": "reveal",
+                },
+            ]
+            dur = 18.2
+        elif idx == target - 1:
+            subs = [
+                {
+                    "index": 1,
+                    "startSec": 0.3,
+                    "endSec": 4.2,
+                    "text": f"回到最初的{obj[:10]}，全局答案已清晰。",
+                    "mode": "bottom",
+                    "drawMode": "mass_simulation",
+                    "subject": obj,
+                    "verb": "完整物理结构全速收敛至最终稳态形态",
+                    "camera": "1.15x 缓慢拉远至 0.95x 全局俯瞰",
+                    "sfxHint": "riser",
+                },
+                {
+                    "index": 2,
+                    "startSec": 4.6,
+                    "endSec": 8.6,
+                    "text": claim[:20] if len(claim) >= 8 else "抓住决定性的那一层变量即可。",
+                    "mode": "bottom",
+                    "drawMode": "curve_reveal",
+                    "subject": f"{obj}核心边界线",
+                    "verb": "主曲线与关键拐点发亮收束",
+                    "camera": "稳态推进",
+                    "sfxHint": "reveal",
+                },
+                {
+                    "index": 3,
+                    "startSec": 11.2,
+                    "endSec": 14.4,
+                    "text": f"看懂{topic[:12]}，只需记住这一幕。",
+                    "mode": "center_blank",
+                    "drawMode": "blank",
+                    "subject": "纯底微光余韵",
+                    "verb": "物体渐隐，居中衬线收尾句落地定格",
+                    "camera": "静止收束",
+                    "sfxHint": "bass_drop",
+                },
+            ]
+            dur = 15.0
+        else:
+            subs = [
+                {
+                    "index": 1,
+                    "startSec": 0.3,
+                    "endSec": 4.2,
+                    "text": f"如果改变{obj[:10]}里的一个条件呢？",
+                    "mode": "bottom",
+                    "drawMode": "split_experiment",
+                    "subject": obj,
+                    "verb": "舞台左右同时展开对照实验，左侧保持原态、右侧注入变量",
+                    "camera": "1.0x 居中全景",
+                    "sfxHint": "whoosh",
+                },
+                {
+                    "index": 2,
+                    "startSec": 4.6,
+                    "endSec": 8.8,
+                    "text": claim[:20] if len(claim) >= 8 else "微小差异会被结构迅速放大。",
+                    "mode": "bottom",
+                    "drawMode": "mass_simulation",
+                    "subject": obj,
+                    "verb": "两侧轨迹分化越来越大，关键差值以发光路径高亮",
+                    "camera": "平滑推至 1.25x 聚焦分化区",
+                    "sfxHint": "click",
+                },
+                {
+                    "index": 3,
+                    "startSec": 11.4,
+                    "endSec": 14.8,
+                    "text": "这才是表象之下真正的杠杆。",
+                    "mode": "bottom",
+                    "drawMode": "curve_reveal",
+                    "subject": f"{obj}收敛轨迹",
+                    "verb": "经过 2.6s 纯画面演化后，结果曲线高亮成型",
+                    "camera": "1.25x 缓拉回 1.0x",
+                    "sfxHint": "reveal",
+                },
+            ]
+            dur = 15.4
+
+        sample_times = compute_cinema_sample_times(subs, dur)
+        raw_cite = str(fact.get("citation") or "").strip()[:32]
+        if raw_cite == verify_tag:
+            raw_cite = ""
+        segments.append(
+            {
+                "sceneOrder": idx + 1,
+                "shotType": _default_shot_type(idx, target),
+                "cameraMove": "pull_out" if idx == 0 else ("push_in" if idx == 1 else "steady_pulse"),
+                "drawMode": subs[1]["drawMode"] if len(subs) > 1 else "concrete_action",
+                "stepTag": f"PART {idx + 1:02d}",
+                "badge": f"第 {idx + 1} 段 · 连续镜头",
+                "keyword": str(metaphor.get("concept") or f"段落 {idx + 1}")[:24],
+                "narration": " ".join(s["text"] for s in subs if s.get("text"))[:120],
+                "visualIntent": f"统一舞台：{obj}（{anchor}），段内连续运镜演绎 {len(subs)} 句字幕动作",
+                "transitionHint": "段首尾 0.35s 柔和黑场淡入淡出",
+                "durationSec": dur,
+                "subtitles": subs,
+                "sampleTimes": sample_times,
+                "evidenceIds": list(fact.get("evidenceIds") or []),
+                "citation": raw_cite,
+                "factVerificationTag": verify_tag,
+                "beatCount": max(8, int(round(dur * 2))),
+            }
+        )
+    return segments
+
+
 def _build_deterministic_scenes(
     *,
     topic: str,
@@ -72,15 +384,16 @@ def _build_deterministic_scenes(
     audio_mode: str,
     scene_count: int,
 ) -> list[dict[str, Any]]:
+    """Legacy V2 9:16 deterministic storyboard fallback."""
     scenes: list[dict[str, Any]] = []
     target = max(3, min(8, scene_count or max(3, min(5, len(facts) + 1))))
 
-    # Scene 1: Hook
     scenes.append(
         {
             "sceneOrder": 1,
             "shotType": "hook_title",
             "cameraMove": "push_in",
+            "drawMode": "concrete_action",
             "stepTag": "OPENING HOOK",
             "badge": "01 · 开篇钩子",
             "keyword": topic[:22],
@@ -91,6 +404,8 @@ def _build_deterministic_scenes(
             "citation": facts[0].get("citation", "") if facts else "",
             "factVerificationTag": facts[0].get("verificationTag", "公开通识/待核实") if facts else "公开通识/待核实",
             "beatCount": 8,
+            "subtitles": [],
+            "sampleTimes": [],
         }
     )
 
@@ -117,6 +432,7 @@ def _build_deterministic_scenes(
                 "sceneOrder": idx + 1,
                 "shotType": _default_shot_type(idx, target),
                 "cameraMove": _default_camera_move(idx),
+                "drawMode": "concrete_action",
                 "stepTag": f"STEP 0{idx + 1}",
                 "badge": badge,
                 "keyword": _extract_keyword(claim, f"要点 {idx}"),
@@ -131,39 +447,379 @@ def _build_deterministic_scenes(
                 "citation": str(fact.get("citation") or ""),
                 "factVerificationTag": str(fact.get("verificationTag") or "公开通识/待核实"),
                 "beatCount": 8,
+                "subtitles": [],
+                "sampleTimes": [],
             }
         )
 
     return scenes
 
 
+def _run_layer0_facts(state: StoryboardState, rag_retriever: RagRetrieverFn | None = None) -> dict[str, Any]:
+    provider = create_fact_provider(state.get("knowledge_mode"), rag_retriever=rag_retriever)
+    ctx: dict[str, Any] = {
+        "referenceText": state.get("reference_text") or "",
+        "userId": state.get("user_id"),
+    }
+    if state.get("kb_sources") is not None:
+        ctx["kbSources"] = state["kb_sources"]
+    bundle = provider.build_facts(state.get("topic") or "", ctx)
+    if state.get("knowledge_mode") == "KB" and not bundle.facts:
+        raise WorkflowError(
+            "当前工作区知识库无可用资料或未命中相关证据，请先上传资料或改选「独立创作」模式。",
+            status_code=422,
+            code="EMPTY_KNOWLEDGE_BASE",
+            details={"warnings": list(bundle.warnings)},
+        )
+    return bundle.to_dict()
+
+
+def _run_layer1a_concepts(state: StoryboardState) -> StoryboardState:
+    bundle = state["fact_bundle"]
+    facts = bundle.get("facts") or []
+    topic = str(state.get("topic") or "未命名选题")
+    style_name = str(state.get("style_name") or "").strip()
+    explicit_preset = str(state.get("world_preset") or "").strip().lower()
+    llm_config = state.get("llm_config")
+    usage_records = list(state.get("usage_records") or [])
+
+    if llm_config is None:
+        det = _build_deterministic_concepts(
+            topic=topic,
+            facts=facts,
+            style_name=style_name,
+            explicit_preset=explicit_preset,
+        )
+        return {
+            "world_preset": det["worldPreset"],
+            "one_line_thesis": det["oneLineThesis"],
+            "aha_moment": det["ahaMoment"],
+            "visual_bible": det["visualBible"],
+            "concept_metaphors": det["conceptMetaphors"],
+            "usage_records": usage_records,
+        }
+
+    system_prompt = (
+        "你是抖音 #Vibe知识大赏（对标《折叠》《运气的形状》）的科普导演兼视觉总策划。\n"
+        "核心法则：色、字、辉光都是皮；片子好不好，只看观众能不能一眼认出屏上的日常物体、看见它在变、看完讲得出“因为……所以……”。\n\n"
+        "请根据选题与事实包，输出严格 JSON：\n"
+        "{\n"
+        "  \"worldPreset\": \"nocturne\" | \"fable\",\n"
+        "  \"oneLineThesis\": \"一句话论点（<=28字）\",\n"
+        "  \"ahaMoment\": \"全片最让观众发出『哦——』的那一幕画面是什么\",\n"
+        "  \"visualBible\": \"贯通全片的核心物理道具、视觉主色与连续演进主线（80-150字）\",\n"
+        "  \"conceptMetaphors\": [\n"
+        "    {\n"
+        "      \"concept\": \"要讲的抽象概念\",\n"
+        "      \"everydayMetaphor\": \"外行一眼认得的日常具象物体（禁止点、线、圈、方块、卡片、流程图）\",\n"
+        "      \"visualAnchor\": \"它在屏幕上的具体结构特征\",\n"
+        "      \"whyItClicks\": \"为什么外行看这个东西动起来就懂了\"\n"
+        "    }\n"
+        "  ]\n"
+        "}\n\n"
+        "选择世界观规则：\n"
+        "- nocturne（夜曲）：科学原理、数学概率、底层机制、工程系统（深午夜石板蓝空间 + 连续大幅缩放镜头 + 发光几何与物理模拟）\n"
+        "- fable（寓言）：心理、行为实验、认知偏差、社会故事（暖米白纸感舞台 + 色块插画道具把实验直接演出来）\n\n"
+        "硬性门槛：\n"
+        "1. 至少 3-6 个核心概念，每个概念的 everydayMetaphor 必须是叫得出日常名字的具体物体（如钢珠与钉板、氨基酸珠链、鸟巢与假蛋、天平与砝码）。\n"
+        "2. 严禁出现“卡片”“对比框”“柱状图卡片”“流程图节点”等 PPT 词汇。\n"
+        "仅输出合法 JSON，不要任何解释文字。"
+    )
+    user_payload = {
+        "topic": topic,
+        "preferredStyle": style_name or "无（由导演自动推荐世界观）",
+        "facts": facts[:8],
+    }
+    client = AsyncLlmClient(llm_config)
+    res = asyncio.run(
+        client.chat(
+            [
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": json.dumps(user_payload, ensure_ascii=False)},
+            ],
+            task_label="video_concepts",
+        )
+    )
+    usage_records.append(
+        {
+            "requestId": res.request_id,
+            "provider": res.provider,
+            "model": res.model,
+            "status": "success",
+            "promptTokens": res.usage.get("prompt_tokens", 0),
+            "completionTokens": res.usage.get("completion_tokens", 0),
+            "totalTokens": res.usage.get("total_tokens", 0),
+            "estimatedCny": res.estimated_cny,
+            "latencyMs": res.latency_ms,
+            "taskLabel": "video_concepts",
+        }
+    )
+    raw = re.sub(r"^```(?:json)?\s*", "", res.content.strip()).rstrip("`").strip()
+    try:
+        parsed = json.loads(raw)
+    except Exception as exc:
+        raise WorkflowError(
+            f"模型返回的概念隐喻 JSON 无法解析，请重试。（摘要：{raw[:120]}）",
+            status_code=502,
+            code="CONCEPTS_PARSE_ERROR",
+            usage_records=usage_records,
+        ) from exc
+
+    raw_preset = str(parsed.get("worldPreset") or "").strip().lower()
+    world_preset = raw_preset if raw_preset in ("nocturne", "fable") else _infer_world_preset(topic, style_name, explicit_preset)
+    metaphors_raw = parsed.get("conceptMetaphors") if isinstance(parsed, dict) else []
+    metaphors: list[dict[str, Any]] = []
+    if isinstance(metaphors_raw, list):
+        for m in metaphors_raw[:6]:
+            if not isinstance(m, dict):
+                continue
+            metaphors.append(
+                {
+                    "concept": str(m.get("concept") or "")[:40],
+                    "everydayMetaphor": str(m.get("everydayMetaphor") or "")[:60],
+                    "visualAnchor": str(m.get("visualAnchor") or "")[:100],
+                    "whyItClicks": str(m.get("whyItClicks") or "")[:120],
+                }
+            )
+    if not metaphors:
+        metaphors = _build_deterministic_concepts(topic=topic, facts=facts, style_name=style_name)["conceptMetaphors"]
+
+    return {
+        "world_preset": world_preset,
+        "one_line_thesis": str(parsed.get("oneLineThesis") or "")[:60],
+        "aha_moment": str(parsed.get("ahaMoment") or "")[:140],
+        "visual_bible": str(parsed.get("visualBible") or "")[:300],
+        "concept_metaphors": metaphors,
+        "usage_records": usage_records,
+    }
+
+
+def _normalize_cinema_segments(
+    raw_segments: list[Any],
+    *,
+    knowledge_mode: str,
+) -> list[dict[str, Any]]:
+    verify_tag = "知识库证据已关联" if knowledge_mode == "KB" else "公开通识/待核实"
+    normalized: list[dict[str, Any]] = []
+    total_n = min(5, max(1, len(raw_segments)))
+
+    for idx, seg in enumerate(raw_segments[:5], start=1):
+        if not isinstance(seg, dict):
+            continue
+        raw_subs = seg.get("subtitles") or []
+        subs: list[dict[str, Any]] = []
+        cursor = 0.2
+        if isinstance(raw_subs, list):
+            for s_i, s in enumerate(raw_subs[:8], start=1):
+                if not isinstance(s, dict):
+                    continue
+                text = str(s.get("text") or "").strip()[:48]
+                if not text:
+                    continue
+                start_sec = round(max(0.0, float(s.get("startSec", cursor))), 2)
+                end_sec = round(float(s.get("endSec", start_sec + 3.4)), 2)
+                if end_sec <= start_sec + 0.6:
+                    end_sec = round(start_sec + 3.0, 2)
+                raw_draw = str(s.get("drawMode") or "concrete_action").strip().lower()
+                draw_mode = raw_draw if raw_draw in VALID_DRAW_MODES else "concrete_action"
+                raw_mode = str(s.get("mode") or ("center_blank" if draw_mode == "blank" else "bottom")).strip().lower()
+                mode = "center_blank" if raw_mode == "center_blank" else "bottom"
+                subs.append(
+                    {
+                        "index": s_i,
+                        "startSec": start_sec,
+                        "endSec": end_sec,
+                        "text": text,
+                        "mode": mode,
+                        "drawMode": draw_mode,
+                        "subject": str(s.get("subject") or "")[:64],
+                        "verb": str(s.get("verb") or "")[:120],
+                        "camera": str(s.get("camera") or "稳态推进")[:64],
+                        "sfxHint": str(s.get("sfxHint") or "click")[:40],
+                    }
+                )
+                cursor = round(end_sec + 0.4, 2)
+
+        last_end = max((s["endSec"] for s in subs), default=12.0)
+        dur = round(max(10.0, min(32.0, float(seg.get("durationSec") or (last_end + 0.8)))), 2)
+        if dur < last_end + 0.4:
+            dur = round(min(34.0, last_end + 0.6), 2)
+
+        sample_times = compute_cinema_sample_times(subs, dur)
+        dominant_draw = next((s["drawMode"] for s in subs if s["drawMode"] != "blank"), "concrete_action")
+        raw_cite = str(seg.get("citation") or "").strip()[:32]
+        if raw_cite == verify_tag:
+            raw_cite = ""
+
+        normalized.append(
+            {
+                "sceneOrder": idx,
+                "shotType": _default_shot_type(idx - 1, total_n),
+                "cameraMove": "pull_out" if idx == 1 else "push_in",
+                "drawMode": dominant_draw,
+                "stepTag": f"PART {idx:02d}",
+                "badge": f"第 {idx} 段 · 连续镜头",
+                "keyword": str(seg.get("title") or seg.get("keyword") or f"第 {idx} 段")[:24],
+                "narration": " ".join(s["text"] for s in subs)[:120],
+                "visualIntent": str(seg.get("visualStage") or seg.get("visualIntent") or "统一连续舞台")[:220],
+                "transitionHint": "段首尾 0.35s 柔和黑场淡入淡出",
+                "durationSec": dur,
+                "subtitles": subs,
+                "sampleTimes": sample_times,
+                "evidenceIds": list(seg.get("evidenceIds") or []),
+                "citation": raw_cite,
+                "factVerificationTag": verify_tag,
+                "beatCount": max(8, int(round(dur * 2))),
+            }
+        )
+    return normalized
+
+
 def _build_storyboard_graph(rag_retriever: RagRetrieverFn | None = None):
     def layer0_facts(state: StoryboardState) -> StoryboardState:
-        provider = create_fact_provider(state.get("knowledge_mode"), rag_retriever=rag_retriever)
-        ctx: dict[str, Any] = {
-            "referenceText": state.get("reference_text") or "",
-            "userId": state.get("user_id"),
-        }
-        if state.get("kb_sources") is not None:
-            ctx["kbSources"] = state["kb_sources"]
-        bundle = provider.build_facts(state.get("topic") or "", ctx)
-        if state.get("knowledge_mode") == "KB" and not bundle.facts:
-            raise WorkflowError(
-                "当前工作区知识库无可用资料或未命中相关证据，请先上传资料或改选「独立创作」模式。",
-                status_code=422,
-                code="EMPTY_KNOWLEDGE_BASE",
-                details={"warnings": list(bundle.warnings)},
-            )
-        return {"fact_bundle": bundle.to_dict()}
+        return {"fact_bundle": _run_layer0_facts(state, rag_retriever=rag_retriever)}
 
-    def layer1_storyboard(state: StoryboardState) -> StoryboardState:
+    def layer1a_concepts_and_metaphors(state: StoryboardState) -> StoryboardState:
+        if state.get("aspect_ratio") != "16:9":
+            return {}
+        if state.get("concept_metaphors"):
+            return {
+                "world_preset": _infer_world_preset(
+                    str(state.get("topic") or ""),
+                    style_name=str(state.get("style_name") or ""),
+                    explicit=str(state.get("world_preset") or ""),
+                )
+            }
+        return _run_layer1a_concepts(state)
+
+    def layer1b_storyboard(state: StoryboardState) -> StoryboardState:
         bundle = state["fact_bundle"]
         facts = bundle.get("facts") or []
-        audio_mode = state.get("audio_mode") or "beat_sync"
-        scene_count = int(state.get("scene_count") or 4)
+        audio_mode = state.get("audio_mode") or "cinema_sfx"
+        aspect_ratio = state.get("aspect_ratio") or "16:9"
+        scene_count = int(state.get("scene_count") or (3 if aspect_ratio == "16:9" else 4))
         llm_config = state.get("llm_config")
         usage_records = list(state.get("usage_records") or [])
 
+        # --- V3 16:9 Pure-Caption Cinema Mode ---
+        if aspect_ratio == "16:9":
+            world_preset = state.get("world_preset") or _infer_world_preset(
+                str(state.get("topic") or ""),
+                style_name=str(state.get("style_name") or ""),
+            )
+            metaphors = list(state.get("concept_metaphors") or [])
+            visual_bible = str(state.get("visual_bible") or "")
+            if llm_config is None:
+                segments = _build_deterministic_cinema_segments(
+                    topic=str(state.get("topic") or "未命名选题"),
+                    facts=facts,
+                    concept_metaphors=metaphors,
+                    scene_count=scene_count,
+                    knowledge_mode=str(state.get("knowledge_mode") or "NONE"),
+                )
+                return {
+                    "scenes": segments,
+                    "visual_bible": visual_bible,
+                    "world_preset": world_preset,
+                    "usage_records": usage_records,
+                }
+
+            system_prompt = (
+                "你是 16:9 纯无旁白代码知识短片导演。观众读底部一行极简字幕，同时看上方 80% 纯净画面把这句话演出来。\n\n"
+                f"请基于给定的 worldPreset（{world_preset}）与 conceptMetaphors，编写 {max(2, min(5, scene_count))} 个【连续电影段落（segments）】，"
+                "每段时长 14-26 秒，每段内部撑 3-6 句字幕，禁止 3-4 秒就硬切场景。\n\n"
+                "严格输出 JSON：{\"segments\": [...]}\n"
+                "每个 segment 包含：\n"
+                "- segmentOrder (1..N)\n"
+                "- title (段落简短标题，如：单次随机与高尔顿钉板)\n"
+                "- durationSec (14.0 - 26.0)\n"
+                "- visualStage (本段统一舞台与核心物理道具，全段不硬切)\n"
+                "- subtitles (3-6 项，按时间顺序排列)：\n"
+                "  - startSec, endSec (单句停留 2.8-5.0s；全片每 20-30s 必须安排一次 2.5-3.5s 的无字幕纯画面揭晓空档)\n"
+                "  - text (单行极简电影字幕，10-20 个中文字，口语、有画面感)\n"
+                "  - mode (\"center_blank\" 仅用于全片开篇或重大提问留白 | \"bottom\" 底部单行)\n"
+                "  - drawMode (\"blank\" | \"concrete_action\" | \"camera_zoom\" | \"split_experiment\" | \"mass_simulation\" | \"curve_reveal\")\n"
+                "  - subject (屏上可见的具体日常物体)\n"
+                "  - verb (字幕出现后 0.3s 内必须发生的一个具体可见动作；每句只推动画面改变一处)\n"
+                "  - camera (如：2.1x 锁定钉尖特写 → 平滑拉远至 1.0x 全景)\n"
+                "  - sfxHint (事件音效提示：click / riser / reveal / bass_drop / whoosh / silent)\n"
+                "- evidenceIds (字符串数组), citation (出处，无则空串)\n\n"
+                "硬性自查（不满足严禁输出）：\n"
+                "1. \"blank\"（提问、命名、结论故意不画）约占全片句数的 15%-25%。\n"
+                "2. 每一句非 blank 字幕里的核心名词，在 subject 里都能找到对应实体。\n"
+                "3. 严禁出现顶部标题盒、STEP 角标、灰卡片、左右文字对比框。\n"
+                "仅输出合法 JSON，不要任何解释文字。"
+            )
+            user_payload = {
+                "topic": state.get("topic"),
+                "worldPreset": world_preset,
+                "styleName": state.get("style_name") or "",
+                "visualBible": visual_bible,
+                "conceptMetaphors": metaphors,
+                "facts": facts[:8],
+            }
+            client = AsyncLlmClient(llm_config)
+            validation_err_text = ""
+            normalized: list[dict[str, Any]] = []
+            for sb_try in range(2):
+                messages = [
+                    {"role": "system", "content": system_prompt},
+                    {
+                        "role": "user",
+                        "content": json.dumps(user_payload, ensure_ascii=False)
+                        + (f"\n\n上次输出未通过静态校验，请立即修正：{validation_err_text}" if validation_err_text else ""),
+                    },
+                ]
+                res = asyncio.run(client.chat(messages, task_label=f"video_storyboard_try{sb_try + 1}"))
+                usage_records.append(
+                    {
+                        "requestId": res.request_id,
+                        "provider": res.provider,
+                        "model": res.model,
+                        "status": "success",
+                        "promptTokens": res.usage.get("prompt_tokens", 0),
+                        "completionTokens": res.usage.get("completion_tokens", 0),
+                        "totalTokens": res.usage.get("total_tokens", 0),
+                        "estimatedCny": res.estimated_cny,
+                        "latencyMs": res.latency_ms,
+                        "taskLabel": "video_storyboard",
+                    }
+                )
+                raw = re.sub(r"^```(?:json)?\s*", "", res.content.strip()).rstrip("`").strip()
+                try:
+                    parsed = json.loads(raw)
+                except Exception as exc:
+                    raise WorkflowError(
+                        f"模型返回的 16:9 电影分镜 JSON 无法解析，请重试。（摘要：{raw[:120]}）",
+                        status_code=502,
+                        code="STORYBOARD_PARSE_ERROR",
+                        usage_records=usage_records,
+                    ) from exc
+
+                raw_segs = parsed.get("segments") if isinstance(parsed, dict) else parsed
+                if not isinstance(raw_segs, list) or not raw_segs:
+                    raw_segs = parsed.get("scenes") if isinstance(parsed, dict) else []
+                if not isinstance(raw_segs, list) or not raw_segs:
+                    raise WorkflowError(
+                        "模型未返回有效的电影段落分镜，请重试。",
+                        status_code=502,
+                        code="STORYBOARD_EMPTY",
+                        usage_records=usage_records,
+                    )
+                normalized = _normalize_cinema_segments(raw_segs, knowledge_mode=str(state.get("knowledge_mode") or "NONE"))
+                errs = validate_cinema_storyboard(normalized)
+                if not errs:
+                    break
+                validation_err_text = "；".join(errs)
+
+            return {
+                "scenes": normalized,
+                "visual_bible": visual_bible,
+                "world_preset": world_preset,
+                "usage_records": usage_records,
+            }
+
+        # --- Legacy V2 9:16 Portrait Mode ---
         if llm_config is not None:
             style_name = str(state.get("style_name") or "").strip()
             style_meta = state.get("style_meta") or {}
@@ -181,28 +837,16 @@ def _build_storyboard_graph(rag_retriever: RagRetrieverFn | None = None):
                 is_light_style = True
 
             mother_tone = (
-                f"当前所选母版：【寓言 · 暖纸三层视差舞台】（{style_name or '默认暖白纸感'}）——浅暖纸背景 + 远/中/近三层视差舞台 + 色块拼接道具/剪影小剧场。visualBible 与各幕 visualIntent 严禁写成「纯黑空间」或「深空背景」！"
+                f"当前所选母版：【寓言 · 暖纸三层视差舞台】（{style_name or '默认暖白纸感'}）"
                 if is_light_style
-                else f"当前所选母版：【夜曲 · 深邃暗调机制空间】（{style_name or '夜曲暗调电影风'}）——午夜深石板蓝空间 + 聚光灯 + 连续推拉运镜 + 极简发光几何/结构推演。"
+                else f"当前所选母版：【夜曲 · 深邃暗调机制空间】（{style_name or '夜曲暗调电影风'}）"
             )
             system_prompt = (
-                "你是抖音 #Vibe知识大赏（深度对标 HeyChengC/vibe-knowledge-film 电影短片文法）的顶级视觉短视频导演。\n"
+                "你是抖音 #Vibe知识大赏的顶级视觉短视频导演。\n"
                 f"{mother_tone}\n"
-                "核心理念：「观众读底部一行极简电影字幕，同时看屏幕 80% 纯净动画把概念像小电影一样演出来」。严禁做成每幕堆标题框与灰卡片的 PPT！\n"
                 "严格输出 JSON 对象：{\"visualBible\":\"...\",\"scenes\":[...]}\n"
-                "1. visualBible（60-140字）：严格贴合上述母版色调，定义贯通全片的「核心视觉主角、大比例舞台构图（占屏55%+）与演变主线」。\n"
-                "2. scenes 数组每项必须包含：\n"
-                "   - sceneOrder (1..N)\n"
-                "   - shotType：必须从 [\"hook_title\", \"hero_demo\", \"split_compare\", \"data_reveal\", \"finale_punch\"] 选取，相邻两幕禁止重复（第1幕优先 hook_title，末幕优先 finale_punch）\n"
-                "   - cameraMove：从 [\"push_in\", \"pull_out\", \"pan_right\", \"steady_pulse\"] 选取\n"
-                "   - stepTag (简短英文大写标签，如 OPENING HOOK / FOLDING PHYSICS / FINAL TRUTH，≤18字符)\n"
-                "   - badge (如 01 · 开场钩子)\n"
-                "   - keyword (仅用于开场/收尾或分镜列表标识的短标题，4-10个中文字)\n"
-                f"   - narration (音频模式={audio_mode}：beat_sync 时为底部单行极简电影字幕 10-18 字，精炼有力；narrated 时为 24-46 字自然口播)\n"
-                "   - visualIntent (具体大比例舞台演绎动作，要求主体/道具/剪影占画幅宽度 55%-72%，严禁写“顶部大标题+灰卡片”)\n"
-                "   - transitionHint (幕内首尾 0.18s 动效衔接)\n"
-                "   - evidenceIds (字符串数组), citation (出处), beatCount (6或8)\n"
-                "仅输出合法 JSON，不要任何解释文字。"
+                "每幕包含 sceneOrder, shotType, cameraMove, stepTag, badge, keyword, narration, visualIntent, transitionHint, evidenceIds, citation, beatCount。\n"
+                "仅输出合法 JSON。"
             )
             user_prompt = json.dumps(
                 {"topic": state.get("topic"), "sceneCount": scene_count, "facts": facts},
@@ -211,10 +855,7 @@ def _build_storyboard_graph(rag_retriever: RagRetrieverFn | None = None):
             client = AsyncLlmClient(llm_config)
             res = asyncio.run(
                 client.chat(
-                    [
-                        {"role": "system", "content": system_prompt},
-                        {"role": "user", "content": user_prompt},
-                    ],
+                    [{"role": "system", "content": system_prompt}, {"role": "user", "content": user_prompt}],
                     task_label="video_storyboard",
                 )
             )
@@ -237,7 +878,7 @@ def _build_storyboard_graph(rag_retriever: RagRetrieverFn | None = None):
                 parsed = json.loads(raw)
             except Exception as exc:
                 raise WorkflowError(
-                    f"模型返回的分镜 JSON 无法解析，请重试或切换更强的模型。（原始摘要：{raw[:120]}）",
+                    f"模型返回的分镜 JSON 无法解析，请重试。（摘要：{raw[:120]}）",
                     status_code=502,
                     code="STORYBOARD_PARSE_ERROR",
                     usage_records=usage_records,
@@ -246,12 +887,7 @@ def _build_storyboard_graph(rag_retriever: RagRetrieverFn | None = None):
             items = parsed.get("scenes") if isinstance(parsed, dict) else parsed
             visual_bible = str(parsed.get("visualBible") or "").strip()[:300] if isinstance(parsed, dict) else ""
             if not isinstance(items, list) or len(items) < 1:
-                raise WorkflowError(
-                    "模型未返回有效的分镜列表，请重试。",
-                    status_code=502,
-                    code="STORYBOARD_EMPTY",
-                    usage_records=usage_records,
-                )
+                raise WorkflowError("模型未返回有效的分镜列表，请重试。", status_code=502, code="STORYBOARD_EMPTY", usage_records=usage_records)
             normalized = []
             total_n = min(8, len(items))
             for i, s in enumerate(items[:8], start=1):
@@ -271,6 +907,7 @@ def _build_storyboard_graph(rag_retriever: RagRetrieverFn | None = None):
                         "sceneOrder": i,
                         "shotType": shot_type,
                         "cameraMove": camera_move,
+                        "drawMode": "concrete_action",
                         "stepTag": str(s.get("stepTag") or f"STEP {i:02d}")[:20].upper(),
                         "badge": str(s.get("badge") or f"0{i} · 分镜")[:16],
                         "keyword": str(s.get("keyword") or _extract_keyword(s.get("narration", "")))[:24],
@@ -281,6 +918,8 @@ def _build_storyboard_graph(rag_retriever: RagRetrieverFn | None = None):
                         "citation": raw_citation,
                         "factVerificationTag": verify_tag,
                         "beatCount": max(4, min(16, int(s.get("beatCount") or 6))),
+                        "subtitles": [],
+                        "sampleTimes": [],
                     }
                 )
             return {"scenes": normalized, "visual_bible": visual_bible, "usage_records": usage_records}
@@ -294,7 +933,7 @@ def _build_storyboard_graph(rag_retriever: RagRetrieverFn | None = None):
         return {"scenes": scenes, "visual_bible": "", "usage_records": usage_records}
 
     def layer2_timing(state: StoryboardState) -> StoryboardState:
-        audio_mode = state.get("audio_mode") or "beat_sync"
+        audio_mode = state.get("audio_mode") or "cinema_sfx"
         bgm = get_bgm_info(state.get("bgm_id"))
         bpm = int(state.get("bgm_bpm") or bgm["bpm"])
         beat_offset_ms = int(state.get("bgm_beat_offset_ms") if state.get("bgm_beat_offset_ms") is not None else bgm["beatOffsetMs"])
@@ -308,10 +947,25 @@ def _build_storyboard_graph(rag_retriever: RagRetrieverFn | None = None):
         timed_scenes: list[dict[str, Any]] = []
         for s in state["scenes"]:
             item = dict(s)
-            if audio_mode == "beat_sync":
-                beat_count = max(4, min(16, int(item.get("beatCount") or 8)))
-                dur_sec = round(beat_count * beat_sec, 3)
-                item["beatCount"] = beat_count
+            subs = item.get("subtitles") or []
+            if audio_mode == "cinema_sfx":
+                max_end = max((float(x.get("endSec", 0.0)) for x in subs if isinstance(x, dict)), default=0.0)
+                dur_sec = round(max(float(item.get("durationSec") or 14.0), max_end + 0.6), 3)
+                item["durationSec"] = dur_sec
+                item["audioDurationMs"] = int(round(dur_sec * 1000))
+                item["beats"] = compute_scene_beats(dur_sec, bpm, beat_offset_ms)
+                item["audioWords"] = []
+                item["audioPath"] = ""
+                if subs:
+                    item["sampleTimes"] = compute_cinema_sample_times(subs, dur_sec)
+            elif audio_mode == "beat_sync":
+                if subs and item.get("durationSec"):
+                    dur_sec = round(float(item["durationSec"]), 3)
+                    item["beatCount"] = max(4, int(round(dur_sec / beat_sec)))
+                else:
+                    beat_count = max(4, min(16, int(item.get("beatCount") or 8)))
+                    dur_sec = round(beat_count * beat_sec, 3)
+                    item["beatCount"] = beat_count
                 item["durationSec"] = dur_sec
                 item["audioDurationMs"] = int(round(dur_sec * 1000))
                 item["beats"] = compute_scene_beats(dur_sec, bpm, beat_offset_ms)
@@ -331,8 +985,6 @@ def _build_storyboard_graph(rag_retriever: RagRetrieverFn | None = None):
                         item["durationSec"] = round(int(meta["durationMs"]) / 1000.0, 3)
                         item["audioWords"] = meta.get("words") or []
                     else:
-                        import asyncio
-
                         tts_res = None
                         for _attempt in range(2):
                             try:
@@ -351,7 +1003,6 @@ def _build_storyboard_graph(rag_retriever: RagRetrieverFn | None = None):
                             item["durationSec"] = round(int(tts_res["durationMs"]) / 1000.0, 3)
                             item["audioWords"] = tts_res["words"]
                         else:
-                            # Graceful deterministic timing estimate if offline
                             est_ms = max(2400, int(len(narration) * 230))
                             item["audioPath"] = ""
                             item["audioDurationMs"] = est_ms
@@ -372,11 +1023,13 @@ def _build_storyboard_graph(rag_retriever: RagRetrieverFn | None = None):
 
     graph = StateGraph(StoryboardState)
     graph.add_node("layer0_facts", layer0_facts)
-    graph.add_node("layer1_storyboard", layer1_storyboard)
+    graph.add_node("layer1a_concepts_and_metaphors", layer1a_concepts_and_metaphors)
+    graph.add_node("layer1b_storyboard", layer1b_storyboard)
     graph.add_node("layer2_timing", layer2_timing)
     graph.add_edge(START, "layer0_facts")
-    graph.add_edge("layer0_facts", "layer1_storyboard")
-    graph.add_edge("layer1_storyboard", "layer2_timing")
+    graph.add_edge("layer0_facts", "layer1a_concepts_and_metaphors")
+    graph.add_edge("layer1a_concepts_and_metaphors", "layer1b_storyboard")
+    graph.add_edge("layer1b_storyboard", "layer2_timing")
     graph.add_edge("layer2_timing", END)
     return graph.compile()
 
@@ -401,10 +1054,25 @@ def refresh_scene_timing(
     bgm_beat_offset_ms: int = 0,
     voice_id: str = "zh-CN-XiaoxiaoNeural",
     synthesize_tts: bool = True,
+    subtitles: list[dict[str, Any]] | None = None,
+    duration_sec: float | None = None,
 ) -> dict[str, Any]:
-    """Recomputes single-scene timing (and re-runs cached edge-tts in narrated mode) after copy/beat edits."""
+    """Recomputes single-scene timing after copy/subtitles/beat edits."""
     bpm = max(40, min(240, int(bgm_bpm or 120)))
     offset_ms = max(0, int(bgm_beat_offset_ms or 0))
+    if audio_mode == "cinema_sfx":
+        subs = list(subtitles or [])
+        max_end = max((float(s.get("endSec", 0.0)) for s in subs if isinstance(s, dict)), default=0.0)
+        dur = round(max(4.0, float(duration_sec or 0.0), max_end + 0.6), 3)
+        return {
+            "beatCount": max(4, int(round(dur * 2))),
+            "durationSec": dur,
+            "audioDurationMs": int(round(dur * 1000)),
+            "beats": compute_scene_beats(dur, bpm, offset_ms),
+            "sampleTimes": compute_cinema_sample_times(subs, dur) if subs else [],
+            "audioWords": [],
+            "audioPath": "",
+        }
     if audio_mode == "beat_sync":
         bc = max(4, min(16, int(beat_count or 8)))
         dur_sec = round(bc * (60.0 / bpm), 3)
@@ -467,27 +1135,73 @@ def refresh_scene_timing(
     }
 
 
+def run_concepts_pipeline(
+    *,
+    topic: str,
+    knowledge_mode: str,
+    reference_text: str = "",
+    user_id: int | None = None,
+    kb_sources: list[dict[str, Any]] | None = None,
+    style_name: str = "",
+    world_preset: str = "",
+    llm_config: LlmConfig | None = None,
+    rag_retriever: RagRetrieverFn | None = None,
+) -> dict[str, Any]:
+    """Node 0 + Node 1A standalone pipeline for user review/editing of everyday concrete metaphors."""
+    base_state: StoryboardState = {
+        "topic": topic,
+        "knowledge_mode": knowledge_mode,
+        "reference_text": reference_text,
+        "user_id": user_id,
+        "kb_sources": kb_sources,
+        "style_name": style_name,
+        "world_preset": world_preset,
+        "llm_config": llm_config,
+        "usage_records": [],
+    }
+    fact_bundle = _run_layer0_facts(base_state, rag_retriever=rag_retriever)
+    base_state["fact_bundle"] = fact_bundle
+    concepts = _run_layer1a_concepts(base_state)
+    return {
+        "factBundle": fact_bundle,
+        "worldPreset": concepts.get("world_preset", "nocturne"),
+        "oneLineThesis": concepts.get("one_line_thesis", ""),
+        "ahaMoment": concepts.get("aha_moment", ""),
+        "visualBible": concepts.get("visual_bible", ""),
+        "conceptMetaphors": concepts.get("concept_metaphors", []),
+        "usageRecords": concepts.get("usage_records", []),
+    }
+
+
 def run_storyboard_pipeline(
     *,
     topic: str,
     knowledge_mode: str,
-    audio_mode: str = "beat_sync",
+    audio_mode: str = "cinema_sfx",
+    aspect_ratio: str = "16:9",
+    world_preset: str = "",
+    concept_metaphors: list[dict[str, Any]] | None = None,
+    visual_bible: str = "",
     reference_text: str = "",
     user_id: int | None = None,
     kb_sources: list[dict[str, Any]] | None = None,
-    bgm_id: str = "pulse-minimal-120",
+    bgm_id: str = "",
     bgm_bpm: int | None = None,
     bgm_beat_offset_ms: int | None = None,
     voice_id: str = "zh-CN-XiaoxiaoNeural",
-    scene_count: int = 4,
+    scene_count: int = 3,
     synthesize_tts: bool = False,
     style_name: str = "",
     style_meta: dict[str, Any] | None = None,
     llm_config: LlmConfig | None = None,
     rag_retriever: RagRetrieverFn | None = None,
 ) -> dict[str, Any]:
-    if audio_mode not in ("beat_sync", "narrated"):
-        raise WorkflowError("audio_mode 必须为 beat_sync 或 narrated。", status_code=400, code="INVALID_AUDIO_MODE")
+    if audio_mode not in VALID_AUDIO_MODES:
+        raise WorkflowError(
+            "audio_mode 必须为 cinema_sfx、beat_sync 或 narrated。",
+            status_code=400,
+            code="INVALID_AUDIO_MODE",
+        )
     bgm = get_bgm_info(bgm_id)
     compiled = _build_storyboard_graph(rag_retriever=rag_retriever)
     final_state = compiled.invoke(
@@ -495,6 +1209,10 @@ def run_storyboard_pipeline(
             "topic": topic,
             "knowledge_mode": knowledge_mode,
             "audio_mode": audio_mode,
+            "aspect_ratio": aspect_ratio or "16:9",
+            "world_preset": world_preset,
+            "concept_metaphors": list(concept_metaphors or []),
+            "visual_bible": visual_bible,
             "reference_text": reference_text,
             "user_id": user_id,
             "kb_sources": kb_sources,
@@ -512,7 +1230,11 @@ def run_storyboard_pipeline(
     )
     return {
         "factBundle": final_state["fact_bundle"],
+        "worldPreset": final_state.get("world_preset", world_preset or "nocturne"),
+        "oneLineThesis": final_state.get("one_line_thesis", ""),
+        "ahaMoment": final_state.get("aha_moment", ""),
         "visualBible": final_state.get("visual_bible", ""),
+        "conceptMetaphors": final_state.get("concept_metaphors", []),
         "scenes": final_state["scenes"],
         "bgm": {
             "id": bgm["id"],

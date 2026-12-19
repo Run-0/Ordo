@@ -82,12 +82,15 @@ class SkiaRenderClient:
         bpm: int = 120,
         beat_offset_ms: int = 0,
         beats: list[float] | None = None,
-        width: int = 1080,
-        height: int = 1920,
+        width: int = 1920,
+        height: int = 1080,
         style_meta: dict[str, Any] | None = None,
         reserve_subtitle_band: bool = False,
         burn_subtitles: bool = False,
         audio_words: list[dict[str, Any]] | None = None,
+        sample_times: list[float] | None = None,
+        subtitles: list[dict[str, Any]] | None = None,
+        segment_fade_sec: float | None = None,
         output_dir: Path | None = None,
         preview_output_path: Path | None = None,
         preview_fps: int = 30,
@@ -109,11 +112,17 @@ class SkiaRenderClient:
             "previewFps": preview_fps,
             "forcePreview": force_preview,
         }
+        if sample_times:
+            payload["sampleTimes"] = sample_times
+        if subtitles:
+            payload["subtitles"] = subtitles
+        if segment_fade_sec is not None:
+            payload["segmentFadeSec"] = segment_fade_sec
         if output_dir:
             payload["outputDir"] = str(output_dir.resolve())
         if preview_output_path:
             payload["previewOutputPath"] = str(preview_output_path.resolve())
-        timeout = max(45.0, float(duration) * 5.0)
+        timeout = max(60.0, float(duration) * 6.0)
         return self._post_rpc("/internal/render/qc", payload, timeout_sec=timeout)
 
     def render_scene(
@@ -126,12 +135,14 @@ class SkiaRenderClient:
         bpm: int = 120,
         beat_offset_ms: int = 0,
         beats: list[float] | None = None,
-        width: int = 1080,
-        height: int = 1920,
+        width: int = 1920,
+        height: int = 1080,
         style_meta: dict[str, Any] | None = None,
         reserve_subtitle_band: bool = False,
         burn_subtitles: bool = False,
         audio_words: list[dict[str, Any]] | None = None,
+        subtitles: list[dict[str, Any]] | None = None,
+        segment_fade_sec: float | None = None,
     ) -> dict[str, Any]:
         payload: dict[str, Any] = {
             "mode": "render",
@@ -149,5 +160,9 @@ class SkiaRenderClient:
             "audioWords": audio_words or [],
             "outputPath": str(output_path.resolve()),
         }
-        timeout = max(35.0 if fps <= 30 else 75.0, float(duration) * (fps / 5.0))
+        if subtitles:
+            payload["subtitles"] = subtitles
+        if segment_fade_sec is not None:
+            payload["segmentFadeSec"] = segment_fade_sec
+        timeout = max(60.0 if fps <= 30 else 120.0, float(duration) * (fps / 4.0))
         return self._post_rpc("/internal/render/scene", payload, timeout_sec=timeout)

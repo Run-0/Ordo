@@ -18,7 +18,7 @@ import java.util.Map;
 public class PythonVideoClient {
 
     private static final int DEFAULT_TIMEOUT_MS = 60_000;
-    private static final int RENDER_TIMEOUT_MS = 120_000;
+    private static final int RENDER_TIMEOUT_MS = 240_000;
     private static final TypeReference<Map<String, Object>> MAP_TYPE = new TypeReference<>() {};
 
     private final WebClient webClient;
@@ -45,6 +45,10 @@ public class PythonVideoClient {
 
     public Map<String, Object> previewStyle(Map<String, Object> payload, String traceId) {
         return postJson("/internal/video/styles/preview", payload, traceId, RENDER_TIMEOUT_MS);
+    }
+
+    public Map<String, Object> generateConcepts(Map<String, Object> payload, String traceId) {
+        return postJson("/internal/video/concepts", payload, traceId, DEFAULT_TIMEOUT_MS);
     }
 
     public Map<String, Object> generateStoryboard(Map<String, Object> payload, String traceId) {
