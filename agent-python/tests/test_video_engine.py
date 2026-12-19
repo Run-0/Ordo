@@ -305,15 +305,14 @@ def test_llm_client_video_code_token_cap_guardrail():
         asyncio.run(client.chat([{"role": "user", "content": "hi"}], task_label="draft", max_output_tokens=3200))
     assert exc1.value.status_code == 400
 
-    # Video codegen task requesting > 6144 must also be rejected
-    with pytest.raises(LlmError) as exc2:
-        asyncio.run(client.chat([{"role": "user", "content": "hi"}], task_label="video_scene_code_try1", max_output_tokens=8192))
-    assert exc2.value.status_code == 400
+    # Video codegen task omits max_tokens by default and allows explicit positive values
+    res_unbounded = asyncio.run(client.chat([{"role": "user", "content": "hi"}], task_label="video_scene_code_try1"))
+    assert res_unbounded.content == "ok"
+    assert "max_tokens" not in captured_payloads[-1]
 
-    # Video codegen task requesting 6144 is allowed
-    res = asyncio.run(client.chat([{"role": "user", "content": "hi"}], task_label="video_scene_code_try1", max_output_tokens=6144))
+    res = asyncio.run(client.chat([{"role": "user", "content": "hi"}], task_label="video_scene_code_try1", max_output_tokens=8192))
     assert res.content == "ok"
-    assert captured_payloads[-1]["max_tokens"] == 6144
+    assert captured_payloads[-1]["max_tokens"] == 8192
 
     # VLM QC task allows image payload > 12KB while still enforcing 12KB text limit
     big_b64 = "A" * 20_000
@@ -591,7 +590,7 @@ def test_batch1_json_extract_byte_budget_skip_concepts_and_infra_error(tmp_path:
         llm_config=fake_cfg,
     )
     assert all(not t.startswith("video_concepts") for t in seen_tasks)
-    assert any(t.startswith("video_storyboard_try1:4096") for t in seen_tasks)
+    assert any(t.startswith("video_storyboard_try1:None") for t in seen_tasks)
     assert sb_skip["conceptMetaphors"] == []
 
     # 6. Infra RenderWorkerError fails fast with 503 RENDER_WORKER_UNAVAILABLE without retrying LLM
@@ -729,7 +728,7 @@ def test_scene_code_uses_stream_and_strips_think_block(monkeypatch, tmp_path: Pa
         render_client=OkRenderClient(),
         work_dir=tmp_path / "sc_think",
     )
-    assert seen == [("video_scene_code_try1", 6144)]
+    assert seen == [("video_scene_code_try1", None)]
     assert "<think>" not in out["code"]
     assert "throw new Error" not in out["code"]
     assert "export default" in out["code"]

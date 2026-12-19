@@ -163,28 +163,37 @@ async def test_video_plan_whitelist_and_truncation_diagnostics(caplog):
         ),
         transport=httpx.MockTransport(ok_handler),
     )
-    for task_label in ("video_concepts", "video_storyboard_try1", "video_style_compile"):
+    for task_label in ("video_concepts", "video_storyboard_try1", "video_style_compile", "video_scene_code_try1"):
         await default_client.chat(
             [{"role": "user", "content": "hi"}],
             task_label=task_label,
-            max_output_tokens=MAX_VIDEO_PLAN_OUTPUT_TOKENS,
         )
-        assert seen[-1]["max_tokens"] == MAX_VIDEO_PLAN_OUTPUT_TOKENS
+        assert "max_tokens" not in seen[-1]
         assert "thinking" not in seen[-1]
         assert "enable_thinking" not in seen[-1]
         assert "reasoning_effort" not in seen[-1]
 
-    with pytest.raises(LlmError):
+    # Non-video tasks still strictly enforce MAX_OUTPUT_TOKENS = 1600
+    with pytest.raises(LlmError) as exc_non_video:
         await default_client.chat(
             [{"role": "user", "content": "hi"}],
-            task_label="video_storyboard_try1",
-            max_output_tokens=MAX_VIDEO_PLAN_OUTPUT_TOKENS + 1,
+            task_label="草稿生成",
+            max_output_tokens=MAX_OUTPUT_TOKENS + 1,
         )
+    assert exc_non_video.value.status_code == 400
+
+    # Explicit positive max_output_tokens on video tasks is passed through; <1 is rejected
+    await default_client.chat(
+        [{"role": "user", "content": "hi"}],
+        task_label="video_scene_code_try1",
+        max_output_tokens=8192,
+    )
+    assert seen[-1]["max_tokens"] == 8192
     with pytest.raises(LlmError):
         await default_client.chat(
             [{"role": "user", "content": "hi"}],
             task_label="video_scene_code_try1",
-            max_output_tokens=MAX_VIDEO_CODE_OUTPUT_TOKENS + 1,
+            max_output_tokens=0,
         )
 
     # Truncation error surfaces finish_reason, completion_tokens, max_tokens and logs safe head/tail snippet
@@ -232,10 +241,10 @@ async def test_user_selected_thinking_modes_dialects_timeouts_and_400_hint(caplo
         body = json.loads(request.content.decode("utf-8"))
         seen.append(body)
         if body.get("stream"):
-            if body.get("max_tokens") == 6144 and body.get("model") == "trunc-stream":
+            if body.get("model") == "trunc-stream":
                 sse = (
                     'data: {"choices":[{"delta":{"content":"export default { // partial"},"finish_reason":"length"}],'
-                    '"usage":{"prompt_tokens":100,"completion_tokens":6144,"total_tokens":6244}}\n\n'
+                    '"usage":{"prompt_tokens":100,"completion_tokens":6144,"total_tokens":6244,"completion_tokens_details":{"reasoning_tokens":6144}}}\n\n'
                     'data: [DONE]\n\n'
                 )
             else:
@@ -284,7 +293,39 @@ async def test_user_selected_thinking_modes_dialects_timeouts_and_400_hint(caplo
             ),
             transport=httpx.MockTransport(ok_handler),
         )
-        await client.chat([{"role": "user", "content": "hi"}], task_label="video_storyboard_try1", max_output_tokens=4096)
+        await client.chat([{"role": "user", "content": "hi"}], task_label="video_storyboard_try1")
+        payload = seen[-1]
+        assert "max_tokens" not in payload
+        for k in ("enable_thinking", "thinking", "reasoning_effort"):
+            if k == expected_key:
+                assert payload[k] == expected_val
+            else:
+                assert k not in payload
+
+    # Fallback inference by official base_url when stored thinking_dialect is 'none'
+    fallback_cases = (
+        ("https://ws-abc123.cn-beijing.maas.aliyuncs.com/compatible-mode/v1", "enable_thinking", False),
+        ("https://dashscope.aliyuncs.com/compatible-mode/v1", "enable_thinking", False),
+        ("https://dashscope-intl.aliyuncs.com/compatible-mode/v1", "enable_thinking", False),
+        ("https://api.deepseek.com/v1", "thinking", {"type": "disabled"}),
+        ("https://api.openai.com/v1", "reasoning_effort", "none"),
+        ("https://evil.example.com/dashscope.aliyuncs.com/v1", None, None),
+    )
+    for url, expected_key, expected_val in fallback_cases:
+        fb_client = AsyncLlmClient(
+            LlmConfig(
+                provider_id="custom-any",
+                provider_name="AnyProvider",
+                base_url=url,
+                model="qwen4-max",
+                api_key="sk-test",
+                check_balance=False,
+                thinking_mode="off",
+                thinking_dialect="none",
+            ),
+            transport=httpx.MockTransport(ok_handler),
+        )
+        await fb_client.chat([{"role": "user", "content": "hi"}], task_label="video_storyboard_try1")
         payload = seen[-1]
         for k in ("enable_thinking", "thinking", "reasoning_effort"):
             if k == expected_key:
@@ -292,7 +333,7 @@ async def test_user_selected_thinking_modes_dialects_timeouts_and_400_hint(caplo
             else:
                 assert k not in payload
 
-    # Streaming path honors thinking_mode + thinking_dialect AND task-whitelisted max_output_tokens
+    # Streaming path honors thinking_mode + thinking_dialect AND omits max_tokens for video_* tasks
     for mode, dialect, expected_key, expected_val in (
         ("off", "dashscope", "enable_thinking", False),
         ("on", "deepseek_object", "thinking", {"type": "enabled"}),
@@ -314,12 +355,11 @@ async def test_user_selected_thinking_modes_dialects_timeouts_and_400_hint(caplo
         await stream_client.chat_stream(
             [{"role": "user", "content": "hi"}],
             task_label="video_scene_code_try1",
-            max_output_tokens=MAX_VIDEO_CODE_OUTPUT_TOKENS,
         )
-        assert seen[-1]["max_tokens"] == MAX_VIDEO_CODE_OUTPUT_TOKENS
+        assert "max_tokens" not in seen[-1]
         assert seen[-1][expected_key] == expected_val
 
-    # Streaming rejects unauthorized max_output_tokens and reports truncation diagnostics
+    # Streaming still rejects non-video > 1600 and reports unbounded + reasoning-exhausted diagnostics
     bad_stream_client = AsyncLlmClient(
         LlmConfig(
             provider_id="custom-any",
@@ -342,11 +382,12 @@ async def test_user_selected_thinking_modes_dialects_timeouts_and_400_hint(caplo
             await bad_stream_client.chat_stream(
                 [{"role": "user", "content": "hi"}],
                 task_label="video_scene_code_try1",
-                max_output_tokens=MAX_VIDEO_CODE_OUTPUT_TOKENS,
             )
     assert "finish_reason=length" in exc_st.value.message
     assert "completion_tokens=6144" in exc_st.value.message
-    assert f"max_tokens={MAX_VIDEO_CODE_OUTPUT_TOKENS}" in exc_st.value.message
+    assert "reasoning_tokens=6144" in exc_st.value.message
+    assert "max_tokens=unbounded" in exc_st.value.message
+    assert "深度思考耗尽了输出上限" in exc_st.value.message
     assert any("llm_stream_truncated" in rec.message for rec in caplog.records)
 
     # HTTP 400 referencing thinking param adds user-friendly fallback hint
@@ -402,6 +443,7 @@ async def test_user_selected_thinking_modes_dialects_timeouts_and_400_hint(caplo
         await trunc_client.chat(
             [{"role": "user", "content": "hi"}],
             task_label="video_storyboard_try1",
-            max_output_tokens=4096,
         )
     assert "reasoning_tokens=4096" in exc_rt.value.message
+    assert "max_tokens=unbounded" in exc_rt.value.message
+    assert "深度思考耗尽了输出上限" in exc_rt.value.message

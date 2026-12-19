@@ -218,7 +218,7 @@ public class ConnectionService {
                 provider, preset.name(), "Custom".equals(provider), preset.noKeyNeeded(),
                 baseUrl, preset.keyLink(), mergedModels, null, encrypted, keyHint, verifiedAt,
                 PresetProviders.defaultThinkingModeForPreset(provider),
-                PresetProviders.defaultThinkingDialectForPreset(provider)
+                PresetProviders.inferThinkingDialect(provider, baseUrl)
         );
         repository.upsertProvider(userId, row);
         repository.upsertUserMeta(userId, META_ACTIVE_PROVIDER, provider);
@@ -341,6 +341,14 @@ public class ConnectionService {
         }
         if (hasThinkingDialect) {
             entry.thinkingDialect = explicitThinkingDialect != null ? explicitThinkingDialect : PresetProviders.DIALECT_NONE;
+        }
+        if ((isNewCustom && !hasThinkingDialect)
+                || (PresetProviders.DIALECT_NONE.equals(entry.thinkingDialect)
+                    && !PresetProviders.THINKING_DEFAULT.equals(entry.thinkingMode))) {
+            String inferred = PresetProviders.inferThinkingDialect(entry.id, cleanUrl);
+            if (!PresetProviders.DIALECT_NONE.equals(inferred)) {
+                entry.thinkingDialect = inferred;
+            }
         }
         if (!isDraftCustom) {
             entry.verifiedAt = Instant.now().toString();

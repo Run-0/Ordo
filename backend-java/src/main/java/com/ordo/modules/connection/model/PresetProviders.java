@@ -3,10 +3,12 @@ package com.ordo.modules.connection.model;
 import com.ordo.common.ApiException;
 import org.springframework.http.HttpStatus;
 
+import java.net.URI;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.regex.Pattern;
@@ -196,6 +198,47 @@ public final class PresetProviders {
             return DIALECT_OPENAI_EFFORT;
         }
         return DIALECT_NONE;
+    }
+
+    public static String inferThinkingDialect(String providerId, String baseUrl) {
+        String byPreset = defaultThinkingDialectForPreset(providerId);
+        if (!DIALECT_NONE.equals(byPreset)) {
+            return byPreset;
+        }
+        String raw = baseUrl == null ? "" : baseUrl.trim();
+        if (raw.isEmpty()) {
+            return DIALECT_NONE;
+        }
+        String host;
+        try {
+            URI uri = URI.create(raw);
+            host = uri.getHost() == null ? "" : uri.getHost().toLowerCase(Locale.ROOT);
+        } catch (IllegalArgumentException ex) {
+            return DIALECT_NONE;
+        }
+        if (host.isEmpty()) {
+            return DIALECT_NONE;
+        }
+        if (matchesHost(host, "dashscope.aliyuncs.com")
+                || matchesHost(host, "dashscope-intl.aliyuncs.com")
+                || matchesHost(host, "maas.aliyuncs.com")) {
+            return DIALECT_DASHSCOPE;
+        }
+        if (matchesHost(host, "api.deepseek.com")
+                || host.endsWith(".deepseek.com")
+                || matchesHost(host, "volces.com")
+                || matchesHost(host, "bigmodel.cn")
+                || matchesHost(host, "xiaomimimo.com")) {
+            return DIALECT_DEEPSEEK_OBJECT;
+        }
+        if (matchesHost(host, "api.openai.com")) {
+            return DIALECT_OPENAI_EFFORT;
+        }
+        return DIALECT_NONE;
+    }
+
+    private static boolean matchesHost(String host, String domain) {
+        return host.equals(domain) || host.endsWith("." + domain);
     }
 
     public static String normalizeThinkingMode(String raw, String fallback) {

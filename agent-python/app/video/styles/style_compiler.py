@@ -189,7 +189,6 @@ def compile_style_spec(
                     {"role": "user", "content": user_prompt},
                 ],
                 task_label="video_style_compile",
-                max_output_tokens=3_072,
             )
         )
         parsed = extract_json_object(res.content)

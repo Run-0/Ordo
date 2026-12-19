@@ -193,10 +193,11 @@
                   v-model:value="aiForm.thinkingMode"
                   :options="thinkingModeOptions"
                   :disabled="wb.busy.value"
+                  @update:value="onThinkingModeChange"
                 />
                 <div v-if="aiForm.thinkingMode !== 'default'" style="margin-top:8px;">
                   <label for="ai-thinking-dialect-select" class="muted-label" style="display:block;font-size:12px;margin-bottom:4px;">
-                    {{ wb.l('协议方言（预设已自动匹配）', 'Protocol Dialect (auto-matched for presets)') }}
+                    {{ wb.l('协议方言（预设与官方域名已自动匹配）', 'Protocol Dialect (auto-matched for presets & official hosts)') }}
                   </label>
                   <n-select
                     id="ai-thinking-dialect-select"
@@ -205,6 +206,16 @@
                     :options="thinkingDialectOptions"
                     :disabled="wb.busy.value"
                   />
+                  <p
+                    v-if="aiForm.thinkingDialect === 'none'"
+                    id="ai-thinking-dialect-warning"
+                    style="margin:6px 0 0;font-size:12px;line-height:1.5;color:#d97706;font-weight:500;"
+                  >
+                    {{ wb.l(
+                      '当前协议方言为「不发送参数」，开启/关闭思考不会生效；请根据服务商协议选择对应方言。',
+                      'Protocol dialect is set to "Send nothing", so toggling thinking has no effect. Please select your provider dialect.'
+                    ) }}
+                  </p>
                 </div>
                 <p class="muted-label" style="margin-top:4px;font-size:12px;line-height:1.5;">
                   {{ wb.l(
@@ -374,6 +385,61 @@ function defaultThinkingDialectForPreset(id) {
   if (id === 'DeepSeek' || id === 'MiMo' || id === 'Zhipu' || id === 'Doubao') return 'deepseek_object';
   if (id === 'OpenAI') return 'openai_effort';
   return 'none';
+}
+
+function matchesHostDomain(host, domain) {
+  return host === domain || host.endsWith(`.${domain}`);
+}
+
+function inferThinkingDialect(id, baseUrl = '') {
+  const byPreset = defaultThinkingDialectForPreset(id);
+  if (byPreset !== 'none') return byPreset;
+  const raw = String(baseUrl || '').trim();
+  if (!raw) return 'none';
+  let host = '';
+  try {
+    host = new URL(raw).hostname.toLowerCase();
+  } catch {
+    return 'none';
+  }
+  if (!host) return 'none';
+  if (
+    matchesHostDomain(host, 'dashscope.aliyuncs.com')
+    || matchesHostDomain(host, 'dashscope-intl.aliyuncs.com')
+    || matchesHostDomain(host, 'maas.aliyuncs.com')
+  ) {
+    return 'dashscope';
+  }
+  if (
+    matchesHostDomain(host, 'api.deepseek.com')
+    || host.endsWith('.deepseek.com')
+    || matchesHostDomain(host, 'volces.com')
+    || matchesHostDomain(host, 'bigmodel.cn')
+    || matchesHostDomain(host, 'xiaomimimo.com')
+  ) {
+    return 'deepseek_object';
+  }
+  if (matchesHostDomain(host, 'api.openai.com')) {
+    return 'openai_effort';
+  }
+  return 'none';
+}
+
+function resolveInitialThinkingDialect(provider) {
+  const rawDialect = provider?.thinkingDialect || 'none';
+  if (rawDialect !== 'none') return rawDialect;
+  const inferred = inferThinkingDialect(provider?.id, provider?.baseUrl);
+  return inferred !== 'none' ? inferred : 'none';
+}
+
+function onThinkingModeChange(nextMode) {
+  aiForm.thinkingMode = nextMode;
+  if (nextMode !== 'default' && (!aiForm.thinkingDialect || aiForm.thinkingDialect === 'none')) {
+    const inferred = inferThinkingDialect(currentProvider.value?.id, aiForm.baseUrl);
+    if (inferred !== 'none') {
+      aiForm.thinkingDialect = inferred;
+    }
+  }
 }
 
 const aiForm = reactive({
@@ -602,7 +668,7 @@ function syncAiFromStatus() {
     selectedProviderId.value = match.id;
     aiForm.baseUrl = match.baseUrl || '';
     aiForm.thinkingMode = match.thinkingMode || 'default';
-    aiForm.thinkingDialect = match.thinkingDialect || defaultThinkingDialectForPreset(match.id);
+    aiForm.thinkingDialect = resolveInitialThinkingDialect(match);
     syncModelsDraftFromProvider(match);
   }
   syncGuardFromSummary(data?.usageSummary);
@@ -672,7 +738,7 @@ function onProviderChange(nextId) {
   aiForm.baseUrl = found?.baseUrl || '';
   aiForm.apiKey = '';
   aiForm.thinkingMode = found?.thinkingMode || 'default';
-  aiForm.thinkingDialect = found?.thinkingDialect || defaultThinkingDialectForPreset(nextId);
+  aiForm.thinkingDialect = resolveInitialThinkingDialect(found || { id: nextId, baseUrl: '' });
   modelPopoverOpen.value = false;
   modelSearchQuery.value = '';
   customModelInput.value = '';
@@ -920,7 +986,7 @@ function submitProvider(syncModels = true, activate = false, mode = syncModels ?
         syncModels,
         activate,
         thinkingMode: aiForm.thinkingMode || 'default',
-        thinkingDialect: aiForm.thinkingDialect || defaultThinkingDialectForPreset(cur.id),
+        thinkingDialect: aiForm.thinkingDialect || inferThinkingDialect(cur.id, aiForm.baseUrl),
       };
       if (modelSelectionDirty.value || (!syncModels && catalogModelsDraft.value.length)) {
         payload.models = catalogModelsDraft.value;
@@ -939,7 +1005,7 @@ function submitProvider(syncModels = true, activate = false, mode = syncModels ?
       const updatedProvider = res?.providers?.find(p => p.id === (res.savedProviderId || cur.id));
       if (updatedProvider) {
         aiForm.thinkingMode = updatedProvider.thinkingMode || aiForm.thinkingMode || 'default';
-        aiForm.thinkingDialect = updatedProvider.thinkingDialect || aiForm.thinkingDialect || defaultThinkingDialectForPreset(cur.id);
+        aiForm.thinkingDialect = updatedProvider.thinkingDialect || aiForm.thinkingDialect || inferThinkingDialect(cur.id, aiForm.baseUrl);
         syncModelsDraftFromProvider(updatedProvider, { force: true });
       }
 

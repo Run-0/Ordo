@@ -706,7 +706,6 @@ def _run_layer1a_concepts(state: StoryboardState) -> StoryboardState:
             client.chat(
                 concepts_msgs,
                 task_label="video_concepts",
-                max_output_tokens=3_072,
             )
         )
     except WorkflowError as exc:
@@ -946,7 +945,6 @@ def _build_storyboard_graph(rag_retriever: RagRetrieverFn | None = None):
                         client.chat(
                             messages,
                             task_label=f"video_storyboard_try{sb_try + 1}",
-                            max_output_tokens=4_096,
                         )
                     )
                 except WorkflowError as exc:
@@ -1041,7 +1039,6 @@ def _build_storyboard_graph(rag_retriever: RagRetrieverFn | None = None):
                     client.chat(
                         v2_messages,
                         task_label="video_storyboard",
-                        max_output_tokens=4_096,
                     )
                 )
             except WorkflowError as exc:

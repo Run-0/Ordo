@@ -6,22 +6,21 @@
 
 ## 1. 当前基线与已完成成果
 
-- **仓库状态**：`main` 分支（前次提交 `8308655` 完成 V9 服务商级 `thinkingMode` 与 16:9 提示词精简）；本轮完成 **Part 1–3：样片流式防超时 + `V10` 协议方言/三态开关解耦 + 剥离 `<think>` + 4 步进度条横排修复** 并推送至 GitHub，等待真实模型 E2E 验收。
+- **仓库状态**：`main` 分支（前次提交 `28f725d` 完成流式防超时、`V10` 协议方言/三态解耦与进度条横排修复）；本轮完成 **Part 1（`video_*` 解除输出 `max_tokens` 硬上限）+ Part 2（Java/Vue/Python 三端按域名自动识别自定义渠道 `thinkingDialect`，含百炼 `*.maas.aliyuncs.com`）** 并推送至 GitHub，等待真实模型 E2E 验收。
 - **核心架构**：前端 Vue 3 + Naive UI → `backend-java`（Spring Boot 3.4.3 / JDK 17 / Flyway `V1`–`V10`，`:8080`）→ `agent-python`（FastAPI / LangGraph / Python 3.12 / RAG / TTS / 视频编排，`:8001`）→ `render-worker-node`（Node 22 + `@napi-rs/canvas` 原生 Skia + FFmpeg `rawvideo` 管道，`:8002`）。
-- **本轮新增要点（基于 `8308655`）**：
-  - **Part 1（超时与流式防超时）**：`client.py` 新增 `_resolve_allowed_max_tokens` 与 `_resolve_timeout_sec`（`video_scene_code*` ≥ `180s`、分镜/概念/风格或开启思考/推理模型 ≥ `120s`、默认 `65s`），`_build_client(..., stream_mode=True)` 区分连接/分块读取超时；`chat_stream()` 支持任务白名单 `max_output_tokens` 及截断脱敏 `head`/`tail` 日志；`scene_code_graph.py` 切用 `chat_stream(..., max_output_tokens=6144)` 并在提取 JS 前剥离 `<think>...</think>`。
-  - **Part 2（`V10` 协议方言 + 三态开关）**：新增 `V10__provider_thinking_dialect_and_mode.sql`，拆分 `thinking_dialect`（`none`/`dashscope`/`deepseek_object`/`openai_effort`）与 `thinking_mode`（`default`/`off`/`on`，全部预设统一默认 `default` 避免跨模型 400）；预设自动匹配方言（`Qwen→dashscope`、`DeepSeek/MiMo/Zhipu/Doubao→deepseek_object`、`OpenAI→openai_effort`）；透传 Java（`PresetProviders`/`Connection*`/`VideoService`/`Ai*Service`）→ Python（`client.py`/`video/router.py`/`workflows/router.py`）；`_PURE_REASONING_MODEL_RE` 防纯推理模型误传关闭参数；HTTP 400 命中思考参数时追加切回「跟随模型默认」提示；`SettingsAiPane.vue` 改为三态下拉 + 条件展开方言下拉。
-  - **Part 3（UI 布局修复）**：`VideoPage.vue` `.vp-stepper` 增加 `flex-direction: row; justify-content: center;`，修复被 `.ios-card` 覆写导致 4 步竖排的问题。
-- **前轮基线要点**：Batch 1–3（`9e531b4`：`4096`/`6144` 上限白名单、`extract_json_object`、`<=11,200B` 分级裁剪、`skipConcepts: true`、`is_infra_error` `503`、字幕带检测与自适应缩字、音效与临时目录清理）与 `V9` 截断安全摘要日志（`8308655`）。
+- **本轮新增要点（基于 `28f725d`）**：
+  - **Part 1（`video_*` 放开输出上限）**：`client.py` 新增 `_is_unbounded_video_task()`，对 `video_*` 任务默认不传 `max_tokens`（显式正整数透传，`< 1` 拦截）；非视频接口严守 `MAX_OUTPUT_TOKENS = 1_600`、`12000` 字节请求上限、并发锁、每日预算与 0 自动重试；截断日志与报错显示 `max_tokens=unbounded`，且 `reasoning_tokens >= 85%` 时追加思考耗尽提示。移除 `scene_code_graph.py`、`storyboard_graph.py`（3 处）、`style_compiler.py` 的硬编码 `max_output_tokens`，同步更新 [AGENTS.md](AGENTS.md) 与 [docs/dev-and-test.md](docs/dev-and-test.md)。
+  - **Part 2（修复自定义渠道思考方言静默失效）**：核查库中 `custom-4f3553a1`（阿里云百炼）实际域名为 `ws-euzedvrwnwoyhez4.cn-beijing.maas.aliyuncs.com` 且原存为 `('off', 'none')`，导致 `_apply_thinking_mode` 静默跳过。已在 `PresetProviders.java`、`ConnectionService.java`、`SettingsAiPane.vue`、`client.py` 三端统一按**主机名精确或子域名匹配**推断方言（覆盖 `dashscope.aliyuncs.com`、`dashscope-intl.aliyuncs.com`、`maas.aliyuncs.com`、`deepseek.com`、`volces.com`、`bigmodel.cn`、`xiaomimimo.com`、`api.openai.com`，防路径伪造）；前端切到开启/关闭思考或打开已存官方域名渠道时自动填充方言，仍为 `none` 时显示橙色警告；Python 运行时遇到 `('off'|'on', 'none')` 亦按 `clean_base_url` 兜底发送对应参数。
+- **前轮基线要点**：`28f725d`（流式 `180s`/`120s` 超时、`chat_stream` 剥离 `<think>`、`V10` 迁移、`.vp-stepper` 横排修复）、`8308655`（`V9` 与 16:9 提示词精简）、`9e531b4`（Batch 1–3）。
 - **最新实测验证证据（均 `¥0` 本地/模拟）**：
-  - 数据库（只读核查）：PG `flyway_schema_history` 最新 **`V10`**（`provider thinking dialect and mode`, `success=True`）；`DeepSeek`/`Zhipu` 为 `(default, deepseek_object)`，自定义 `阿里云百炼` 为 `(default, none)`；`V1`–`V9` 零修改。
-  - `frontend` `npm run build`：**PASS**（`✓ built in 1.05s`）；
-  - `agent-python`：`test_llm_client.py` + `test_step8_streaming.py` + `test_video_engine.py`（补测 `chat_stream` + `<think>` 剥离 + 方言/三态/超时/400 提示）修测试桩后 **26/26 PASS**；`test_workflows_step7.py` **6/6 PASS**；
-  - `backend-java` `.\mvnw.cmd test -B -Dtest=ConnectionServiceTest,VideoServiceTest`：**PASS**（`BUILD SUCCESS`）；
-  - 在线服务：`agent-python`（`:8001`）与 `backend-java`（`:8080`）已重启，`render-worker-node`（`:8002`）在线，`GET /api/health` 全绿、`GET /` 返回 `200`。
+  - `agent-python` `uv run pytest tests/test_llm_client.py tests/test_video_engine.py -q`：**19 passed**（`45.14s`）；覆盖 `video_*` 省略 `max_tokens`、非视频 `>1600` 拦截、域名兜底（含 `maas.aliyuncs.com` 与路径伪造拦截）、`max_tokens=unbounded` 与思考耗尽提示。
+  - `backend-java` `.\mvnw.cmd test -B "-Dtest=ConnectionServiceTest,VideoServiceTest"`：**14/14 passed**（`BUILD SUCCESS`, `31.35s`）；补齐了 `ssrfGuard` mock 透传 stub 与 `inferThinkingDialect` / 保存自动补齐断言。
+  - `frontend` `npm run build`：**PASS**（`✓ built in 1.33s`）。
+  - 在线服务：`agent-python`（`:8001`）与 `backend-java`（`:8080`）已重启，`render-worker-node`（`:8002`）保持在线；`GET /api/health` 返回 `ok: true`（`postgres` `pgvector 1.0.0`、`redis`、`pythonAgent` 均 `up`），`GET /` 返回 HTTP `200`。
+  - 数据库：`flyway_schema_history` 最新仍为 **`V10`**，`V1`–`V10` 零修改。
 - **明确未验证项**：
-  - 真实模型手工验收（阿里云百炼切换多模型不报 400、视频工作台 4 步横排肉眼确认、点击「生成第 1 段 30 秒样片」及全片导出 1080p MP4/SRT）；
-  - 本轮未重跑 Java 全量 123 项、Python 全量及 `render-worker-node` `npm test`（前轮均通过）；`evaluation/ui-check.mjs` 无头浏览器回归与 WSL2 `docker compose up -d --build` 容器化全栈实测待后续执行。
+  - 真实阿里云百炼模型端到端验收（设置页方言自动识别并保存、强制刷新后确认 4 步横排、点「生成第 1 段 30 秒样片」及全片导出 1080p MP4/SRT）；
+  - 本轮未重跑 Java 全量 123 项、Python 全量及 `render-worker-node` `npm test`（前轮均通过）；`evaluation/ui-check.mjs` 无头回归与 WSL2 `docker compose up -d --build` 容器化验收待后续执行。
 
 ---
 
@@ -31,18 +30,18 @@
 - **原生 Skia 渲染服务**：`render-worker-node/`（`server.mjs`, `core/lib.js`, `core/ctx_proxy.js`, `core/readcheck.js`, `core/sandbox_runner.mjs`）
 - **Python 视频引擎**：`agent-python/app/video/`（`facts/`, `styles/`, `audio/`, `workflows/`, `router.py`, `renderer_client.py`）
 - **Java 视频模块**：`backend-java/src/main/java/com/ordo/modules/video/` + `gateway/PythonVideoClient.java` + `db/migration/V3..V10`
-- **前端视频工作台**：`frontend/src/pages/VideoPage.vue` + `frontend/src/composables/useWorkbench.js`
+- **前端视频工作台与设置**：`frontend/src/pages/VideoPage.vue` + `frontend/src/components/settings/SettingsAiPane.vue`
 
 ---
 
 ## 3. 绝对不能违反的反向约束
 
-1. **视频模块红线**：`app/video/facts/` 禁止硬编码导入 `app/rag/`；`knowledgeMode`（`NONE`/`KB`）接口强校验；前端禁止直接执行 LLM JS；`render-worker-node` 严禁接入公网或持有 PG/Redis/OSS 密钥；Token 上限白名单：`video_scene_code*` ≤ `6144`，`video_storyboard*`/`video_concepts*`/`video_style_compile*` ≤ `4096`，其余严守 `1600`；16:9 未放行第 1 段样片前严禁触发第 2..N 段生成。
+1. **视频模块红线**：`app/video/facts/` 禁止硬编码导入 `app/rag/`；`knowledgeMode`（`NONE`/`KB`）接口强校验；前端禁止直接执行 LLM JS；`render-worker-node` 严禁接入公网或持有 PG/Redis/OSS 密钥；非视频接口严守 `MAX_OUTPUT_TOKENS = 1_600`，`video_*` 任务不传 `max_tokens` 上限（由每日预算、并发锁、`12000` 字节请求上限与 0 自动重试保障费用安全）；16:9 未放行第 1 段样片前严禁触发第 2..N 段生成。
 2. **全局既有红线**：严禁篡改已执行的 Flyway `V1`–`V10`；所有 SQL 严格按 `user_id` 隔离；`<n-modal>` 内层根元素不加 `v-if`；未经用户明确授权禁止 `git commit` / `git push`。
 
 ---
 
 ## 4. 下一步待办
 
-1. 在 `http://127.0.0.1:8080` 用真实模型跑通 4 步 E2E 验收（找具象形象 / 跳过形象分镜 / 改字幕出首段 30s 样片与双套 6 帧拼图 / 放行全片与导出 MP4/SRT）。
+1. 访问 `http://127.0.0.1:8080` 按 `Ctrl + F5` 强刷后，在 **设置 → 阿里云百炼** 确认方言自动显示为 `阿里云百炼 / Qwen（enable_thinking）` 并保存，再跑通 4 步视频真实模型 E2E 验收（含第 1 段 30s 样片与 1080p MP4/SRT 导出）。
 2. 更新 `evaluation/ui-check.mjs` 适配四步视频页并在 WSL2 执行 `docker compose up -d --build` 容器化全栈验收。

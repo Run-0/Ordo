@@ -46,6 +46,8 @@ class ConnectionServiceTest {
         when(budgetService.currentDbDayKey()).thenReturn("2026-12-18");
         when(repository.getUsageSummary(1L, "2026-12-18")).thenReturn(Map.of("unlimited", false, "dailyLimitCny", 5.0, "todaySpentCny", 0.0));
         when(lockService.inspectLock(1L)).thenReturn(null);
+        when(ssrfGuard.normalizeAndValidateBaseUrl(any(), org.mockito.ArgumentMatchers.anyBoolean()))
+                .thenAnswer(inv -> inv.getArgument(0));
 
         service = new ConnectionService(
                 repository,
@@ -178,5 +180,36 @@ class ConnectionServiceTest {
         assertThat(PresetProviders.defaultThinkingDialectForPreset("Doubao")).isEqualTo(PresetProviders.DIALECT_DEEPSEEK_OBJECT);
         assertThat(PresetProviders.defaultThinkingDialectForPreset("OpenAI")).isEqualTo(PresetProviders.DIALECT_OPENAI_EFFORT);
         assertThat(PresetProviders.defaultThinkingDialectForPreset("Custom")).isEqualTo(PresetProviders.DIALECT_NONE);
+
+        // baseUrl inference for custom providers (including Bailian workspace maas domain)
+        assertThat(PresetProviders.inferThinkingDialect("custom-bailian", "https://ws-abc.cn-beijing.maas.aliyuncs.com/compatible-mode/v1"))
+                .isEqualTo(PresetProviders.DIALECT_DASHSCOPE);
+        assertThat(PresetProviders.inferThinkingDialect("custom-bailian", "https://dashscope.aliyuncs.com/compatible-mode/v1"))
+                .isEqualTo(PresetProviders.DIALECT_DASHSCOPE);
+        assertThat(PresetProviders.inferThinkingDialect("custom-bailian", "https://dashscope-intl.aliyuncs.com/compatible-mode/v1"))
+                .isEqualTo(PresetProviders.DIALECT_DASHSCOPE);
+        assertThat(PresetProviders.inferThinkingDialect("custom-ds", "https://api.deepseek.com/v1"))
+                .isEqualTo(PresetProviders.DIALECT_DEEPSEEK_OBJECT);
+        assertThat(PresetProviders.inferThinkingDialect("custom-zhipu", "https://open.bigmodel.cn/api/paas/v4"))
+                .isEqualTo(PresetProviders.DIALECT_DEEPSEEK_OBJECT);
+        assertThat(PresetProviders.inferThinkingDialect("custom-doubao", "https://ark.cn-beijing.volces.com/api/v3"))
+                .isEqualTo(PresetProviders.DIALECT_DEEPSEEK_OBJECT);
+        assertThat(PresetProviders.inferThinkingDialect("custom-mimo", "https://api.xiaomimimo.com/v1"))
+                .isEqualTo(PresetProviders.DIALECT_DEEPSEEK_OBJECT);
+        assertThat(PresetProviders.inferThinkingDialect("custom-oa", "https://api.openai.com/v1"))
+                .isEqualTo(PresetProviders.DIALECT_OPENAI_EFFORT);
+        assertThat(PresetProviders.inferThinkingDialect("custom-evil", "https://evil.example.com/dashscope.aliyuncs.com/v1"))
+                .isEqualTo(PresetProviders.DIALECT_NONE);
+
+        // Saving custom Bailian with mode=off + dialect=none auto-infers dashscope
+        service.saveProvider(1L, Map.of(
+                "id", "custom-bailian",
+                "baseUrl", "https://ws-abc.cn-beijing.maas.aliyuncs.com/compatible-mode/v1",
+                "syncModels", false,
+                "thinkingMode", PresetProviders.THINKING_OFF,
+                "thinkingDialect", PresetProviders.DIALECT_NONE
+        ));
+        verify(repository, org.mockito.Mockito.times(2)).upsertProvider(eq(1L), captor.capture());
+        assertThat(captor.getValue().thinkingDialect()).isEqualTo(PresetProviders.DIALECT_DASHSCOPE);
     }
 }

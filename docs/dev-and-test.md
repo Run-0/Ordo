@@ -11,7 +11,7 @@
   - `gateway/` & `modules/ai/`、`modules/tts/`：通过 `X-Internal-Token` + `X-Trace-Id` 调用内网 Python 服务，完成锁获取、预算预扣与结算、SSE 零缓冲透传、落库前防脏写校验（`revision`/资料指纹）与异常时可靠释放锁。
 - **`agent-python/`（FastAPI / LangGraph / Python 3.12 · 智能体与检索引擎）**
   - `app/rag/`：Small-to-Big 父子块切分、可插拔 Embedding（默认本地 `fastembed` ONNX `bge-small-zh-v1.5` 512d）、`jieba` 预分词 + PG GIN/HNSW 双路召回与 RRF 融合、`evidence_gate.py` 证据门禁（强/弱/无分级与 422 早停）及读时补建索引。
-  - `app/llm/client.py`：统一 OpenAI 兼容模型客户端，强制执行 12000 字节（`video_vlm_qc` 仅允许额外携带单张拼图图像载荷，文本仍守 12000 字节）/ 默认 1600 tokens（白名单：`video_scene_code*` 上限 6144，`video_storyboard*`/`video_concepts*`/`video_style_compile*` 上限 4096）/ SSRF / 超时不自动重试护栏与用量上报。
+  - `app/llm/client.py`：统一 OpenAI 兼容模型客户端，强制执行 12000 字节（`video_vlm_qc` 仅允许额外携带单张拼图图像载荷，文本仍守 12000 字节）/ 非视频接口 `MAX_OUTPUT_TOKENS = 1_600`（`video_*` 视频引擎任务不传 `max_tokens` 上限，由每日预算、单用户并发锁、12KB 请求上限与 0 自动重试保障费用安全）/ SSRF / 超时不自动重试护栏与用量上报。
   - `app/workflows/`：显式 LangGraph 状态图（`plan` / `review` / `diagnose` / 流式 `draft` / 流式 `refine`）与未闭合 JSON 增量提取；**不直接修改业务主表发布状态**。
   - `app/tts/`：`edge-tts` 语音列表与合成。
 - **`frontend/`（Vue 3 + Vite + Naive UI）**

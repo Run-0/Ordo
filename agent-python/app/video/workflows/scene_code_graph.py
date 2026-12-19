@@ -9,7 +9,7 @@ from typing import Any, Callable, TypedDict
 
 from langgraph.graph import END, START, StateGraph
 
-from app.llm.client import AsyncLlmClient, LlmConfig, MAX_VIDEO_CODE_OUTPUT_TOKENS, WorkflowError
+from app.llm.client import AsyncLlmClient, LlmConfig, WorkflowError
 from app.video.renderer_client import RenderWorkerError, SkiaRenderClient
 from app.video.storage import get_video_tmp_dir
 from app.video.styles.builtins import get_builtin_style
@@ -412,7 +412,6 @@ def _build_scene_code_graph(
                     client.chat_stream(
                         chat_messages,
                         task_label=f"video_scene_code_try{attempt}",
-                        max_output_tokens=MAX_VIDEO_CODE_OUTPUT_TOKENS,
                     )
                 )
             except WorkflowError as exc:
