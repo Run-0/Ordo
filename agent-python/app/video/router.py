@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+import shutil
 from typing import Any
 import uuid
 
@@ -79,6 +80,7 @@ class StoryboardRequest(BaseModel):
     aspectRatio: str = "16:9"
     worldPreset: str = ""
     conceptMetaphors: list[dict[str, Any]] | None = None
+    skipConcepts: bool = False
     visualBible: str = ""
     referenceText: str = ""
     kbSources: list[dict[str, Any]] | None = None
@@ -214,55 +216,58 @@ def preview_style(req: StylePreviewRequest):
     storage = get_default_storage()
     work_dir = get_video_tmp_dir() / f"style_preview_{req.styleId}_{uuid.uuid4().hex[:8]}"
     work_dir.mkdir(parents=True, exist_ok=True)
-    meta = req.meta or get_builtin_style("ordo-swiss-cinema")["meta"]
+    try:
+        meta = req.meta or get_builtin_style("ordo-swiss-cinema")["meta"]
 
-    demo_scene = {
-        "badge": "STYLE TRY-ON · 5S",
-        "keyword": f"{req.name} · 质感试妆",
-        "narration": "原生 Skia 16:9 电影渲染 · 配色与字幕质感预览",
-        "visualIntent": "高尔顿钉板与钟形曲线动态演进",
-        "durationSec": 5.0,
-        "subtitles": [
-            {"startSec": 0.2, "endSec": 1.8, "text": f"{req.name} · 质感试妆预览", "mode": "center_blank", "drawMode": "blank"},
-            {"startSec": 2.1, "endSec": 4.7, "text": "16:9 原生 Skia 纯无旁白电影舞台效果", "mode": "bottom", "drawMode": "concrete_action"},
-        ],
-    }
-    is_light = bool(meta.get("isLight")) or str((meta.get("bgStops") or [""])[0]).lower().startswith(("#f", "#e"))
-    code = generate_deterministic_cinema_16x9_code(
-        scene=demo_scene,
-        style_meta=meta,
-        world_preset="fable" if is_light else "nocturne",
-        scene_index=0,
-    )
-    preview_mp4 = work_dir / "tryon_5s_30fps.mp4"
+        demo_scene = {
+            "badge": "STYLE TRY-ON · 5S",
+            "keyword": f"{req.name} · 质感试妆",
+            "narration": "原生 Skia 16:9 电影渲染 · 配色与字幕质感预览",
+            "visualIntent": "高尔顿钉板与钟形曲线动态演进",
+            "durationSec": 5.0,
+            "subtitles": [
+                {"startSec": 0.2, "endSec": 1.8, "text": f"{req.name} · 质感试妆预览", "mode": "center_blank", "drawMode": "blank"},
+                {"startSec": 2.1, "endSec": 4.7, "text": "16:9 原生 Skia 纯无旁白电影舞台效果", "mode": "bottom", "drawMode": "concrete_action"},
+            ],
+        }
+        is_light = bool(meta.get("isLight")) or str((meta.get("bgStops") or [""])[0]).lower().startswith(("#f", "#e"))
+        code = generate_deterministic_cinema_16x9_code(
+            scene=demo_scene,
+            style_meta=meta,
+            world_preset="fable" if is_light else "nocturne",
+            scene_index=0,
+        )
+        preview_mp4 = work_dir / "tryon_5s_30fps.mp4"
 
-    client = SkiaRenderClient()
-    res = client.run_qc(
-        code=code,
-        duration=5.0,
-        width=1920,
-        height=1080,
-        bpm=int(meta.get("defaultBpm") or 120),
-        style_meta=meta,
-        subtitles=demo_scene["subtitles"],
-        output_dir=work_dir / "kf",
-        preview_output_path=preview_mp4,
-        preview_fps=30,
-        force_preview=True,
-    )
-    kfs = res.get("keyframes") or []
-    frame_url = ""
-    if kfs:
-        mid = Path(kfs[min(1, len(kfs) - 1)])
-        frame_url = storage.save_file(mid, f"u_{req.userId}/styles/{req.styleId}/preview_frame.png")
-    clip_url = storage.save_file(preview_mp4, f"u_{req.userId}/styles/{req.styleId}/preview_5s.mp4")
+        client = SkiaRenderClient()
+        res = client.run_qc(
+            code=code,
+            duration=5.0,
+            width=1920,
+            height=1080,
+            bpm=int(meta.get("defaultBpm") or 120),
+            style_meta=meta,
+            subtitles=demo_scene["subtitles"],
+            output_dir=work_dir / "kf",
+            preview_output_path=preview_mp4,
+            preview_fps=30,
+            force_preview=True,
+        )
+        kfs = res.get("keyframes") or []
+        frame_url = ""
+        if kfs:
+            mid = Path(kfs[min(1, len(kfs) - 1)])
+            frame_url = storage.save_file(mid, f"u_{req.userId}/styles/{req.styleId}/preview_frame.png")
+        clip_url = storage.save_file(preview_mp4, f"u_{req.userId}/styles/{req.styleId}/preview_5s.mp4")
 
-    return {
-        "ok": True,
-        "previewFrameUrl": frame_url,
-        "previewClipUrl": clip_url,
-        "qcReport": res.get("qcReport") or {},
-    }
+        return {
+            "ok": True,
+            "previewFrameUrl": frame_url,
+            "previewClipUrl": clip_url,
+            "qcReport": res.get("qcReport") or {},
+        }
+    finally:
+        shutil.rmtree(work_dir, ignore_errors=True)
 
 
 @router.post("/concepts")
@@ -301,6 +306,7 @@ def generate_storyboard(req: StoryboardRequest):
         aspect_ratio=req.aspectRatio,
         world_preset=req.worldPreset,
         concept_metaphors=req.conceptMetaphors,
+        skip_concepts=req.skipConcepts,
         visual_bible=req.visualBible,
         reference_text=req.referenceText,
         user_id=req.userId,
@@ -352,130 +358,136 @@ def preview_scene_only(req: PreviewSceneOnlyRequest):
     storage = get_default_storage()
     work_dir = get_video_tmp_dir() / f"p_{req.projectId}" / f"prev_{req.sceneId}_{uuid.uuid4().hex[:6]}"
     work_dir.mkdir(parents=True, exist_ok=True)
-    preview_mp4 = work_dir / "preview_30fps.mp4"
-    reserve_band = (req.audioMode == "narrated")
-    burn_subtitles = bool(req.burnSubtitles) and reserve_band
-    width, height = (1080, 1920) if req.aspectRatio == "9:16" else (1920, 1080)
+    try:
+        preview_mp4 = work_dir / "preview_30fps.mp4"
+        reserve_band = (req.audioMode == "narrated")
+        burn_subtitles = bool(req.burnSubtitles) and reserve_band
+        width, height = (1080, 1920) if req.aspectRatio == "9:16" else (1920, 1080)
 
-    client = SkiaRenderClient()
-    res = client.run_qc(
-        code=req.code,
-        duration=req.durationSec,
-        beats=req.beats,
-        width=width,
-        height=height,
-        style_meta=req.styleMeta or {},
-        reserve_subtitle_band=reserve_band,
-        burn_subtitles=burn_subtitles,
-        audio_words=req.audioWords,
-        sample_times=req.sampleTimes or None,
-        subtitles=req.subtitles or None,
-        output_dir=work_dir / "kf",
-        preview_output_path=preview_mp4,
-        preview_fps=30,
-        force_preview=True,
-    )
-    frame_urls: list[str] = []
-    for idx, kf in enumerate(res.get("keyframes") or []):
-        p = Path(kf)
-        if p.exists():
-            frame_urls.append(
-                storage.save_file(p, f"u_{req.userId}/projects/{req.projectId}/scenes/{req.sceneId}/kf_{idx}.png")
+        client = SkiaRenderClient()
+        res = client.run_qc(
+            code=req.code,
+            duration=req.durationSec,
+            beats=req.beats,
+            width=width,
+            height=height,
+            style_meta=req.styleMeta or {},
+            reserve_subtitle_band=reserve_band,
+            burn_subtitles=burn_subtitles,
+            audio_words=req.audioWords,
+            sample_times=req.sampleTimes or None,
+            subtitles=req.subtitles or None,
+            output_dir=work_dir / "kf",
+            preview_output_path=preview_mp4,
+            preview_fps=30,
+            force_preview=True,
+        )
+        frame_urls: list[str] = []
+        for idx, kf in enumerate(res.get("keyframes") or []):
+            p = Path(kf)
+            if p.exists():
+                frame_urls.append(
+                    storage.save_file(p, f"u_{req.userId}/projects/{req.projectId}/scenes/{req.sceneId}/kf_{idx}.png")
+                )
+        contact_sheet_url = ""
+        cs_path = Path(res.get("contactSheetPath") or "")
+        if res.get("contactSheetPath") and cs_path.exists():
+            contact_sheet_url = storage.save_file(
+                cs_path, f"u_{req.userId}/projects/{req.projectId}/scenes/{req.sceneId}/contact_sheet.png"
             )
-    contact_sheet_url = ""
-    cs_path = Path(res.get("contactSheetPath") or "")
-    if res.get("contactSheetPath") and cs_path.exists():
-        contact_sheet_url = storage.save_file(
-            cs_path, f"u_{req.userId}/projects/{req.projectId}/scenes/{req.sceneId}/contact_sheet.png"
-        )
-    blind_contact_sheet_url = ""
-    bcs_path = Path(res.get("blindContactSheetPath") or "")
-    if res.get("blindContactSheetPath") and bcs_path.exists():
-        blind_contact_sheet_url = storage.save_file(
-            bcs_path, f"u_{req.userId}/projects/{req.projectId}/scenes/{req.sceneId}/blind_contact_sheet.png"
-        )
-    preview_clip_url = ""
-    if preview_mp4.exists():
-        preview_clip_url = storage.save_file(
-            preview_mp4, f"u_{req.userId}/projects/{req.projectId}/scenes/{req.sceneId}/preview_30fps.mp4"
-        )
-    return {
-        "ok": True,
-        "previewFrames": frame_urls,
-        "contactSheetUrl": contact_sheet_url,
-        "blindContactSheetUrl": blind_contact_sheet_url,
-        "previewClipUrl": preview_clip_url,
-        "qcReport": {"level1": res.get("qcReport") or {}},
-    }
+        blind_contact_sheet_url = ""
+        bcs_path = Path(res.get("blindContactSheetPath") or "")
+        if res.get("blindContactSheetPath") and bcs_path.exists():
+            blind_contact_sheet_url = storage.save_file(
+                bcs_path, f"u_{req.userId}/projects/{req.projectId}/scenes/{req.sceneId}/blind_contact_sheet.png"
+            )
+        preview_clip_url = ""
+        if preview_mp4.exists():
+            preview_clip_url = storage.save_file(
+                preview_mp4, f"u_{req.userId}/projects/{req.projectId}/scenes/{req.sceneId}/preview_30fps.mp4"
+            )
+        return {
+            "ok": True,
+            "previewFrames": frame_urls,
+            "contactSheetUrl": contact_sheet_url,
+            "blindContactSheetUrl": blind_contact_sheet_url,
+            "previewClipUrl": preview_clip_url,
+            "qcReport": {"level1": res.get("qcReport") or {}},
+        }
+    finally:
+        shutil.rmtree(work_dir, ignore_errors=True)
 
 
 @router.post("/scenes/generate-code")
 def generate_scene_code(req: GenerateSceneCodeRequest):
     storage = get_default_storage()
     work_dir = get_video_tmp_dir() / f"p_{req.projectId}" / f"s_{req.sceneId}_{uuid.uuid4().hex[:6]}"
-    result = generate_scene_code_with_qc(
-        scene=req.scene,
-        scene_index=req.sceneIndex,
-        total_scenes=req.totalScenes,
-        aspect_ratio=req.aspectRatio,
-        world_preset=req.worldPreset,
-        concept_metaphors=req.conceptMetaphors,
-        visual_bible=req.visualBible,
-        prev_scene_summary=req.prevSceneSummary,
-        style_slug=req.styleSlug,
-        style_markdown=req.styleMarkdown,
-        style_meta=req.styleMeta,
-        audio_mode=req.audioMode,
-        burn_subtitles=req.burnSubtitles,
-        instruction=req.instruction,
-        max_retries=req.maxRetries,
-        work_dir=work_dir,
-        llm_config=_parse_llm_config(req.llmConfig),
-        vlm_config=_parse_llm_config(req.vlmConfig),
-    )
+    try:
+        result = generate_scene_code_with_qc(
+            scene=req.scene,
+            scene_index=req.sceneIndex,
+            total_scenes=req.totalScenes,
+            aspect_ratio=req.aspectRatio,
+            world_preset=req.worldPreset,
+            concept_metaphors=req.conceptMetaphors,
+            visual_bible=req.visualBible,
+            prev_scene_summary=req.prevSceneSummary,
+            style_slug=req.styleSlug,
+            style_markdown=req.styleMarkdown,
+            style_meta=req.styleMeta,
+            audio_mode=req.audioMode,
+            burn_subtitles=req.burnSubtitles,
+            instruction=req.instruction,
+            max_retries=req.maxRetries,
+            work_dir=work_dir,
+            llm_config=_parse_llm_config(req.llmConfig),
+            vlm_config=_parse_llm_config(req.vlmConfig),
+        )
 
-    frame_urls: list[str] = []
-    for idx, kf in enumerate(result.get("keyframes") or []):
-        p = Path(kf)
-        if p.exists():
-            frame_urls.append(
-                storage.save_file(p, f"u_{req.userId}/projects/{req.projectId}/scenes/{req.sceneId}/kf_{idx}.png")
+        frame_urls: list[str] = []
+        for idx, kf in enumerate(result.get("keyframes") or []):
+            p = Path(kf)
+            if p.exists():
+                frame_urls.append(
+                    storage.save_file(p, f"u_{req.userId}/projects/{req.projectId}/scenes/{req.sceneId}/kf_{idx}.png")
+                )
+
+        contact_sheet_url = ""
+        cs_path = Path(result.get("contactSheetPath") or "")
+        if result.get("contactSheetPath") and cs_path.exists():
+            contact_sheet_url = storage.save_file(
+                cs_path, f"u_{req.userId}/projects/{req.projectId}/scenes/{req.sceneId}/contact_sheet.png"
             )
 
-    contact_sheet_url = ""
-    cs_path = Path(result.get("contactSheetPath") or "")
-    if result.get("contactSheetPath") and cs_path.exists():
-        contact_sheet_url = storage.save_file(
-            cs_path, f"u_{req.userId}/projects/{req.projectId}/scenes/{req.sceneId}/contact_sheet.png"
-        )
+        blind_contact_sheet_url = ""
+        bcs_path = Path(result.get("blindContactSheetPath") or "")
+        if result.get("blindContactSheetPath") and bcs_path.exists():
+            blind_contact_sheet_url = storage.save_file(
+                bcs_path, f"u_{req.userId}/projects/{req.projectId}/scenes/{req.sceneId}/blind_contact_sheet.png"
+            )
 
-    blind_contact_sheet_url = ""
-    bcs_path = Path(result.get("blindContactSheetPath") or "")
-    if result.get("blindContactSheetPath") and bcs_path.exists():
-        blind_contact_sheet_url = storage.save_file(
-            bcs_path, f"u_{req.userId}/projects/{req.projectId}/scenes/{req.sceneId}/blind_contact_sheet.png"
-        )
+        preview_clip_url = ""
+        p_clip = Path(result.get("previewClipPath") or "")
+        if p_clip.exists():
+            preview_clip_url = storage.save_file(
+                p_clip, f"u_{req.userId}/projects/{req.projectId}/scenes/{req.sceneId}/preview_30fps.mp4"
+            )
 
-    preview_clip_url = ""
-    p_clip = Path(result.get("previewClipPath") or "")
-    if p_clip.exists():
-        preview_clip_url = storage.save_file(
-            p_clip, f"u_{req.userId}/projects/{req.projectId}/scenes/{req.sceneId}/preview_30fps.mp4"
-        )
-
-    return {
-        "ok": True,
-        "code": result["code"],
-        "status": result["status"],
-        "attempts": result["attempts"],
-        "qcReport": result["qcReport"],
-        "sfxEvents": result["sfxEvents"],
-        "previewFrames": frame_urls,
-        "contactSheetUrl": contact_sheet_url,
-        "blindContactSheetUrl": blind_contact_sheet_url,
-        "previewClipUrl": preview_clip_url,
-        "usageRecords": result.get("usageRecords", []),
-    }
+        return {
+            "ok": True,
+            "code": result["code"],
+            "status": result["status"],
+            "attempts": result["attempts"],
+            "qcReport": result["qcReport"],
+            "sfxEvents": result["sfxEvents"],
+            "previewFrames": frame_urls,
+            "contactSheetUrl": contact_sheet_url,
+            "blindContactSheetUrl": blind_contact_sheet_url,
+            "previewClipUrl": preview_clip_url,
+            "usageRecords": result.get("usageRecords", []),
+        }
+    finally:
+        shutil.rmtree(work_dir, ignore_errors=True)
 
 
 @router.post("/scenes/render")
@@ -484,37 +496,40 @@ def render_scene_clip(req: RenderSceneRequest):
         raise WorkflowError("仅支持 30fps（预览）或 60fps（发布成片）。", status_code=400, code="UNSUPPORTED_FPS")
 
     storage = get_default_storage()
-    work_dir = get_video_tmp_dir() / f"p_{req.projectId}" / f"render_{req.sceneId}"
+    work_dir = get_video_tmp_dir() / f"p_{req.projectId}" / f"render_{req.sceneId}_{uuid.uuid4().hex[:6]}"
     work_dir.mkdir(parents=True, exist_ok=True)
-    out_mp4 = work_dir / f"scene_{req.fps}fps.mp4"
-    width, height = (1080, 1920) if req.aspectRatio == "9:16" else (1920, 1080)
+    try:
+        out_mp4 = work_dir / f"scene_{req.fps}fps.mp4"
+        width, height = (1080, 1920) if req.aspectRatio == "9:16" else (1920, 1080)
 
-    client = SkiaRenderClient()
-    res = client.render_scene(
-        code=req.code,
-        duration=req.durationSec,
-        output_path=out_mp4,
-        fps=req.fps,
-        beats=req.beats,
-        width=width,
-        height=height,
-        style_meta=req.styleMeta,
-        reserve_subtitle_band=(req.audioMode == "narrated"),
-        burn_subtitles=req.burnSubtitles and (req.audioMode == "narrated"),
-        audio_words=req.audioWords,
-        subtitles=req.subtitles or None,
-    )
-    clip_url = storage.save_file(
-        out_mp4, f"u_{req.userId}/projects/{req.projectId}/scenes/{req.sceneId}/clip_{req.fps}fps.mp4"
-    )
-    return {
-        "ok": True,
-        "renderedClipUrl": clip_url,
-        "renderedClipPath": str(out_mp4),
-        "renderedFps": req.fps,
-        "totalFrames": res.get("totalFrames", 0),
-        "sfxEvents": res.get("sfxEvents", []),
-    }
+        client = SkiaRenderClient()
+        res = client.render_scene(
+            code=req.code,
+            duration=req.durationSec,
+            output_path=out_mp4,
+            fps=req.fps,
+            beats=req.beats,
+            width=width,
+            height=height,
+            style_meta=req.styleMeta,
+            reserve_subtitle_band=(req.audioMode == "narrated"),
+            burn_subtitles=req.burnSubtitles and (req.audioMode == "narrated"),
+            audio_words=req.audioWords,
+            subtitles=req.subtitles or None,
+        )
+        clip_url = storage.save_file(
+            out_mp4, f"u_{req.userId}/projects/{req.projectId}/scenes/{req.sceneId}/clip_{req.fps}fps.mp4"
+        )
+        return {
+            "ok": True,
+            "renderedClipUrl": clip_url,
+            "renderedClipPath": "",
+            "renderedFps": req.fps,
+            "totalFrames": res.get("totalFrames", 0),
+            "sfxEvents": res.get("sfxEvents", []),
+        }
+    finally:
+        shutil.rmtree(work_dir, ignore_errors=True)
 
 
 @router.post("/projects/mux")
@@ -522,50 +537,52 @@ def mux_project(req: MuxProjectRequest):
     storage = get_default_storage()
     work_dir = get_video_tmp_dir() / f"p_{req.projectId}" / f"mux_{uuid.uuid4().hex[:6]}"
     work_dir.mkdir(parents=True, exist_ok=True)
+    try:
+        resolved_scenes: list[dict[str, Any]] = []
+        for s in req.scenes:
+            clip_path = s.get("clipPath")
+            if not clip_path and s.get("renderedClipUrl"):
+                raw_url = str(s["renderedClipUrl"]).split("?", 1)[0]
+                key = raw_url.removeprefix("/api/video/media/")
+                found = storage.resolve_local_path(key)
+                if found:
+                    clip_path = str(found)
+            if not clip_path or not Path(clip_path).exists():
+                raise WorkflowError(f"缺少已渲染的单幕片段：{s.get('sceneId') or s.get('sceneOrder')}", status_code=400)
+            audio_path = s.get("audioPath")
+            if not audio_path and s.get("audioUrl"):
+                raw_a = str(s["audioUrl"]).split("?", 1)[0]
+                a_key = raw_a.removeprefix("/api/video/media/")
+                found_a = storage.resolve_local_path(a_key)
+                if found_a:
+                    audio_path = str(found_a)
+            resolved_scenes.append({**s, "clipPath": clip_path, "audioPath": audio_path or ""})
 
-    resolved_scenes: list[dict[str, Any]] = []
-    for s in req.scenes:
-        clip_path = s.get("clipPath")
-        if not clip_path and s.get("renderedClipUrl"):
-            raw_url = str(s["renderedClipUrl"]).split("?", 1)[0]
-            key = raw_url.removeprefix("/api/video/media/")
-            found = storage.resolve_local_path(key)
-            if found:
-                clip_path = str(found)
-        if not clip_path or not Path(clip_path).exists():
-            raise WorkflowError(f"缺少已渲染的单幕片段：{s.get('sceneId') or s.get('sceneOrder')}", status_code=400)
-        audio_path = s.get("audioPath")
-        if not audio_path and s.get("audioUrl"):
-            raw_a = str(s["audioUrl"]).split("?", 1)[0]
-            a_key = raw_a.removeprefix("/api/video/media/")
-            found_a = storage.resolve_local_path(a_key)
-            if found_a:
-                audio_path = str(found_a)
-        resolved_scenes.append({**s, "clipPath": clip_path, "audioPath": audio_path or ""})
-
-    out_mp4 = work_dir / "final_1080p.mp4"
-    out_srt = work_dir / "final_1080p.srt"
-    bgm_file = Path(req.bgmPath) if req.bgmPath else None
-    mux_res = mux_final_video(
-        scenes=resolved_scenes,
-        output_mp4_path=out_mp4,
-        output_srt_path=out_srt,
-        audio_mode=req.audioMode,
-        world_preset=req.worldPreset,
-        bgm_id=req.bgmId,
-        bgm_path=bgm_file if (bgm_file and bgm_file.exists()) else None,
-        bgm_bpm=req.bgmBpm,
-        bgm_beat_offset_ms=req.bgmBeatOffsetMs,
-        work_dir=work_dir,
-    )
-    video_url = storage.save_file(out_mp4, f"u_{req.userId}/projects/{req.projectId}/output.mp4")
-    srt_url = storage.save_file(out_srt, f"u_{req.userId}/projects/{req.projectId}/output.srt")
-    return {
-        "ok": True,
-        "outputVideoUrl": video_url,
-        "outputSrtUrl": srt_url,
-        **mux_res,
-    }
+        out_mp4 = work_dir / "final_1080p.mp4"
+        out_srt = work_dir / "final_1080p.srt"
+        bgm_file = Path(req.bgmPath) if req.bgmPath else None
+        mux_res = mux_final_video(
+            scenes=resolved_scenes,
+            output_mp4_path=out_mp4,
+            output_srt_path=out_srt,
+            audio_mode=req.audioMode,
+            world_preset=req.worldPreset,
+            bgm_id=req.bgmId,
+            bgm_path=bgm_file if (bgm_file and bgm_file.exists()) else None,
+            bgm_bpm=req.bgmBpm,
+            bgm_beat_offset_ms=req.bgmBeatOffsetMs,
+            work_dir=work_dir,
+        )
+        video_url = storage.save_file(out_mp4, f"u_{req.userId}/projects/{req.projectId}/output.mp4")
+        srt_url = storage.save_file(out_srt, f"u_{req.userId}/projects/{req.projectId}/output.srt")
+        return {
+            "ok": True,
+            "outputVideoUrl": video_url,
+            "outputSrtUrl": srt_url,
+            **mux_res,
+        }
+    finally:
+        shutil.rmtree(work_dir, ignore_errors=True)
 
 
 @router.post("/projects/preview-mux")
@@ -574,45 +591,47 @@ def preview_mux_project(req: MuxProjectRequest):
     storage = get_default_storage()
     work_dir = get_video_tmp_dir() / f"p_{req.projectId}" / f"prevmux_{uuid.uuid4().hex[:6]}"
     work_dir.mkdir(parents=True, exist_ok=True)
+    try:
+        resolved_scenes: list[dict[str, Any]] = []
+        for s in req.scenes:
+            clip_path = s.get("clipPath")
+            if not clip_path:
+                raw_url = str(s.get("previewClipUrl") or s.get("renderedClipUrl") or "").split("?", 1)[0]
+                if raw_url:
+                    key = raw_url.removeprefix("/api/video/media/")
+                    found = storage.resolve_local_path(key)
+                    if found:
+                        clip_path = str(found)
+            if not clip_path or not Path(clip_path).exists():
+                raise WorkflowError(f"第 {s.get('sceneOrder') or '?'} 幕尚未生成预览片，无法拼接整片预览。", status_code=400, code="SCENE_PREVIEW_MISSING")
+            audio_path = s.get("audioPath")
+            if not audio_path and s.get("audioUrl"):
+                raw_a = str(s["audioUrl"]).split("?", 1)[0]
+                found_a = storage.resolve_local_path(raw_a.removeprefix("/api/video/media/"))
+                if found_a:
+                    audio_path = str(found_a)
+            resolved_scenes.append({**s, "clipPath": clip_path, "audioPath": audio_path or ""})
 
-    resolved_scenes: list[dict[str, Any]] = []
-    for s in req.scenes:
-        clip_path = s.get("clipPath")
-        if not clip_path:
-            raw_url = str(s.get("previewClipUrl") or s.get("renderedClipUrl") or "").split("?", 1)[0]
-            if raw_url:
-                key = raw_url.removeprefix("/api/video/media/")
-                found = storage.resolve_local_path(key)
-                if found:
-                    clip_path = str(found)
-        if not clip_path or not Path(clip_path).exists():
-            raise WorkflowError(f"第 {s.get('sceneOrder') or '?'} 幕尚未生成预览片，无法拼接整片预览。", status_code=400, code="SCENE_PREVIEW_MISSING")
-        audio_path = s.get("audioPath")
-        if not audio_path and s.get("audioUrl"):
-            raw_a = str(s["audioUrl"]).split("?", 1)[0]
-            found_a = storage.resolve_local_path(raw_a.removeprefix("/api/video/media/"))
-            if found_a:
-                audio_path = str(found_a)
-        resolved_scenes.append({**s, "clipPath": clip_path, "audioPath": audio_path or ""})
-
-    out_mp4 = work_dir / "preview_full_30fps.mp4"
-    out_srt = work_dir / "preview_full_30fps.srt"
-    bgm_file = Path(req.bgmPath) if req.bgmPath else None
-    mux_res = mux_final_video(
-        scenes=resolved_scenes,
-        output_mp4_path=out_mp4,
-        output_srt_path=out_srt,
-        audio_mode=req.audioMode,
-        world_preset=req.worldPreset,
-        bgm_id=req.bgmId,
-        bgm_path=bgm_file if (bgm_file and bgm_file.exists()) else None,
-        bgm_bpm=req.bgmBpm,
-        bgm_beat_offset_ms=req.bgmBeatOffsetMs,
-        work_dir=work_dir,
-    )
-    preview_url = storage.save_file(out_mp4, f"u_{req.userId}/projects/{req.projectId}/preview_full_30fps.mp4")
-    return {
-        "ok": True,
-        "previewVideoUrl": preview_url,
-        **mux_res,
-    }
+        out_mp4 = work_dir / "preview_full_30fps.mp4"
+        out_srt = work_dir / "preview_full_30fps.srt"
+        bgm_file = Path(req.bgmPath) if req.bgmPath else None
+        mux_res = mux_final_video(
+            scenes=resolved_scenes,
+            output_mp4_path=out_mp4,
+            output_srt_path=out_srt,
+            audio_mode=req.audioMode,
+            world_preset=req.worldPreset,
+            bgm_id=req.bgmId,
+            bgm_path=bgm_file if (bgm_file and bgm_file.exists()) else None,
+            bgm_bpm=req.bgmBpm,
+            bgm_beat_offset_ms=req.bgmBeatOffsetMs,
+            work_dir=work_dir,
+        )
+        preview_url = storage.save_file(out_mp4, f"u_{req.userId}/projects/{req.projectId}/preview_full_30fps.mp4")
+        return {
+            "ok": True,
+            "previewVideoUrl": preview_url,
+            **mux_res,
+        }
+    finally:
+        shutil.rmtree(work_dir, ignore_errors=True)

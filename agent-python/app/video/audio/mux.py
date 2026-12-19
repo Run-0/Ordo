@@ -208,15 +208,20 @@ def mux_final_video(
     cursor_sec = 0.0
     for scene in scenes:
         for ev in scene.get("sfxEvents") or []:
+            raw_type = ev.get("type")
+            kind = ("tick" if raw_type is None else str(raw_type)).strip()
+            if kind.lower() in ("silent", "none", ""):
+                continue
             at_sec = cursor_sec + float(ev.get("at", 0.0))
             delay_ms = max(0, int(round(at_sec * 1000)))
-            kind = str(ev.get("type") or "tick")
             gain = max(0.05, min(0.85, float(ev.get("gain", 0.45))))
             wav = synthesize_sfx_wav(kind, sfx_dir / f"{kind}.wav")
             global_sfx.append((delay_ms, wav, gain))
         cursor_sec += float(scene.get("durationSec") or 4.0)
-    # Cap SFX inputs to avoid huge FFmpeg filtergraph
-    global_sfx = global_sfx[:36]
+    # Evenly subsample SFX events across long films instead of truncating the tail
+    if len(global_sfx) > 36:
+        step = (len(global_sfx) - 1) / 35.0
+        global_sfx = [global_sfx[round(i * step)] for i in range(36)]
 
     # 5. Build FFmpeg audio mix + `-c:v copy` mux command
     inputs: list[str] = ["-i", str(video_only)]
@@ -265,10 +270,11 @@ def mux_final_video(
             voice_segments.append(seg_wav)
 
         voice_list = tmp / "voice_concat.txt"
-        voice_list.write_text(
-            "\n".join(f"file '{str(p.resolve()).replace(chr(92), '/')}'" for p in voice_segments) + "\n",
-            encoding="utf-8",
-        )
+        voice_lines = [
+            "file '{}'".format(str(p.resolve()).replace("\\", "/").replace("'", "'\\''"))
+            for p in voice_segments
+        ]
+        voice_list.write_text("\n".join(voice_lines) + "\n", encoding="utf-8")
         voice_full = tmp / "voice_full.wav"
         subprocess.run(
             [ff, "-y", "-f", "concat", "-safe", "0", "-i", str(voice_list), "-c", "copy", str(voice_full)],

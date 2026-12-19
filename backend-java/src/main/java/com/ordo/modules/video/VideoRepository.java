@@ -382,7 +382,9 @@ public class VideoRepository {
         jdbcTemplate.update(
                 """
                 UPDATE video_projects
-                SET style_id = ?, preview_video_url = '', output_video_url = '', status = 'STORYBOARD_READY', updated_at = NOW()
+                SET style_id = ?, preview_video_url = '', output_video_url = '',
+                    status = CASE WHEN status = 'RENDERED' THEN 'STORYBOARD_READY' ELSE status END,
+                    updated_at = NOW()
                 WHERE id = ? AND user_id = ?
                 """,
                 styleId,

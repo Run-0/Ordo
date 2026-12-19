@@ -295,4 +295,79 @@ class VideoServiceTest {
         assertThat(String.valueOf(out.get("previewVideoUrl"))).contains("?exp=").contains("&sig=");
         verify(repository).updateProjectPreviewVideo(1L, "vproj_1", "/api/video/media/u_1/projects/vproj_1/preview_full_30fps.mp4");
     }
+
+    @Test
+    void batch3HardeningChecksSampleClipStatusFallbackWorldPresetAndWarnings() {
+        // 1. approveSample requires previewClipUrl even if codeContent exists
+        when(repository.findProject(1L, "vproj_no_clip")).thenReturn(Optional.of(Map.of(
+                "id", "vproj_no_clip",
+                "aspectRatio", "16:9"
+        )));
+        when(repository.listScenes(1L, "vproj_no_clip")).thenReturn(List.of(
+                Map.of("id", "vsc_nc", "sceneOrder", 1, "codeContent", "export default { render() {} };", "previewClipUrl", "")
+        ));
+        assertThatThrownBy(() -> service.approveSample(1L, "vproj_no_clip"))
+                .isInstanceOf(ApiException.class)
+                .hasMessageContaining("尚未生成");
+
+        // 2. regenerateSceneCode degrades unknown status to QC_WARN
+        when(repository.findScene(1L, "vsc_unk")).thenReturn(Optional.of(Map.of(
+                "id", "vsc_unk",
+                "projectId", "vproj_unk",
+                "sceneOrder", 1,
+                "durationSec", 14.0
+        )));
+        when(repository.findProject(1L, "vproj_unk")).thenReturn(Optional.of(Map.of(
+                "id", "vproj_unk",
+                "worldPreset", "fable",
+                "audioMode", "cinema_sfx",
+                "burnSubtitles", false
+        )));
+        when(pythonVideoClient.generateSceneCode(anyMap(), anyString())).thenReturn(Map.of(
+                "code", "export default { render() {} };",
+                "status", "UNKNOWN_NEW_STATE"
+        ));
+        service.regenerateSceneCode(1L, "vsc_unk", Map.of("useLlm", false));
+        verify(repository).updateSceneCodeAndPreview(
+                eq(1L), eq("vsc_unk"), anyString(), any(), anyMap(), any(),
+                anyString(), anyString(), anyString(), eq("QC_WARN")
+        );
+
+        // 3. generateConcepts falls back to project.worldPreset when body omits it
+        when(repository.findProject(1L, "vproj_fable")).thenReturn(Optional.of(Map.of(
+                "id", "vproj_fable",
+                "topic", "幸存者偏差",
+                "knowledgeMode", "NONE",
+                "worldPreset", "fable",
+                "referenceText", ""
+        )));
+        when(pythonVideoClient.generateConcepts(anyMap(), anyString())).thenAnswer(inv -> {
+            Map<String, Object> sent = inv.getArgument(0);
+            assertThat(sent.get("worldPreset")).isEqualTo("fable");
+            return Map.of("worldPreset", "fable", "conceptMetaphors", List.of());
+        });
+        service.generateConcepts(1L, "vproj_fable", Map.of("useLlm", false));
+
+        // 4. updateScene returns timingWarning when refreshSceneTiming fails
+        when(repository.findScene(1L, "vsc_tw")).thenReturn(Optional.of(Map.of(
+                "id", "vsc_tw",
+                "projectId", "vproj_tw",
+                "badge", "PART 01",
+                "keyword", "测试",
+                "narration", "旧字幕",
+                "visualIntent", "钉板",
+                "beatCount", 8,
+                "subtitles", List.of()
+        )));
+        when(repository.findProject(1L, "vproj_tw")).thenReturn(Optional.of(Map.of(
+                "id", "vproj_tw",
+                "audioMode", "cinema_sfx"
+        )));
+        when(pythonVideoClient.refreshSceneTiming(anyMap(), anyString()))
+                .thenThrow(new RuntimeException("python down"));
+        Map<String, Object> upd = service.updateScene(1L, "vsc_tw", Map.of(
+                "subtitles", List.of(Map.of("startSec", 0.2, "endSec", 3.2, "text", "新字幕"))
+        ));
+        assertThat(upd).containsKey("timingWarning");
+    }
 }

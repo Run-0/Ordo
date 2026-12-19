@@ -165,8 +165,8 @@ export function createRenderServer() {
         const duration = Math.max(1, Number(body.duration) || 4);
         // Scale timeout cleanly for 16:9 14-28s continuous cinema segments
         const baseTimeoutMs = fps <= 30
-          ? Math.max(Number(process.env.RENDER_TIMEOUT_30FPS_MS || 60_000), Math.round(duration * 6_000))
-          : Math.max(Number(process.env.RENDER_TIMEOUT_60FPS_MS || 90_000), Math.round(duration * 10_000));
+          ? Math.max(Number(process.env.RENDER_TIMEOUT_30FPS_MS || 90_000), Math.round(duration * 7_000))
+          : Math.max(Number(process.env.RENDER_TIMEOUT_60FPS_MS || 120_000), Math.round(duration * 15_000));
 
         const job = {
           ...body,

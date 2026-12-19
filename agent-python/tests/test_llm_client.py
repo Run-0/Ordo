@@ -7,6 +7,8 @@ import pytest
 from app.llm.client import (
     MAX_OUTPUT_TOKENS,
     MAX_REQUEST_BYTES,
+    MAX_VIDEO_CODE_OUTPUT_TOKENS,
+    MAX_VIDEO_PLAN_OUTPUT_TOKENS,
     AsyncLlmClient,
     LlmConfig,
     LlmError,
@@ -130,3 +132,95 @@ async def test_llm_client_zero_retry_on_500_records_failure():
     assert len(exc.value.usage_records) == 1
     assert exc.value.usage_records[0]["status"] == "failed"
     assert "没有自动重试" in exc.value.message
+
+
+@pytest.mark.asyncio
+async def test_video_plan_whitelist_relay_thinking_and_truncation_diagnostics():
+    seen: list[dict] = []
+
+    def ok_handler(request: httpx.Request) -> httpx.Response:
+        seen.append(json.loads(request.content.decode("utf-8")))
+        return httpx.Response(
+            200,
+            json={
+                "choices": [{"finish_reason": "stop", "message": {"role": "assistant", "content": "{}"}}],
+                "usage": {"prompt_tokens": 100, "completion_tokens": 50, "total_tokens": 150},
+            },
+        )
+
+    # Third-party relay should NOT get thinking field injected
+    relay_client = AsyncLlmClient(
+        LlmConfig(
+            provider_id="DeepSeek",
+            provider_name="Relay",
+            base_url="https://relay.example.com/v1",
+            model="deepseek-chat",
+            api_key="sk-test",
+            check_balance=False,
+        ),
+        transport=httpx.MockTransport(ok_handler),
+    )
+    for task_label in ("video_concepts", "video_storyboard_try1", "video_style_compile"):
+        await relay_client.chat(
+            [{"role": "user", "content": "hi"}],
+            task_label=task_label,
+            max_output_tokens=MAX_VIDEO_PLAN_OUTPUT_TOKENS,
+        )
+        assert seen[-1]["max_tokens"] == MAX_VIDEO_PLAN_OUTPUT_TOKENS
+        assert "thinking" not in seen[-1]
+
+    with pytest.raises(LlmError):
+        await relay_client.chat(
+            [{"role": "user", "content": "hi"}],
+            task_label="video_storyboard_try1",
+            max_output_tokens=MAX_VIDEO_PLAN_OUTPUT_TOKENS + 1,
+        )
+    with pytest.raises(LlmError):
+        await relay_client.chat(
+            [{"role": "user", "content": "hi"}],
+            task_label="video_scene_code_try1",
+            max_output_tokens=MAX_VIDEO_CODE_OUTPUT_TOKENS + 1,
+        )
+
+    # Official MiMo endpoint DOES receive thinking: disabled
+    mimo_client = AsyncLlmClient(
+        LlmConfig(
+            provider_id="MiMo",
+            provider_name="MiMo",
+            base_url="https://api.xiaomimimo.com/v1",
+            model="mimo-v2.6-flash",
+            api_key="sk-test",
+            check_balance=False,
+        ),
+        transport=httpx.MockTransport(ok_handler),
+    )
+    await mimo_client.chat([{"role": "user", "content": "hi"}], task_label="video_concepts", max_output_tokens=3072)
+    assert seen[-1]["thinking"] == {"type": "disabled"}
+
+    # Truncation error surfaces finish_reason, completion_tokens, and max_tokens
+    def trunc_handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "choices": [{"finish_reason": "length", "message": {"role": "assistant", "content": "{\"partial\":"}}],
+                "usage": {"prompt_tokens": 500, "completion_tokens": 1600, "total_tokens": 2100},
+            },
+        )
+
+    trunc_client = AsyncLlmClient(
+        LlmConfig(
+            provider_id="OpenAI",
+            provider_name="OpenAI",
+            base_url="https://api.openai.com/v1",
+            model="gpt-4o-mini",
+            api_key="sk-test",
+            check_balance=False,
+        ),
+        transport=httpx.MockTransport(trunc_handler),
+    )
+    with pytest.raises(LlmError) as exc_trunc:
+        await trunc_client.chat([{"role": "user", "content": "hi"}], task_label="draft")
+    assert "finish_reason=length" in exc_trunc.value.message
+    assert "completion_tokens=1600" in exc_trunc.value.message
+    assert f"max_tokens={MAX_OUTPUT_TOKENS}" in exc_trunc.value.message
+    assert exc_trunc.value.usage_records[-1]["completionTokens"] == 1600

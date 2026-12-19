@@ -25,6 +25,7 @@ class StoryboardState(TypedDict, total=False):
     aspect_ratio: str
     world_preset: str
     concept_metaphors: list[dict[str, Any]]
+    skip_concepts: bool
     one_line_thesis: str
     aha_moment: str
     reference_text: str
@@ -42,6 +43,7 @@ class StoryboardState(TypedDict, total=False):
     fact_bundle: dict[str, Any]
     visual_bible: str
     scenes: list[dict[str, Any]]
+    validation_warnings: list[str]
     usage_records: list[dict[str, Any]]
 
 
@@ -50,6 +52,173 @@ VALID_CAMERA_MOVES = ("push_in", "pull_out", "pan_right", "steady_pulse")
 VALID_DRAW_MODES = ("blank", "concrete_action", "camera_zoom", "split_experiment", "mass_simulation", "curve_reveal")
 VALID_AUDIO_MODES = ("cinema_sfx", "beat_sync", "narrated")
 FORBIDDEN_PPT_TERMS = ("卡片", "柱状图卡", "STEP 角标", "灰框", "灰色框", "对比框", "流程图节点", "顶部大标题盒")
+
+
+_THINK_BLOCK_RE = re.compile(r"<think>[\s\S]*?</think>", re.IGNORECASE)
+_FENCED_JSON_RE = re.compile(r"```(?:json)?\s*([\s\S]*?)```", re.IGNORECASE)
+
+
+def _safe_float(val: Any, default: float) -> float:
+    if val is None or isinstance(val, bool):
+        return default
+    if isinstance(val, (int, float)):
+        return float(val)
+    cleaned = str(val).strip().lower()
+    cleaned = re.sub(r"(?:sec|secs|seconds|s|秒)+$", "", cleaned).strip()
+    if not cleaned:
+        return default
+    try:
+        return float(cleaned)
+    except (TypeError, ValueError):
+        return default
+
+
+def _slice_balanced_json(text: str) -> str:
+    start_idx = -1
+    open_ch = ""
+    for i, ch in enumerate(text):
+        if ch in ("{", "["):
+            start_idx = i
+            open_ch = ch
+            break
+    if start_idx < 0:
+        return text.strip()
+    close_ch = "}" if open_ch == "{" else "]"
+    depth = 0
+    in_string = False
+    escaped = False
+    for i in range(start_idx, len(text)):
+        ch = text[i]
+        if in_string:
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == '"':
+                in_string = False
+            continue
+        if ch == '"':
+            in_string = True
+        elif ch == open_ch:
+            depth += 1
+        elif ch == close_ch:
+            depth -= 1
+            if depth == 0:
+                return text[start_idx : i + 1]
+    return text[start_idx:].strip()
+
+
+def extract_json_object(text: str) -> Any:
+    """Strips <think> blocks, extracts fenced or outermost balanced JSON, and parses it."""
+    cleaned = _THINK_BLOCK_RE.sub("", str(text or "")).strip()
+    fence = _FENCED_JSON_RE.search(cleaned)
+    if fence:
+        candidate = fence.group(1).strip()
+        try:
+            return json.loads(candidate)
+        except json.JSONDecodeError:
+            return json.loads(_slice_balanced_json(candidate))
+    try:
+        return json.loads(cleaned)
+    except json.JSONDecodeError:
+        return json.loads(_slice_balanced_json(cleaned))
+
+
+_extract_json_object = extract_json_object
+
+
+def _utf8_messages_bytes(messages: list[dict[str, str]]) -> int:
+    return len(json.dumps(messages, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
+
+
+def _fit_messages_to_byte_budget(
+    system_prompt: str,
+    user_payload: dict[str, Any],
+    *,
+    max_bytes: int = 11_200,
+    extra_suffix: str = "",
+) -> list[dict[str, str]]:
+    """Progressively trims lower-priority payload fields so serialized messages stay <= max_bytes UTF-8."""
+    data = json.loads(json.dumps(user_payload, ensure_ascii=False))
+    suffix = str(extra_suffix or "")
+
+    def _build() -> list[dict[str, str]]:
+        content = json.dumps(data, ensure_ascii=False)
+        if suffix:
+            content = f"{content}\n\n{suffix}"
+        return [
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": content},
+        ]
+
+    msgs = _build()
+    if _utf8_messages_bytes(msgs) <= max_bytes:
+        return msgs
+
+    # 1. Trim facts[].detail
+    if isinstance(data.get("facts"), list):
+        for limit in (120, 60, 0):
+            for f in data["facts"]:
+                if isinstance(f, dict) and "detail" in f:
+                    if limit == 0:
+                        f.pop("detail", None)
+                    else:
+                        f["detail"] = str(f.get("detail") or "")[:limit]
+            msgs = _build()
+            if _utf8_messages_bytes(msgs) <= max_bytes:
+                return msgs
+
+    # 2. Trim conceptMetaphors[].whyItClicks / visualAnchor
+    if isinstance(data.get("conceptMetaphors"), list):
+        for why_lim, anc_lim in ((60, 60), (24, 40), (0, 32)):
+            for m in data["conceptMetaphors"]:
+                if isinstance(m, dict):
+                    if why_lim == 0:
+                        m.pop("whyItClicks", None)
+                    elif "whyItClicks" in m:
+                        m["whyItClicks"] = str(m.get("whyItClicks") or "")[:why_lim]
+                    if "visualAnchor" in m:
+                        m["visualAnchor"] = str(m.get("visualAnchor") or "")[:anc_lim]
+            msgs = _build()
+            if _utf8_messages_bytes(msgs) <= max_bytes:
+                return msgs
+
+    # 3. Trim visualBible
+    if isinstance(data.get("visualBible"), str):
+        for lim in (160, 90, 0):
+            data["visualBible"] = data["visualBible"][:lim]
+            msgs = _build()
+            if _utf8_messages_bytes(msgs) <= max_bytes:
+                return msgs
+
+    # 4. Reduce facts count (keep at least 1) and shorten claim
+    if isinstance(data.get("facts"), list):
+        while len(data["facts"]) > 1:
+            data["facts"].pop()
+            msgs = _build()
+            if _utf8_messages_bytes(msgs) <= max_bytes:
+                return msgs
+        for claim_lim in (100, 60):
+            for f in data["facts"]:
+                if isinstance(f, dict) and "claim" in f:
+                    f["claim"] = str(f.get("claim") or "")[:claim_lim]
+            msgs = _build()
+            if _utf8_messages_bytes(msgs) <= max_bytes:
+                return msgs
+
+    # 5. Last resort: trim validation error suffix and excess metaphors
+    if suffix:
+        suffix = suffix[:300]
+        msgs = _build()
+        if _utf8_messages_bytes(msgs) <= max_bytes:
+            return msgs
+    if isinstance(data.get("conceptMetaphors"), list):
+        while len(data["conceptMetaphors"]) > 1:
+            data["conceptMetaphors"].pop()
+            msgs = _build()
+            if _utf8_messages_bytes(msgs) <= max_bytes:
+                return msgs
+    return _build()
 
 
 def _extract_keyword(text: str, fallback: str = "核心要点") -> str:
@@ -87,16 +256,16 @@ def _infer_world_preset(topic: str, style_name: str = "", explicit: str = "") ->
 
 def compute_cinema_sample_times(subtitles: list[dict[str, Any]], duration_sec: float) -> list[float]:
     """Computes up to 6 keyframe timestamps covering non-blank subtitle peaks & >=2.0s silent reveal gaps."""
-    dur = max(2.0, float(duration_sec or 14.0))
+    dur = max(2.0, _safe_float(duration_sec, 14.0))
     candidates: list[float] = []
     ordered = sorted(
         [s for s in (subtitles or []) if isinstance(s, dict)],
-        key=lambda x: float(x.get("startSec", 0.0)),
+        key=lambda x: _safe_float(x.get("startSec"), 0.0),
     )
     prev_end = 0.0
     for sub in ordered:
-        start = max(0.0, float(sub.get("startSec", 0.0)))
-        end = min(dur, float(sub.get("endSec", start + 3.0)))
+        start = max(0.0, _safe_float(sub.get("startSec"), 0.0))
+        end = min(dur, _safe_float(sub.get("endSec"), start + 3.0))
         if start - prev_end >= 2.0:
             # Silent visual reveal gap midpoint
             candidates.append(round(prev_end + (start - prev_end) * 0.5, 2))
@@ -142,7 +311,7 @@ def validate_cinema_storyboard(segments: list[dict[str, Any]]) -> list[str]:
         return ["未产出任何连续电影段落"]
     for idx, seg in enumerate(segments, start=1):
         subs = seg.get("subtitles") or []
-        dur = float(seg.get("durationSec") or 0.0)
+        dur = _safe_float(seg.get("durationSec"), 0.0)
         if not isinstance(subs, list) or len(subs) < 2:
             errors.append(f"第 {idx} 段字幕句数不足（须 >= 2 句连续演进）")
         if dur < 10.0:
@@ -530,33 +699,24 @@ def _run_layer1a_concepts(state: StoryboardState) -> StoryboardState:
         "preferredStyle": style_name or "无（由导演自动推荐世界观）",
         "facts": facts[:8],
     }
+    concepts_msgs = _fit_messages_to_byte_budget(system_prompt, user_payload, max_bytes=11_200)
     client = AsyncLlmClient(llm_config)
-    res = asyncio.run(
-        client.chat(
-            [
-                {"role": "system", "content": system_prompt},
-                {"role": "user", "content": json.dumps(user_payload, ensure_ascii=False)},
-            ],
-            task_label="video_concepts",
-        )
-    )
-    usage_records.append(
-        {
-            "requestId": res.request_id,
-            "provider": res.provider,
-            "model": res.model,
-            "status": "success",
-            "promptTokens": res.usage.get("prompt_tokens", 0),
-            "completionTokens": res.usage.get("completion_tokens", 0),
-            "totalTokens": res.usage.get("total_tokens", 0),
-            "estimatedCny": res.estimated_cny,
-            "latencyMs": res.latency_ms,
-            "taskLabel": "video_concepts",
-        }
-    )
-    raw = re.sub(r"^```(?:json)?\s*", "", res.content.strip()).rstrip("`").strip()
     try:
-        parsed = json.loads(raw)
+        res = asyncio.run(
+            client.chat(
+                concepts_msgs,
+                task_label="video_concepts",
+                max_output_tokens=3_072,
+            )
+        )
+    except WorkflowError as exc:
+        exc.usage_records = [*usage_records, *client.usage_records]
+        raise
+    finally:
+        usage_records.extend(client.usage_records)
+    raw = str(res.content or "").strip()
+    try:
+        parsed = extract_json_object(raw)
     except Exception as exc:
         raise WorkflowError(
             f"模型返回的概念隐喻 JSON 无法解析，请重试。（摘要：{raw[:120]}）",
@@ -603,7 +763,17 @@ def _normalize_cinema_segments(
     normalized: list[dict[str, Any]] = []
     total_n = min(5, max(1, len(raw_segments)))
 
-    for idx, seg in enumerate(raw_segments[:5], start=1):
+    def _seg_sort_key(pair: tuple[int, Any]) -> tuple[int, int]:
+        idx0, seg = pair
+        if isinstance(seg, dict) and seg.get("segmentOrder") is not None:
+            try:
+                return (0, int(seg["segmentOrder"]))
+            except (TypeError, ValueError):
+                pass
+        return (1, idx0)
+
+    ordered_segs = [seg for _, seg in sorted(enumerate(raw_segments), key=_seg_sort_key)]
+    for idx, seg in enumerate(ordered_segs[:5], start=1):
         if not isinstance(seg, dict):
             continue
         raw_subs = seg.get("subtitles") or []
@@ -616,8 +786,8 @@ def _normalize_cinema_segments(
                 text = str(s.get("text") or "").strip()[:48]
                 if not text:
                     continue
-                start_sec = round(max(0.0, float(s.get("startSec", cursor))), 2)
-                end_sec = round(float(s.get("endSec", start_sec + 3.4)), 2)
+                start_sec = round(max(0.0, _safe_float(s.get("startSec"), cursor)), 2)
+                end_sec = round(_safe_float(s.get("endSec"), start_sec + 3.4), 2)
                 if end_sec <= start_sec + 0.6:
                     end_sec = round(start_sec + 3.0, 2)
                 raw_draw = str(s.get("drawMode") or "concrete_action").strip().lower()
@@ -641,7 +811,7 @@ def _normalize_cinema_segments(
                 cursor = round(end_sec + 0.4, 2)
 
         last_end = max((s["endSec"] for s in subs), default=12.0)
-        dur = round(max(10.0, min(32.0, float(seg.get("durationSec") or (last_end + 0.8)))), 2)
+        dur = round(max(10.0, min(32.0, _safe_float(seg.get("durationSec"), last_end + 0.8))), 2)
         if dur < last_end + 0.4:
             dur = round(min(34.0, last_end + 0.6), 2)
 
@@ -682,13 +852,14 @@ def _build_storyboard_graph(rag_retriever: RagRetrieverFn | None = None):
     def layer1a_concepts_and_metaphors(state: StoryboardState) -> StoryboardState:
         if state.get("aspect_ratio") != "16:9":
             return {}
-        if state.get("concept_metaphors"):
+        if state.get("concept_metaphors") or state.get("skip_concepts"):
             return {
                 "world_preset": _infer_world_preset(
                     str(state.get("topic") or ""),
                     style_name=str(state.get("style_name") or ""),
                     explicit=str(state.get("world_preset") or ""),
-                )
+                ),
+                "concept_metaphors": list(state.get("concept_metaphors") or []),
             }
         return _run_layer1a_concepts(state)
 
@@ -760,34 +931,33 @@ def _build_storyboard_graph(rag_retriever: RagRetrieverFn | None = None):
             }
             client = AsyncLlmClient(llm_config)
             validation_err_text = ""
+            errs: list[str] = []
             normalized: list[dict[str, Any]] = []
             for sb_try in range(2):
-                messages = [
-                    {"role": "system", "content": system_prompt},
-                    {
-                        "role": "user",
-                        "content": json.dumps(user_payload, ensure_ascii=False)
-                        + (f"\n\n上次输出未通过静态校验，请立即修正：{validation_err_text}" if validation_err_text else ""),
-                    },
-                ]
-                res = asyncio.run(client.chat(messages, task_label=f"video_storyboard_try{sb_try + 1}"))
-                usage_records.append(
-                    {
-                        "requestId": res.request_id,
-                        "provider": res.provider,
-                        "model": res.model,
-                        "status": "success",
-                        "promptTokens": res.usage.get("prompt_tokens", 0),
-                        "completionTokens": res.usage.get("completion_tokens", 0),
-                        "totalTokens": res.usage.get("total_tokens", 0),
-                        "estimatedCny": res.estimated_cny,
-                        "latencyMs": res.latency_ms,
-                        "taskLabel": "video_storyboard",
-                    }
+                suffix = f"上次输出未通过静态校验，请立即修正：{validation_err_text}" if validation_err_text else ""
+                messages = _fit_messages_to_byte_budget(
+                    system_prompt,
+                    user_payload,
+                    max_bytes=11_200,
+                    extra_suffix=suffix,
                 )
-                raw = re.sub(r"^```(?:json)?\s*", "", res.content.strip()).rstrip("`").strip()
                 try:
-                    parsed = json.loads(raw)
+                    res = asyncio.run(
+                        client.chat(
+                            messages,
+                            task_label=f"video_storyboard_try{sb_try + 1}",
+                            max_output_tokens=4_096,
+                        )
+                    )
+                except WorkflowError as exc:
+                    exc.usage_records = [*usage_records, *client.usage_records]
+                    raise
+                finally:
+                    usage_records.extend(client.usage_records)
+                    client.usage_records.clear()
+                raw = str(res.content or "").strip()
+                try:
+                    parsed = extract_json_object(raw)
                 except Exception as exc:
                     raise WorkflowError(
                         f"模型返回的 16:9 电影分镜 JSON 无法解析，请重试。（摘要：{raw[:120]}）",
@@ -797,8 +967,10 @@ def _build_storyboard_graph(rag_retriever: RagRetrieverFn | None = None):
                     ) from exc
 
                 raw_segs = parsed.get("segments") if isinstance(parsed, dict) else parsed
+                fell_back_to_scenes = False
                 if not isinstance(raw_segs, list) or not raw_segs:
                     raw_segs = parsed.get("scenes") if isinstance(parsed, dict) else []
+                    fell_back_to_scenes = True
                 if not isinstance(raw_segs, list) or not raw_segs:
                     raise WorkflowError(
                         "模型未返回有效的电影段落分镜，请重试。",
@@ -807,17 +979,27 @@ def _build_storyboard_graph(rag_retriever: RagRetrieverFn | None = None):
                         usage_records=usage_records,
                     )
                 normalized = _normalize_cinema_segments(raw_segs, knowledge_mode=str(state.get("knowledge_mode") or "NONE"))
+                if not normalized or (fell_back_to_scenes and not any(s.get("subtitles") for s in normalized)):
+                    raise WorkflowError(
+                        "模型返回的分镜缺少 16:9 连续电影字幕数组（subtitles），请重试。",
+                        status_code=502,
+                        code="STORYBOARD_EMPTY",
+                        usage_records=usage_records,
+                    )
                 errs = validate_cinema_storyboard(normalized)
                 if not errs:
                     break
                 validation_err_text = "；".join(errs)
 
-            return {
+            out_state: StoryboardState = {
                 "scenes": normalized,
                 "visual_bible": visual_bible,
                 "world_preset": world_preset,
                 "usage_records": usage_records,
             }
+            if errs:
+                out_state["validation_warnings"] = errs
+            return out_state
 
         # --- Legacy V2 9:16 Portrait Mode ---
         if llm_config is not None:
@@ -848,34 +1030,28 @@ def _build_storyboard_graph(rag_retriever: RagRetrieverFn | None = None):
                 "每幕包含 sceneOrder, shotType, cameraMove, stepTag, badge, keyword, narration, visualIntent, transitionHint, evidenceIds, citation, beatCount。\n"
                 "仅输出合法 JSON。"
             )
-            user_prompt = json.dumps(
+            v2_messages = _fit_messages_to_byte_budget(
+                system_prompt,
                 {"topic": state.get("topic"), "sceneCount": scene_count, "facts": facts},
-                ensure_ascii=False,
+                max_bytes=11_200,
             )
             client = AsyncLlmClient(llm_config)
-            res = asyncio.run(
-                client.chat(
-                    [{"role": "system", "content": system_prompt}, {"role": "user", "content": user_prompt}],
-                    task_label="video_storyboard",
-                )
-            )
-            usage_records.append(
-                {
-                    "requestId": res.request_id,
-                    "provider": res.provider,
-                    "model": res.model,
-                    "status": "success",
-                    "promptTokens": res.usage.get("prompt_tokens", 0),
-                    "completionTokens": res.usage.get("completion_tokens", 0),
-                    "totalTokens": res.usage.get("total_tokens", 0),
-                    "estimatedCny": res.estimated_cny,
-                    "latencyMs": res.latency_ms,
-                    "taskLabel": "video_storyboard",
-                }
-            )
-            raw = re.sub(r"^```(?:json)?\s*", "", res.content.strip()).rstrip("`").strip()
             try:
-                parsed = json.loads(raw)
+                res = asyncio.run(
+                    client.chat(
+                        v2_messages,
+                        task_label="video_storyboard",
+                        max_output_tokens=4_096,
+                    )
+                )
+            except WorkflowError as exc:
+                exc.usage_records = [*usage_records, *client.usage_records]
+                raise
+            finally:
+                usage_records.extend(client.usage_records)
+            raw = str(res.content or "").strip()
+            try:
+                parsed = extract_json_object(raw)
             except Exception as exc:
                 raise WorkflowError(
                     f"模型返回的分镜 JSON 无法解析，请重试。（摘要：{raw[:120]}）",
@@ -949,8 +1125,8 @@ def _build_storyboard_graph(rag_retriever: RagRetrieverFn | None = None):
             item = dict(s)
             subs = item.get("subtitles") or []
             if audio_mode == "cinema_sfx":
-                max_end = max((float(x.get("endSec", 0.0)) for x in subs if isinstance(x, dict)), default=0.0)
-                dur_sec = round(max(float(item.get("durationSec") or 14.0), max_end + 0.6), 3)
+                max_end = max((_safe_float(x.get("endSec"), 0.0) for x in subs if isinstance(x, dict)), default=0.0)
+                dur_sec = round(max(_safe_float(item.get("durationSec"), 14.0), max_end + 0.6), 3)
                 item["durationSec"] = dur_sec
                 item["audioDurationMs"] = int(round(dur_sec * 1000))
                 item["beats"] = compute_scene_beats(dur_sec, bpm, beat_offset_ms)
@@ -1062,8 +1238,8 @@ def refresh_scene_timing(
     offset_ms = max(0, int(bgm_beat_offset_ms or 0))
     if audio_mode == "cinema_sfx":
         subs = list(subtitles or [])
-        max_end = max((float(s.get("endSec", 0.0)) for s in subs if isinstance(s, dict)), default=0.0)
-        dur = round(max(4.0, float(duration_sec or 0.0), max_end + 0.6), 3)
+        max_end = max((_safe_float(s.get("endSec"), 0.0) for s in subs if isinstance(s, dict)), default=0.0)
+        dur = round(max(4.0, _safe_float(duration_sec, 0.0), max_end + 0.6), 3)
         return {
             "beatCount": max(4, int(round(dur * 2))),
             "durationSec": dur,
@@ -1181,6 +1357,7 @@ def run_storyboard_pipeline(
     aspect_ratio: str = "16:9",
     world_preset: str = "",
     concept_metaphors: list[dict[str, Any]] | None = None,
+    skip_concepts: bool = False,
     visual_bible: str = "",
     reference_text: str = "",
     user_id: int | None = None,
@@ -1212,6 +1389,7 @@ def run_storyboard_pipeline(
             "aspect_ratio": aspect_ratio or "16:9",
             "world_preset": world_preset,
             "concept_metaphors": list(concept_metaphors or []),
+            "skip_concepts": bool(skip_concepts),
             "visual_bible": visual_bible,
             "reference_text": reference_text,
             "user_id": user_id,
@@ -1236,6 +1414,7 @@ def run_storyboard_pipeline(
         "visualBible": final_state.get("visual_bible", ""),
         "conceptMetaphors": final_state.get("concept_metaphors", []),
         "scenes": final_state["scenes"],
+        "validationWarnings": final_state.get("validation_warnings", []),
         "bgm": {
             "id": bgm["id"],
             "bpm": int(bgm_bpm or bgm["bpm"]),

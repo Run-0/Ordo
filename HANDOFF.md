@@ -6,42 +6,42 @@
 
 ## 1. 当前基线与已完成成果
 
-- **仓库状态**：`main` 分支（最新已推提交 `27744d3` 为 V2 视频引擎）；当前工作区已完成 **Ordo 视频引擎 V3 升级（16:9 纯无旁白代码知识短片 · 连续长段 + 两阶段找具象形象 + 6144 无拘束手绘 + 6 帧无字幕 VLM 盲测 + 30 秒样片门禁）**，待用户真实模型验收后再决定提交。
+- **仓库状态**：`main` 分支（前一已推提交 `2f0bce5` 为 V3 16:9 电影引擎升级）；当前已完成 **V3 全链路 Bug 修复（Batch 1–3）并推送至 GitHub**，等待真实模型 4 步手工 E2E 验收。
 - **核心架构**：前端 Vue 3 + Naive UI → `backend-java`（Spring Boot 3.4.3 / JDK 17 / Flyway `V1`–`V8`，`:8080`）→ `agent-python`（FastAPI / LangGraph / Python 3.12 / RAG / TTS / 视频编排，`:8001`）→ `render-worker-node`（Node 22 + `@napi-rs/canvas` 原生 Skia + FFmpeg `rawvideo` 管道，`:8002`）。
-- **本次 V3 升级（M1–M4 全部落地）**：
-  - **M1 渲染器与电影音效底座**：`render-worker-node` 默认 `1920×1080`（兼容历史 `9:16`），新增 `drawRadialGlow`、`drawPathProgress`、`drawCinemaSubtitle`（支持 `center_blank` 与底部 80%–95% 严锁及无字幕留白空档）、`withCamera` `0.25x–4.0x` 大幅推拉、段首尾 `0.35s` 黑场淡入淡出（全程维持 `<1s -c:v copy` 无损瞬拼与 0ms SRT 漂移）、双套 6 帧 3×2 接触表（含字幕 + 隐藏字幕盲测版）、`SUBTITLE_BAND_POLLUTION` 与 `HERO_SCALE_TOO_SMALL` 硬质检；`sfx.py`/`mux.py` 新增 `click`/`riser`/`reveal`/`bass_drop`、`-28dBFS` 空间底噪及 `subtitles[]` SRT 导出。
-  - **M2 两阶段导演 + 6144 手绘 + 盲测闭环**：`AGENTS.md` / `docs/dev-and-test.md` / `client.py` 仅对 `video_scene_code*` 放宽至 `6144` tokens（并为 `video_vlm_qc` 隔离图像载荷限额，文本仍守 12KB）；新增 `POST /internal/video/concepts`（Node 1A 找日常具象物 + 自动推荐 `nocturne`/`fable`）、PPT 词静态门禁、150–350 行从零精绘 Prompt、无字幕 6 帧 VLM 盲测 4 问与最多 3 轮定向精修。
-  - **M3 Flyway `V7`–`V8` 与 Java 样片门禁/VLM 透传**：`V7__video_cinema_16x9_segments.sql` 将新行默认值升级为 `16:9` / `cinema_sfx` 并新增 `world_preset`/`concept_metaphors_json`/`sample_approved`/`subtitles_json`/`draw_mode`/`sample_times_json`/`contact_sheet_url`/`blind_contact_sheet_url`，`V8__video_audio_mode_cinema_sfx.sql` 补齐 `video_projects_audio_mode_check` 约束允许 `cinema_sfx`；新增 `concepts`（POST/PUT）与 `sample-approve` 接口、16:9 未放行第 1 段样片前拦阻第 2..N 段生成（`409 SAMPLE_APPROVAL_REQUIRED`）、复用 `ConnectionService` BYOK 加密体系的可选 VLM 透传与记账。
-  - **M4 前端四步导演工作台**：`VideoPage.vue` 上线四步条（1 找具象形象可编辑卡片 → 2 连续段落字幕时间轴 → 3 首段 30 秒样片与含/无字幕 6 帧拼图验收门禁 → 4 全片预览与导出 MP4 ▾）、16:9 宽屏播放器及顶栏可选审片视觉模型下拉。
-- **最新自动化验证证据（均 `¥0` 成本）**：
-  - `render-worker-node` `npm test`：**8/8 PASS**；
-  - `agent-python` `uv run pytest tests/test_video_engine.py -v`：**10/10 PASS**；
-  - `backend-java` `.\mvnw.cmd test`：**PASS**；
-  - `frontend` `npm run build`：**PASS**（`✓ built in 1.56s`）。
+- **本轮 Batch 1–3 修复要点**：
+  - **Batch 1（P0 截断 / 字节 / 跳过概念 / 超时）**：`client.py` 新增 `MAX_VIDEO_PLAN_OUTPUT_TOKENS = 4_096`（覆盖 `video_storyboard*`/`video_concepts*`/`video_style_compile*`），保留 `video_scene_code*` `6_144` 上限；仅官方域名（`api.deepseek.com`/`api.xiaomimimo.com`）注入 `thinking: disabled`；截断报错透出 `finish_reason`/`completion_tokens`/`max_tokens`；同步 `AGENTS.md` §5、`docs/dev-and-test.md`、`test_llm_client.py`。`storyboard_graph.py`/`scene_code_graph.py`/`style_compiler.py`/`router.py` 新增 `extract_json_object`（去 `<think>` + 括号配平）、`_safe_float`、`<=11,200B` UTF-8 分级裁剪、`segmentOrder` 排序、`validationWarnings` 透传、`finally` 收集 `usage_records`、端到端 `skipConcepts: true`（跳过 1A 不再偷调概念 LLM）；`renderer_client.py` 标记 `is_infra_error=True` 使基础设施故障直返 `503 RENDER_WORKER_UNAVAILABLE`。Java/Node 对齐超时（`180s`/`240s`/`360s`、锁租约 `360L`、SSE `600s` + 25s 心跳、422 `detail` 回退、30/60fps 统一公式）。
+  - **Batch 2（P0/P1 渲染 / 质检 / 工作台）**：`lib.js` 支持 `defaultSubtitles` 运行时覆盖、16:9 底部字幕单行自适应缩字（45→42→38px，超长双行上移 `H*0.84`），移除暴露给 LLM 的 `applySegmentFade`；`sandbox_runner.mjs` 新增词法级 `stripJsComments`、补齐 `Error`/`RegExp`/`Symbol`/TypedArray/`Path2D`、`ff.stdin.on('error')` 防 `EPIPE`、主题色淡入淡出、精确 `midSampleIndex`、`fileURLToPath` `isMain`；`ctx_proxy.js` 补记 `color`；`readcheck.js` 对齐 `midSampleIndex`、改进 `measureSubtitleBandPollution`（四角+底部 `98.5%`+垂直边缘）并更新 `FREEZE_FRAME` 文案。`VideoPage.vue` 建项后立即挂接防僵尸项目、跳过形象传 `skipConcepts: true`、`awaitVideoJob` 补进度文案与超时抛错、前后端收紧 `firstSceneHasPreview` 只认 `previewClipUrl`、明确 4 步状态、状态自愈与 `startNewProject()` 重置（保留已核实存在的 `GET /api/tts/voices`）。
+  - **Batch 3（P1/P2 健壮性与清理）**：`VideoRepository.updateProjectStyle` 仅从 `RENDERED` 回退；`VideoService` 将 VLM 校验前置到 `insertJob` 前、状态白名单降级 `QC_WARN`、`generateSceneCodeInternal(..., parentJobId)` 复用父 Job、`worldPreset` 回退、统一签名 URL、`timingWarning`/`previewWarning` WARN 日志。Python `mux.py` 跳过 `silent`/`none`/空串音效（修 `ev.get("type") or "tick"` 漏网）、超 36 个均匀抽样、`voice_concat.txt` 单引号转义；`scene_templates.py` `narrated` 省略 `drawCinemaSubtitle`、锚定 `pivotY=700` 防特写压入字幕带；`builtins.py`/`no_kb_provider.py` 清理 V2/PPT 残留描述；`router.py` 各端点 `finally` 清理临时 `work_dir`。
+- **最新实测验证证据（均 `¥0` 本地/模拟）**：
+  - 数据库（只读核查）：PG `flyway_schema_history` 最新 **`V8`**（`video audio mode cinema sfx`, `success=True`），`video_projects_audio_mode_check` 已允许 `cinema_sfx`；`V1`–`V8` 零修改。
+  - `render-worker-node` `npm test`：**9/9 PASS**（25.7s）；
+  - `agent-python` `uv run pytest -q`：**65/65 PASS**（50.6s）；
+  - `backend-java` `.\mvnw.cmd test -B`：**122/122 PASS**（`BUILD SUCCESS`，55.0s，含 `VideoServiceTest` 11/11）；
+  - `frontend` `npm run build`：**PASS**（`✓ built in 1.83s`）。
 - **明确未验证项**：
-  - 需用户在 `http://127.0.0.1:8080` 用真实代码模型（及可选视觉模型）实跑一条 16:9 纯无旁白短片，验收首段 30 秒样片与 6 帧盲测拼图质量；
-  - `evaluation/ui-check.mjs` 尚未适配新版四步视频页并跑无头回归；尚未在 WSL2 容器内全栈 `docker compose up -d --build` 实测。
+  - 真实模型 4 步手工 E2E 验收（立题找具象形象 → 跳过形象出分镜 → 改字幕出首段 30 秒样片与双套 6 帧拼图 → 放行全片与导出 1080p MP4/SRT）；
+  - `evaluation/ui-check.mjs` 无头浏览器回归与 WSL2 `docker compose up -d --build` 容器化全栈实测。
 
 ---
 
 ## 2. 核心目录与关键入口
 
 - **架构与演进说明**：[docs/roadmap.md](docs/roadmap.md)
-- **原生 Skia 渲染服务**：`render-worker-node/`（`server.mjs`, `core/lib.js`, `core/readcheck.js`, `core/sandbox_runner.mjs`）
-- **Python 视频引擎**：`agent-python/app/video/`（`facts/`, `styles/`, `audio/`, `workflows/`, `router.py`, `cli.py`）
-- **Java 视频模块**：`backend-java/src/main/java/com/ordo/modules/video/` + `db/migration/V3..V8`
+- **原生 Skia 渲染服务**：`render-worker-node/`（`server.mjs`, `core/lib.js`, `core/ctx_proxy.js`, `core/readcheck.js`, `core/sandbox_runner.mjs`）
+- **Python 视频引擎**：`agent-python/app/video/`（`facts/`, `styles/`, `audio/`, `workflows/`, `router.py`, `renderer_client.py`）
+- **Java 视频模块**：`backend-java/src/main/java/com/ordo/modules/video/` + `gateway/PythonVideoClient.java` + `db/migration/V3..V8`
 - **前端视频工作台**：`frontend/src/pages/VideoPage.vue` + `frontend/src/composables/useWorkbench.js`
 
 ---
 
 ## 3. 绝对不能违反的反向约束
 
-1. **视频模块红线**：`app/video/facts/` 禁止硬编码导入 `app/rag/`；`knowledgeMode`（`NONE`/`KB`）接口强校验；前端禁止直接执行 LLM JS；`render-worker-node` 严禁接入公网或持有 PG/Redis/OSS 密钥；仅 `video_scene_code*` 允许 `6144` tokens 上限，其他 LLM 调用严守 `1600` tokens；16:9 模式未通过第 1 段样片验收前严禁触发第 2..N 段生成。
+1. **视频模块红线**：`app/video/facts/` 禁止硬编码导入 `app/rag/`；`knowledgeMode`（`NONE`/`KB`）接口强校验；前端禁止直接执行 LLM JS；`render-worker-node` 严禁接入公网或持有 PG/Redis/OSS 密钥；Token 上限白名单：`video_scene_code*` ≤ `6144`，`video_storyboard*`/`video_concepts*`/`video_style_compile*` ≤ `4096`，其余严守 `1600`；16:9 未放行第 1 段样片前严禁触发第 2..N 段生成。
 2. **全局既有红线**：严禁篡改已执行的 Flyway `V1`–`V8`；所有 SQL 严格按 `user_id` 隔离；`<n-modal>` 内层根元素不加 `v-if`；未经用户明确授权禁止 `git commit` / `git push`。
 
 ---
 
 ## 4. 下一步待办
 
-1. 用户在 `http://127.0.0.1:8080` 实测 16:9 纯无旁白四步流（找具象形象 → 连续分镜 → 第 1 段 30 秒样片 & 6 帧无字幕拼图 → 放行全片与导出 MP4），按真实生成效果微调 Prompt 或拟音细节。
-2. 更新 `evaluation/ui-check.mjs` 并在 WSL2 中执行 `docker compose up -d --build` 容器化全栈验收。
+1. 在 `http://127.0.0.1:8080` 用真实模型跑通 4 步 E2E 验收（找具象形象 / 跳过形象分镜 / 改字幕出首段 30s 样片与双套 6 帧拼图 / 放行全片与导出 MP4/SRT）。
+2. 更新 `evaluation/ui-check.mjs` 适配四步视频页并在 WSL2 执行 `docker compose up -d --build` 容器化全栈验收。

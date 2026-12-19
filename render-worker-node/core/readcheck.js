@@ -110,24 +110,54 @@ function measureHeroVisualCoverage(buf, width, height) {
 
 function measureSubtitleBandPollution(blindBuf, width, height) {
   if (!blindBuf || !width || !height || width <= height) return 0;
-  // Compare y in [82%, 96%] against clean baseline at y = 98% for the same x to ignore smooth gradients/vignettes
+  // Combine top corners + bottom y=98.5% reference with local vertical gradient edge detection
+  // so smooth vignette/sky gradients don't false-positive while solid blocks reaching y=100% are caught.
   const x0 = Math.floor(width * 0.08);
   const x1 = Math.floor(width * 0.92);
   const y0 = Math.floor(height * 0.82);
   const y1 = Math.floor(height * 0.96);
   const baseY = Math.min(height - 2, Math.floor(height * 0.985));
+  const refA = (Math.floor(height * 0.03) * width + Math.floor(width * 0.03)) * 4;
+  const refB = (Math.floor(height * 0.03) * width + Math.floor(width * 0.97)) * 4;
+  const rA = blindBuf[refA] || 0, gA = blindBuf[refA + 1] || 0, bA = blindBuf[refA + 2] || 0;
+  const rB = blindBuf[refB] || 0, gB = blindBuf[refB + 1] || 0, bB = blindBuf[refB + 2] || 0;
+  const edgeStartY = Math.max(6, y0 - 24);
+
   let polluted = 0;
   let total = 0;
-  for (let y = y0; y < y1; y += 6) {
-    for (let x = x0; x < x1; x += 8) {
+  for (let x = x0; x < x1; x += 8) {
+    let hasColEdge = false;
+    for (let ey = edgeStartY; ey < y1; ey += 6) {
+      const eIdx = (ey * width + x) * 4;
+      const pIdx = ((ey - 6) * width + x) * 4;
+      const stepDelta =
+        Math.abs(blindBuf[eIdx] - blindBuf[pIdx]) +
+        Math.abs(blindBuf[eIdx + 1] - blindBuf[pIdx + 1]) +
+        Math.abs(blindBuf[eIdx + 2] - blindBuf[pIdx + 2]);
+      if (stepDelta > 28) {
+        hasColEdge = true;
+        break;
+      }
+    }
+    const bIdx = (baseY * width + x) * 4;
+    for (let y = y0; y < y1; y += 6) {
       total++;
       const idx = (y * width + x) * 4;
-      const bIdx = (baseY * width + x) * 4;
-      const delta =
+      const prevIdx = ((y - 6) * width + x) * 4;
+      const diffBase =
         Math.abs(blindBuf[idx] - blindBuf[bIdx]) +
         Math.abs(blindBuf[idx + 1] - blindBuf[bIdx + 1]) +
         Math.abs(blindBuf[idx + 2] - blindBuf[bIdx + 2]);
-      if (delta > 38) polluted++;
+      const diffAdj =
+        Math.abs(blindBuf[idx] - blindBuf[prevIdx]) +
+        Math.abs(blindBuf[idx + 1] - blindBuf[prevIdx + 1]) +
+        Math.abs(blindBuf[idx + 2] - blindBuf[prevIdx + 2]);
+      const dTopA = Math.abs(blindBuf[idx] - rA) + Math.abs(blindBuf[idx + 1] - gA) + Math.abs(blindBuf[idx + 2] - bA);
+      const dTopB = Math.abs(blindBuf[idx] - rB) + Math.abs(blindBuf[idx + 1] - gB) + Math.abs(blindBuf[idx + 2] - bB);
+      const diffTop = Math.min(dTopA, dTopB);
+      if ((diffBase > 38 && (diffBase > 60 || diffAdj > 14 || hasColEdge)) || (hasColEdge && diffTop > 58)) {
+        polluted++;
+      }
     }
   }
   return total > 0 ? polluted / total : 0;
@@ -171,6 +201,7 @@ export function evaluateReadcheck({
   duration,
   freezeDiffs,
   midFrameBuf = null,
+  midSampleIndex = -1,
   blindFrames = null,
   width = 1080,
   height = 1920,
@@ -178,14 +209,16 @@ export function evaluateReadcheck({
   const issues = [];
   const warnings = [];
 
-  // 1. Freeze-frame check across 0.2 -> 0.5 -> 0.8
+  // 1. Freeze-frame check across keyframes
   if (freezeDiffs) {
     const { diff02_05, diff05_08, diff02_08 } = freezeDiffs;
     const maxDiff = Math.max(diff02_05 ?? 0, diff05_08 ?? 0, diff02_08 ?? 0);
     if (maxDiff < 0.0025) {
+      const hasSixFrame = Array.isArray(blindFrames) && blindFrames.length > 0;
+      const timeLabel = hasSixFrame ? '6 帧采样时刻' : '0.2/0.5/0.8 时刻';
       issues.push({
         code: 'FREEZE_FRAME',
-        message: `画面在 0.2/0.5/0.8 时刻几乎完全静止（最大像素变化率 ${(maxDiff * 100).toFixed(3)}% < 0.25%），必须补充连续动画或节拍响应。`,
+        message: `画面在 ${timeLabel} 几乎完全静止（最大像素变化率 ${(maxDiff * 100).toFixed(3)}% < 0.25%），必须补充连续动画或节拍响应。`,
       });
     }
   }
@@ -272,7 +305,9 @@ export function evaluateReadcheck({
   // 4. Pixel-level text-vs-background contrast & hero visual coverage at mid-frame (0.5)
   let heroCoverage = null;
   if (midFrameBuf && midFrameBuf.length > 0) {
-    const midSample = samples.find((s) => Math.abs((s.frac ?? 0) - 0.5) < 0.06) || samples[Math.floor(samples.length / 2)];
+    const midSample = (midSampleIndex >= 0 && midSampleIndex < samples.length)
+      ? samples[midSampleIndex]
+      : (samples.find((s) => Math.abs((s.frac ?? 0) - 0.5) < 0.06) || samples[Math.floor(samples.length / 2)]);
     const midBoxes = (midSample?.boxes || []).filter(
       (b) => !b.isSubtitleOverlay && (b.alpha ?? 1) >= 0.4 && b.w > 8 && b.h > 8 && b.color
     );

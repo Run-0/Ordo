@@ -290,6 +290,25 @@ function wrapLines(ctx, text, maxWidth) {
   return lines;
 }
 
+export function applySegmentFade(ctx, W, H, t = 0, duration = 4, { fadeInSec = 0.35, fadeOutSec = 0.35, color = '#000000' } = {}) {
+  const fin = Math.max(0, Number(fadeInSec) || 0);
+  const fout = Math.max(0, Number(fadeOutSec) || 0);
+  let fadeAlpha = 0;
+  if (fin > 0 && t < fin) {
+    fadeAlpha = Math.max(fadeAlpha, 1 - easeOutQuad(clamp01(t / fin)));
+  }
+  if (fout > 0 && t > duration - fout) {
+    fadeAlpha = Math.max(fadeAlpha, easeInQuad(clamp01((t - (duration - fout)) / fout)));
+  }
+  if (fadeAlpha <= 0.002) return;
+  ctx.save();
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.globalAlpha = clamp01(fadeAlpha);
+  ctx.fillStyle = color;
+  ctx.fillRect(0, 0, W, H);
+  ctx.restore();
+}
+
 export function createLib({
   width = 1080,
   height = 1920,
@@ -298,6 +317,7 @@ export function createLib({
   fontFamilies = null,
   onTextBox = null,
   styleMeta = null,
+  defaultSubtitles = null,
 } = {}) {
   const W = width;
   const H = height;
@@ -1210,25 +1230,6 @@ export function createLib({
     return tip;
   }
 
-  function applySegmentFade(ctx, t = 0, duration = 4, { fadeInSec = 0.35, fadeOutSec = 0.35, color = '#000000' } = {}) {
-    const fin = Math.max(0, Number(fadeInSec) || 0);
-    const fout = Math.max(0, Number(fadeOutSec) || 0);
-    let fadeAlpha = 0;
-    if (fin > 0 && t < fin) {
-      fadeAlpha = Math.max(fadeAlpha, 1 - easeOutQuad(clamp01(t / fin)));
-    }
-    if (fout > 0 && t > duration - fout) {
-      fadeAlpha = Math.max(fadeAlpha, easeInQuad(clamp01((t - (duration - fout)) / fout)));
-    }
-    if (fadeAlpha <= 0.002) return;
-    ctx.save();
-    ctx.setTransform(1, 0, 0, 1, 0, 0);
-    ctx.globalAlpha = clamp01(fadeAlpha);
-    ctx.fillStyle = color;
-    ctx.fillRect(0, 0, W, H);
-    ctx.restore();
-  }
-
   function drawSpotlight(ctx, x, y, radius = 440, { color = '', opacity = 0.22 } = {}) {
     const r = Math.max(40, Number(radius) || 440);
     const hex = String(color || defaultStyle.accent || '#F59E0B').replace('#', '');
@@ -1528,13 +1529,16 @@ export function createLib({
    */
   function drawCinemaSubtitle(ctx, subtitles, t = 0, style = defaultStyle) {
     if (hideSubtitles || reserveSubtitleBand) return;
-    if (typeof subtitles === 'string') {
-      drawCinemaCaption(ctx, subtitles, t, 4, style);
+    const effectiveSubs = (Array.isArray(defaultSubtitles) && defaultSubtitles.length > 0)
+      ? defaultSubtitles
+      : subtitles;
+    if (typeof effectiveSubs === 'string') {
+      drawCinemaCaption(ctx, effectiveSubs, t, 4, style);
       return;
     }
-    if (!Array.isArray(subtitles) || subtitles.length === 0) return;
+    if (!Array.isArray(effectiveSubs) || effectiveSubs.length === 0) return;
 
-    const active = subtitles.find((sub) => {
+    const active = effectiveSubs.find((sub) => {
       if (!sub || !sub.text) return false;
       const start = Number(sub.startSec ?? sub.start ?? 0);
       const end = Number(sub.endSec ?? sub.end ?? 0);
@@ -1576,19 +1580,41 @@ export function createLib({
         id: 'cinema_sub_center',
       });
     } else {
-      const fontSize = isLandscape ? 45 : 38;
+      const text = String(active.text);
+      const maxW = Math.round(W * (isLandscape ? 0.88 : 0.84));
+      let fontSize = isLandscape ? 45 : 38;
+      let maxLines = 2;
+      let baseRatio = 0.865;
+      if (isLandscape) {
+        // Fit single line cleanly inside 80%-95% band; shrink down to 38px before allowing 2 lines shifted upward
+        let fitsSingle = false;
+        for (const candidate of [45, 42, 38]) {
+          ctx.font = font(candidate, 600, 'sans');
+          if (ctx.measureText(text).width <= maxW) {
+            fontSize = candidate;
+            maxLines = 1;
+            fitsSingle = true;
+            break;
+          }
+        }
+        if (!fitsSingle) {
+          fontSize = 38;
+          maxLines = 2;
+          baseRatio = 0.84;
+        }
+      }
       // Strictly locked inside 80%-95% bottom safe band for 16:9 (no grey card box)
       const yPos = isLandscape
-        ? Math.round(H * 0.865 + (1 - cin) * 8)
+        ? Math.round(H * baseRatio + (1 - cin) * 8)
         : Math.round(safeRect().bottom - 88 + (1 - cin) * 10);
-      drawWrappedText(ctx, String(active.text), W / 2, yPos, Math.round(W * 0.84), {
+      drawWrappedText(ctx, text, W / 2, yPos, maxW, {
         fontSize,
         weight: 600,
         family: 'sans',
         color: st.ink,
         align: 'center',
         lineHeight: 1.24,
-        maxLines: 2,
+        maxLines,
         alpha,
         shadowColor: st.isLight ? 'rgba(255,255,255,0.75)' : 'rgba(0,0,0,0.78)',
         shadowBlur: 10,
@@ -1715,7 +1741,6 @@ export function createLib({
     drawSpotlight,
     drawRadialGlow,
     drawPathProgress,
-    applySegmentFade,
     drawParallaxStage,
     drawSilhouetteFigure,
     drawKineticHeadline,

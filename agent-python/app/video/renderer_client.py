@@ -12,7 +12,25 @@ from app.config import settings
 
 
 class RenderWorkerError(RuntimeError):
-    pass
+    def __init__(self, message: str, *, is_infra_error: bool = False):
+        super().__init__(message)
+        self.is_infra_error = is_infra_error
+
+
+def _looks_like_infra_message(msg: str) -> bool:
+    lower = msg.lower()
+    return any(
+        tok in lower
+        for tok in (
+            "单幕渲染超时",
+            "渲染子进程启动失败",
+            "渲染子进程输出解析失败",
+            "输出路径超出",
+            "timed out",
+            "econnrefused",
+            "socket hang up",
+        )
+    )
 
 
 class SkiaRenderClient:
@@ -29,7 +47,7 @@ class SkiaRenderClient:
 
     def _run_local_child(self, payload: dict[str, Any], timeout_sec: float) -> dict[str, Any]:
         if not self.runner_path.exists():
-            raise RenderWorkerError(f"找不到本地 Skia 渲染脚本：{self.runner_path}")
+            raise RenderWorkerError(f"找不到本地 Skia 渲染脚本：{self.runner_path}", is_infra_error=True)
         child_env = {
             "PATH": os.environ.get("PATH", ""),
             "SYSTEMROOT": os.environ.get("SYSTEMROOT", ""),
@@ -38,21 +56,33 @@ class SkiaRenderClient:
             "FFMPEG_BIN": os.environ.get("FFMPEG_BIN", ""),
             "NODE_ENV": "production",
         }
-        proc = subprocess.run(
-            ["node", "--max-old-space-size=512", str(self.runner_path)],
-            input=json.dumps(payload, ensure_ascii=False),
-            text=True,
-            encoding="utf-8",
-            capture_output=True,
-            env=child_env,
-            timeout=timeout_sec,
-        )
+        try:
+            proc = subprocess.run(
+                ["node", "--max-old-space-size=512", str(self.runner_path)],
+                input=json.dumps(payload, ensure_ascii=False),
+                text=True,
+                encoding="utf-8",
+                capture_output=True,
+                env=child_env,
+                timeout=timeout_sec,
+            )
+        except subprocess.TimeoutExpired as exc:
+            raise RenderWorkerError(
+                f"渲染子进程超时（>{round(timeout_sec)}s），已终止。",
+                is_infra_error=True,
+            ) from exc
+        except OSError as exc:
+            raise RenderWorkerError(f"渲染子进程启动失败：{exc}", is_infra_error=True) from exc
         try:
             data = json.loads((proc.stdout or "").strip() or "{}")
         except json.JSONDecodeError as exc:
-            raise RenderWorkerError(f"渲染子进程输出解析失败 (exit={proc.returncode}): {proc.stderr[-300:]}") from exc
+            raise RenderWorkerError(
+                f"渲染子进程输出解析失败 (exit={proc.returncode}): {proc.stderr[-300:]}",
+                is_infra_error=True,
+            ) from exc
         if proc.returncode != 0 or data.get("ok") is False:
-            raise RenderWorkerError(str(data.get("error") or proc.stderr or f"渲染失败 (exit={proc.returncode})"))
+            msg = str(data.get("error") or proc.stderr or f"渲染失败 (exit={proc.returncode})")
+            raise RenderWorkerError(msg, is_infra_error=_looks_like_infra_message(msg))
         return data
 
     def _post_rpc(self, path: str, payload: dict[str, Any], timeout_sec: float) -> dict[str, Any]:
@@ -65,14 +95,22 @@ class SkiaRenderClient:
                     json=payload,
                     headers={"X-Internal-Token": self.internal_token},
                 )
-            data = resp.json()
+            try:
+                data = resp.json()
+            except ValueError as exc:
+                raise RenderWorkerError(
+                    f"render-worker 返回非 JSON（HTTP {resp.status_code}）",
+                    is_infra_error=True,
+                ) from exc
             if resp.status_code >= 400 or data.get("ok") is False:
-                raise RenderWorkerError(str(data.get("error") or f"render-worker HTTP {resp.status_code}"))
+                msg = str(data.get("error") or f"render-worker HTTP {resp.status_code}")
+                is_infra = resp.status_code >= 500 or resp.status_code in (401, 403, 404) or _looks_like_infra_message(msg)
+                raise RenderWorkerError(msg, is_infra_error=is_infra)
             return data
         except RenderWorkerError:
             raise
         except Exception as exc:
-            raise RenderWorkerError(f"调用 render-worker-node 失败：{exc}") from exc
+            raise RenderWorkerError(f"调用 render-worker-node 失败：{exc}", is_infra_error=True) from exc
 
     def run_qc(
         self,
@@ -122,7 +160,7 @@ class SkiaRenderClient:
             payload["outputDir"] = str(output_dir.resolve())
         if preview_output_path:
             payload["previewOutputPath"] = str(preview_output_path.resolve())
-        timeout = max(60.0, float(duration) * 6.0)
+        timeout = max(95.0, float(duration) * 7.5)
         return self._post_rpc("/internal/render/qc", payload, timeout_sec=timeout)
 
     def render_scene(
@@ -164,5 +202,5 @@ class SkiaRenderClient:
             payload["subtitles"] = subtitles
         if segment_fade_sec is not None:
             payload["segmentFadeSec"] = segment_fade_sec
-        timeout = max(60.0 if fps <= 30 else 120.0, float(duration) * (fps / 4.0))
+        timeout = max(95.0, float(duration) * 7.5) if fps <= 30 else max(130.0, float(duration) * 15.5)
         return self._post_rpc("/internal/render/scene", payload, timeout_sec=timeout)

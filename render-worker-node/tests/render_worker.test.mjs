@@ -388,3 +388,104 @@ test('V3 16:9 pure-caption cinema mode: dual 3x2 contact sheets, drawPathProgres
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('Batch 2 fixes: comment-safe sandbox, runtime subtitle override, no double fade, fillText contrast & bottom-edge pollution', async () => {
+  // 1. Comments mentioning forbidden words must not trigger false-positive sandbox rejections
+  assert.doesNotThrow(() => validateSceneCodeSafety(`
+    // window glow and global grid with process particles
+    /* import hint: require nothing */
+    export default {
+      render(ctx, t, duration, lib) {
+        const msg = 'export default is fine inside string';
+        lib.drawGradientSky(ctx, ['#080E1A', '#111C30']);
+      }
+    };
+  `));
+
+  // 2. Sandbox exposes safe typed arrays/Error/RegExp/Path2D and removes lib.applySegmentFade
+  const checkLibScene = `
+    export default {
+      render(ctx, t, duration, lib) {
+        if (typeof lib.applySegmentFade === 'function') throw new Error('applySegmentFade must not be exposed');
+        const _arr = new Uint8ClampedArray(4);
+        const _re = new RegExp('ok');
+        const _e = new Error('test');
+        lib.drawGradientSky(ctx, ['#080E1A', '#111C30'], 180);
+        ctx.fillStyle = '#F59E0B';
+        ctx.fillRect(300 + t * 40, 220, 1200, 420);
+        const _subCheck = lib.drawCinemaSubtitle;
+        _subCheck(ctx, [{ startSec: 0, endSec: 5, text: '原始写死字幕', mode: 'bottom' }], t, lib.style);
+      }
+    };
+  `;
+  const overrideRes = await runSandboxJob({
+    mode: 'qc',
+    code: checkLibScene,
+    width: 1920,
+    height: 1080,
+    duration: 4.0,
+    subtitles: [{ startSec: 0, endSec: 5, text: '用户修改后的运行时字幕文案', mode: 'bottom' }],
+  });
+  assert.equal(overrideRes.ok, true);
+  assert.equal(overrideRes.qcReport.passed, true, JSON.stringify(overrideRes.qcReport.issues));
+  assert.ok(overrideRes.qcReport.freezeDiffs.diff02_08 > 0.0025);
+
+  // 3. ctx.fillText low-contrast check restored via ctx_proxy color capture
+  const rawLowContrast = `
+    export default {
+      render(ctx, t, duration, lib) {
+        lib.drawGradientSky(ctx, ['#FBF8F1', '#F4EDE0'], 180);
+        ctx.fillStyle = '#FFFFFF';
+        ctx.font = '700 48px sans-serif';
+        ctx.fillText('白底白字原生绘制', 320 + t * 20, 420);
+      }
+    };
+  `;
+  const contrastRes = await runSandboxJob({
+    mode: 'qc',
+    code: rawLowContrast,
+    width: 1920,
+    height: 1080,
+    duration: 3.0,
+  });
+  assert.ok(contrastRes.qcReport.issues.some((i) => i.code === 'LOW_TEXT_CONTRAST'));
+
+  // 4. Solid block extending all the way to y=100% (1080) MUST still be caught by SUBTITLE_BAND_POLLUTION
+  const fullBottomBlock = `
+    export default {
+      render(ctx, t, duration, lib) {
+        lib.drawGradientSky(ctx, ['#080E1A', '#111C30'], 180);
+        ctx.fillStyle = '#F59E0B';
+        ctx.fillRect(200 + t * 20, 880, 1400, 200);
+      }
+    };
+  `;
+  const blockRes = await runSandboxJob({
+    mode: 'qc',
+    code: fullBottomBlock,
+    width: 1920,
+    height: 1080,
+    duration: 4.0,
+  });
+  assert.ok(blockRes.qcReport.issues.some((i) => i.code === 'SUBTITLE_BAND_POLLUTION'));
+
+  // 5. Smooth vertical gradient + vignette must NOT false-positive SUBTITLE_BAND_POLLUTION
+  const smoothBg = `
+    export default {
+      render(ctx, t, duration, lib) {
+        lib.drawGradientSky(ctx, ['#0B1221', '#162238', '#090E1A'], 180);
+        ctx.fillStyle = '#F59E0B';
+        ctx.fillRect(420 + t * 20, 220, 1080, 380);
+        lib.drawVignette(ctx, 0.35);
+      }
+    };
+  `;
+  const smoothRes = await runSandboxJob({
+    mode: 'qc',
+    code: smoothBg,
+    width: 1920,
+    height: 1080,
+    duration: 4.0,
+  });
+  assert.ok(!smoothRes.qcReport.issues.some((i) => i.code === 'SUBTITLE_BAND_POLLUTION'));
+});

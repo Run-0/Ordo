@@ -19,6 +19,7 @@ def generate_deterministic_cinema_16x9_code(
     scene: dict[str, Any],
     style_meta: dict[str, Any],
     world_preset: str = "nocturne",
+    audio_mode: str = "cinema_sfx",
     scene_index: int = 0,
     instruction: str = "",
 ) -> str:
@@ -42,6 +43,11 @@ def generate_deterministic_cinema_16x9_code(
     accent = style_meta.get("accent") or ("#DC2626" if is_fable else "#F59E0B")
     stroke_col = style_meta.get("textPrimary") or ("#1C1917" if is_fable else "#E2E8F0")
     muted_col = style_meta.get("textSecondary") or ("#57534E" if is_fable else "#64748B")
+    subtitle_draw_line = (
+        "    lib.drawCinemaSubtitle(ctx, SUBTITLES, t, style);"
+        if str(audio_mode or "cinema_sfx").strip().lower() != "narrated"
+        else "    // narrated mode uses unified subtitle overlay; skip cinema subtitle to avoid double captions"
+    )
     first_non_blank = 0.0
     for s in subtitles:
         if isinstance(s, dict) and s.get("mode") != "center_blank" and s.get("drawMode") != "blank":
@@ -81,14 +87,15 @@ export default {{
 
     const introStart = {max(0.0, first_non_blank - 0.2):.2f};
     const stageAlpha = easeOutQuart(seg(t, introStart, introStart + 0.65));
-    const camZoom = lerp(1.65, 1.0, easeInOutCubic(seg(t, introStart, Math.min(duration * 0.68, introStart + 6.5))));
-    const panY = lerp(80, 0, easeInOutCubic(seg(t, introStart, Math.min(duration * 0.68, introStart + 6.5))));
+    const camZoom = lerp(1.55, 1.0, easeInOutCubic(seg(t, introStart, Math.min(duration * 0.68, introStart + 6.5))));
+    const panY = lerp(-12, 0, easeInOutCubic(seg(t, introStart, Math.min(duration * 0.68, introStart + 6.5))));
 
     if (stageAlpha > 0.01) {{
       ctx.save();
       ctx.globalAlpha = stageAlpha;
-      lib.withCamera(ctx, {{ zoom: camZoom, panY, pivotX: lib.W * 0.5, pivotY: lib.H * 0.39 }}, () => {{
-        lib.drawRadialGlow(ctx, lib.W * 0.5, 420, 440, accent, 0.22);
+      // Anchor zoom pivot near the Galton floor so close-ups never push the board into the 80%-95% subtitle band
+      lib.withCamera(ctx, {{ zoom: camZoom, panY, pivotX: lib.W * 0.5, pivotY: 700 }}, () => {{
+        lib.drawRadialGlow(ctx, lib.W * 0.5, 440, 340, accent, 0.22);
 
         // Glass funnel + structural frame strictly inside y: 90..780 (0%-72%)
         ctx.strokeStyle = muted;
@@ -177,7 +184,7 @@ export default {{
       ctx.restore();
     }}
 
-    lib.drawCinemaSubtitle(ctx, SUBTITLES, t, style);
+{subtitle_draw_line}
     lib.drawVignette(ctx, style && style.isLight ? 0.14 : 0.34);
   }},
   sfxEvents(duration) {{

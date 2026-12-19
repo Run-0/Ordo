@@ -17,6 +17,7 @@ from app.video.workflows.scene_templates import (
     generate_deterministic_cinema_16x9_code,
     generate_deterministic_scene_code,
 )
+from app.video.workflows.storyboard_graph import _safe_float, extract_json_object
 
 VlmReviewFn = Callable[[Path, str, dict[str, Any]], dict[str, Any]]
 
@@ -51,6 +52,138 @@ class SceneCodeState(TypedDict, total=False):
     llm_config: LlmConfig | None
     vlm_config: LlmConfig | None
     usage_records: list[dict[str, Any]]
+
+
+def _trim_sub_brief_to_budget(sub_brief: list[dict[str, Any]], max_json_chars: int = 1400) -> str:
+    items = [dict(x) for x in sub_brief]
+    raw = json.dumps(items, ensure_ascii=False)
+    if len(raw) <= max_json_chars:
+        return raw
+    for verb_lim, subj_lim in ((64, 36), (36, 24), (20, 16)):
+        for it in items:
+            it["verb"] = str(it.get("verb") or "")[:verb_lim]
+            it["subject"] = str(it.get("subject") or "")[:subj_lim]
+        raw = json.dumps(items, ensure_ascii=False)
+        if len(raw) <= max_json_chars:
+            return raw
+    while len(items) > 1 and len(json.dumps(items, ensure_ascii=False)) > max_json_chars:
+        items.pop()
+    return json.dumps(items, ensure_ascii=False)
+
+
+def _utf8_msg_bytes(messages: list[dict[str, str]]) -> int:
+    return len(json.dumps(messages, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
+
+
+def _fit_scene_messages_to_byte_budget(
+    system_prompt: str,
+    *,
+    header: str,
+    visual_bible: str,
+    metaphors: list[dict[str, Any]],
+    prev_summary: str,
+    style_md: str,
+    brief_label: str,
+    brief_obj: dict[str, Any],
+    instruction: str,
+    feedback: str,
+    max_bytes: int = 11_200,
+) -> list[dict[str, str]]:
+    """Progressively trims optional context so attempt 1/2/3 requests stay under 12KB UTF-8."""
+    vb = visual_bible[:260]
+    ps = prev_summary[:180]
+    sm = style_md[:1000]
+    ins = instruction[:260]
+    fb = feedback[:600]
+    mp = json.loads(json.dumps(metaphors[:4], ensure_ascii=False))
+    brief = json.loads(json.dumps(brief_obj, ensure_ascii=False))
+
+    def _build() -> list[dict[str, str]]:
+        parts = [header]
+        if vb:
+            parts.append(f"全片视觉圣经：{vb}\n")
+        if mp:
+            parts.append(f"核心日常具象物：{json.dumps(mp, ensure_ascii=False)}\n")
+        if ps:
+            parts.append(f"上一段衔接：{ps}\n")
+        if sm:
+            parts.append(f"<style_spec>\n{sm}\n</style_spec>\n")
+        parts.append(f"{brief_label}{json.dumps(brief, ensure_ascii=False)}\n")
+        if ins:
+            parts.append(f"用户微调指令：{ins}\n")
+        if fb:
+            parts.append(f"上一轮质检/VLM盲测缺陷清单（必须逐项修复）：{fb}\n")
+        return [
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": "".join(parts)},
+        ]
+
+    msgs = _build()
+    if _utf8_msg_bytes(msgs) <= max_bytes:
+        return msgs
+
+    for lim in (600, 300, 120, 0):
+        sm = style_md[:lim]
+        msgs = _build()
+        if _utf8_msg_bytes(msgs) <= max_bytes:
+            return msgs
+
+    for lim in (90, 0):
+        ps = prev_summary[:lim]
+        msgs = _build()
+        if _utf8_msg_bytes(msgs) <= max_bytes:
+            return msgs
+
+    if mp:
+        for m in mp:
+            if isinstance(m, dict):
+                m.pop("whyItClicks", None)
+                if "visualAnchor" in m:
+                    m["visualAnchor"] = str(m.get("visualAnchor") or "")[:40]
+        msgs = _build()
+        if _utf8_msg_bytes(msgs) <= max_bytes:
+            return msgs
+        for count in (2, 1, 0):
+            mp = mp[:count]
+            msgs = _build()
+            if _utf8_msg_bytes(msgs) <= max_bytes:
+                return msgs
+
+    for lim in (120, 50, 0):
+        vb = visual_bible[:lim]
+        msgs = _build()
+        if _utf8_msg_bytes(msgs) <= max_bytes:
+            return msgs
+
+    for lim in (360, 200, 120):
+        fb = feedback[:lim]
+        msgs = _build()
+        if _utf8_msg_bytes(msgs) <= max_bytes:
+            return msgs
+
+    for lim in (140, 80, 0):
+        ins = instruction[:lim]
+        msgs = _build()
+        if _utf8_msg_bytes(msgs) <= max_bytes:
+            return msgs
+
+    subs = brief.get("subtitles")
+    if isinstance(subs, list):
+        for verb_lim, cam_lim in ((50, 24), (24, 16), (0, 0)):
+            for s in subs:
+                if isinstance(s, dict):
+                    if verb_lim == 0:
+                        s.pop("verb", None)
+                    elif "verb" in s:
+                        s["verb"] = str(s.get("verb") or "")[:verb_lim]
+                    if cam_lim == 0:
+                        s.pop("camera", None)
+                    elif "camera" in s:
+                        s["camera"] = str(s.get("camera") or "")[:cam_lim]
+            msgs = _build()
+            if _utf8_msg_bytes(msgs) <= max_bytes:
+                return msgs
+    return _build()
 
 
 def _resolve_dimensions(aspect_ratio: str) -> tuple[int, int]:
@@ -108,7 +241,7 @@ def _default_vlm_review(
             ]
             user_text = (
                 f"段落舞台：{scene.get('visualIntent', '')}\n"
-                f"逐句画面预期：{json.dumps(sub_brief, ensure_ascii=False)[:1400]}\n"
+                f"逐句画面预期：{_trim_sub_brief_to_budget(sub_brief, 1400)}\n"
                 f"<style_spec>\n{style_markdown[:1000]}\n</style_spec>"
             )
         else:
@@ -134,8 +267,7 @@ def _default_vlm_review(
                 task_label="video_vlm_qc",
             )
         )
-        raw = re.sub(r"^```(?:json)?\s*", "", res.content.strip()).rstrip("`").strip()
-        parsed = json.loads(raw)
+        parsed = extract_json_object(res.content)
         defects = parsed.get("defects") if isinstance(parsed.get("defects"), list) else []
         usage_record = {
             "requestId": res.request_id,
@@ -223,15 +355,17 @@ def _build_scene_code_graph(
                     "visualStage": scene.get("visualIntent", ""),
                     "subtitles": list(scene.get("subtitles") or [])[:8],
                 }
-                user_msg = (
-                    f"当前第 {s_idx + 1} / {total_scenes} 连续段 | 世界观 worldPreset={world_preset} | 音频模式={audio_mode}\n"
-                    + (f"全片视觉圣经：{visual_bible[:260]}\n" if visual_bible else "")
-                    + (f"核心日常具象物：{json.dumps(metaphors[:4], ensure_ascii=False)[:650]}\n" if metaphors else "")
-                    + (f"上一段衔接：{prev_summary[:180]}\n" if prev_summary else "")
-                    + (f"<style_spec>\n{style_md[:1000]}\n</style_spec>\n" if style_md else "")
-                    + f"本段连续分镜（请把 subtitles 原样定义为顶层常量 SUBTITLES 并传给 lib.drawCinemaSubtitle）：\n{json.dumps(segment_brief, ensure_ascii=False)}\n"
-                    + (f"用户微调指令：{instruction[:260]}\n" if instruction else "")
-                    + (f"上一轮质检/VLM盲测缺陷清单（必须逐项修复）：{feedback[:600]}\n" if feedback else "")
+                chat_messages = _fit_scene_messages_to_byte_budget(
+                    system_prompt,
+                    header=f"当前第 {s_idx + 1} / {total_scenes} 连续段 | 世界观 worldPreset={world_preset} | 音频模式={audio_mode}\n",
+                    visual_bible=visual_bible,
+                    metaphors=metaphors,
+                    prev_summary=prev_summary,
+                    style_md=style_md,
+                    brief_label="本段连续分镜（请把 subtitles 原样定义为顶层常量 SUBTITLES 并传给 lib.drawCinemaSubtitle）：\n",
+                    brief_obj=segment_brief,
+                    instruction=instruction,
+                    feedback=feedback,
                 )
             else:
                 shot_type = str(scene.get("shotType") or ("hook_title" if s_idx == 0 else ("finale_punch" if s_idx == total_scenes - 1 else "hero_demo"))).strip()
@@ -258,40 +392,33 @@ def _build_scene_code_graph(
                     "durationSec": scene.get("durationSec", 4.0),
                     "beats": list(scene.get("beats") or [])[:16],
                 }
-                user_msg = (
-                    f"第 {s_idx + 1} / {total_scenes} 幕 | shotType={shot_type} | cameraMove={camera_move}\n"
-                    + (f"视觉圣经：{visual_bible[:260]}\n" if visual_bible else "")
-                    + (f"<style_spec>\n{style_md[:1200]}\n</style_spec>\n" if style_md else "")
-                    + f"本幕分镜：{json.dumps(scene_brief, ensure_ascii=False)}\n"
-                    + (f"微调指令：{instruction[:240]}\n" if instruction else "")
-                    + (f"上次质检报错：{feedback[:320]}\n" if feedback else "")
+                chat_messages = _fit_scene_messages_to_byte_budget(
+                    system_prompt,
+                    header=f"第 {s_idx + 1} / {total_scenes} 幕 | shotType={shot_type} | cameraMove={camera_move}\n",
+                    visual_bible=visual_bible,
+                    metaphors=[],
+                    prev_summary="",
+                    style_md=style_md,
+                    brief_label="本幕分镜：",
+                    brief_obj=scene_brief,
+                    instruction=instruction,
+                    feedback=feedback,
                 )
 
             client = AsyncLlmClient(llm_config)
-            res = asyncio.run(
-                client.chat(
-                    [
-                        {"role": "system", "content": system_prompt},
-                        {"role": "user", "content": user_msg},
-                    ],
-                    task_label=f"video_scene_code_try{attempt}",
-                    max_output_tokens=MAX_VIDEO_CODE_OUTPUT_TOKENS,
+            try:
+                res = asyncio.run(
+                    client.chat(
+                        chat_messages,
+                        task_label=f"video_scene_code_try{attempt}",
+                        max_output_tokens=MAX_VIDEO_CODE_OUTPUT_TOKENS,
+                    )
                 )
-            )
-            usage_records.append(
-                {
-                    "requestId": res.request_id,
-                    "provider": res.provider,
-                    "model": res.model,
-                    "status": "success",
-                    "promptTokens": res.usage.get("prompt_tokens", 0),
-                    "completionTokens": res.usage.get("completion_tokens", 0),
-                    "totalTokens": res.usage.get("total_tokens", 0),
-                    "estimatedCny": res.estimated_cny,
-                    "latencyMs": res.latency_ms,
-                    "taskLabel": f"video_scene_code_try{attempt}",
-                }
-            )
+            except WorkflowError as exc:
+                exc.usage_records = [*usage_records, *client.usage_records]
+                raise
+            finally:
+                usage_records.extend(client.usage_records)
             code = res.content.strip()
             fence = re.search(r"```(?:js|javascript|mjs)?\s*([\s\S]*?)```", code, re.IGNORECASE)
             if fence:
@@ -303,6 +430,7 @@ def _build_scene_code_graph(
                 scene=scene,
                 style_meta=style_meta,
                 world_preset=world_preset,
+                audio_mode=audio_mode,
                 scene_index=int(state.get("scene_index") or 0),
                 instruction=f"{instruction} {feedback}".strip(),
             )
@@ -328,7 +456,7 @@ def _build_scene_code_graph(
         try:
             res = render_client.run_qc(
                 code=state["code"],
-                duration=float(scene.get("durationSec") or 4.0),
+                duration=_safe_float(scene.get("durationSec"), 4.0),
                 beats=list(scene.get("beats") or []),
                 width=width,
                 height=height,
@@ -351,6 +479,13 @@ def _build_scene_code_graph(
                 "feedback": feedback,
             }
         except RenderWorkerError as exc:
+            if exc.is_infra_error:
+                raise WorkflowError(
+                    f"渲染服务暂时不可用或超时：{exc}",
+                    status_code=503,
+                    code="RENDER_WORKER_UNAVAILABLE",
+                    usage_records=state.get("usage_records") or [],
+                ) from exc
             return {
                 "qc_report": {
                     "passed": False,
@@ -426,6 +561,7 @@ def _build_scene_code_graph(
                     scene=state["scene"],
                     style_meta=state["style_meta"],
                     world_preset=state.get("world_preset") or "nocturne",
+                    audio_mode=state.get("audio_mode") or "cinema_sfx",
                     scene_index=int(state.get("scene_index") or 0),
                     instruction=state.get("instruction") or "",
                 )
@@ -445,23 +581,33 @@ def _build_scene_code_graph(
         reserve_band = (state.get("audio_mode") == "narrated")
         burn_subtitles = bool(state.get("burn_subtitles", True)) and reserve_band
 
-        res = render_client.run_qc(
-            code=code,
-            duration=float(scene.get("durationSec") or 4.0),
-            beats=list(scene.get("beats") or []),
-            width=width,
-            height=height,
-            style_meta=state.get("style_meta") or {},
-            reserve_subtitle_band=reserve_band,
-            burn_subtitles=burn_subtitles,
-            audio_words=list(scene.get("audioWords") or []),
-            sample_times=list(scene.get("sampleTimes") or []) or None,
-            subtitles=list(scene.get("subtitles") or []) or None,
-            output_dir=work_dir / "final_kf",
-            preview_output_path=preview_mp4,
-            preview_fps=30,
-            force_preview=True,
-        )
+        try:
+            res = render_client.run_qc(
+                code=code,
+                duration=_safe_float(scene.get("durationSec"), 4.0),
+                beats=list(scene.get("beats") or []),
+                width=width,
+                height=height,
+                style_meta=state.get("style_meta") or {},
+                reserve_subtitle_band=reserve_band,
+                burn_subtitles=burn_subtitles,
+                audio_words=list(scene.get("audioWords") or []),
+                sample_times=list(scene.get("sampleTimes") or []) or None,
+                subtitles=list(scene.get("subtitles") or []) or None,
+                output_dir=work_dir / "final_kf",
+                preview_output_path=preview_mp4,
+                preview_fps=30,
+                force_preview=True,
+            )
+        except RenderWorkerError as exc:
+            if exc.is_infra_error:
+                raise WorkflowError(
+                    f"渲染服务暂时不可用或超时：{exc}",
+                    status_code=503,
+                    code="RENDER_WORKER_UNAVAILABLE",
+                    usage_records=state.get("usage_records") or [],
+                ) from exc
+            raise
         return {
             "code": code,
             "status": status,

@@ -300,9 +300,9 @@
         <button
           type="button"
           class="vp-step-item"
-          :class="{ active: studioStep === 'studio' && !firstSceneHasPreview, done: scenes.length > 0 }"
+          :class="{ active: studioStep === 'storyboard', done: scenes.length > 0 && studioStep !== 'storyboard' }"
           :disabled="scenes.length === 0"
-          @click="studioStep = 'studio'"
+          @click="focusStoryboardStep"
         >
           <span class="vp-step-num">2</span>
           <span>段落分镜 ({{ scenes.length }})</span>
@@ -311,7 +311,7 @@
         <button
           type="button"
           class="vp-step-item"
-          :class="{ active: studioStep === 'studio' && firstSceneHasPreview && !activeProject.sampleApproved, done: activeProject.sampleApproved }"
+          :class="{ active: studioStep === 'sample', done: activeProject.sampleApproved }"
           :disabled="scenes.length === 0"
           @click="focusFirstSample"
         >
@@ -322,7 +322,7 @@
         <button
           type="button"
           class="vp-step-item"
-          :class="{ active: studioStep === 'studio' && activeProject.sampleApproved, done: Boolean(activeProject.outputVideoUrl) }"
+          :class="{ active: studioStep === 'export', done: Boolean(activeProject.outputVideoUrl) }"
           :disabled="scenes.length === 0"
           @click="openFullPreviewTab"
         >
@@ -849,7 +849,7 @@ const activeProjectId = ref(null);
 const activeProject = ref(null);
 const scenes = ref([]);
 const activeSceneId = ref('');
-const studioStep = ref('studio'); // 'concepts' | 'studio'
+const studioStep = ref('concepts'); // 'concepts' | 'storyboard' | 'sample' | 'export'
 const previewTab = ref('scene');
 const sheetViewMode = ref('subtitled'); // 'subtitled' | 'blind'
 const exportFps = ref(60);
@@ -913,7 +913,7 @@ const beatCountOptions = [
 
 const isLandscapeCinema = computed(() => (activeProject.value?.aspectRatio || '16:9') !== '9:16');
 const activeScene = computed(() => scenes.value.find((s) => s.id === activeSceneId.value) || scenes.value[0] || null);
-const firstSceneHasPreview = computed(() => Boolean(scenes.value[0]?.previewClipUrl || scenes.value[0]?.codeContent));
+const firstSceneHasPreview = computed(() => Boolean(scenes.value[0]?.previewClipUrl));
 const activeVisualBible = computed(() => String(activeProject.value?.factBundle?.visualBible || '').trim());
 const customStyles = computed(() => styles.value.filter((s) => s.userId != null));
 
@@ -1050,8 +1050,26 @@ function syncConceptsFromProject(proj) {
   }));
 }
 
+watch(vlmSelectOptions, (opts) => {
+  if (!selectedVlmKey.value) return;
+  const valid = new Set();
+  for (const item of opts || []) {
+    if (Array.isArray(item?.children)) {
+      item.children.forEach((child) => { if (child?.value) valid.add(child.value); });
+    } else if (item?.value !== undefined) {
+      valid.add(item.value);
+    }
+  }
+  if (!valid.has(selectedVlmKey.value)) {
+    selectedVlmKey.value = '';
+  }
+});
+
 watch(activeScene, (sc) => {
   if (!sc) return;
+  if (!sc.blindContactSheetUrl && sheetViewMode.value === 'blind') {
+    sheetViewMode.value = 'subtitled';
+  }
   sceneEdit.badge = sc.badge || '';
   sceneEdit.keyword = sc.keyword || '';
   sceneEdit.narration = sc.narration || '';
@@ -1177,19 +1195,31 @@ function startNewProject() {
   activeProject.value = null;
   scenes.value = [];
   activeSceneId.value = '';
-  studioStep.value = 'studio';
+  studioStep.value = 'concepts';
   previewTab.value = 'scene';
+  sheetViewMode.value = 'subtitled';
+  exportFps.value = 60;
+  conceptsWorldPreset.value = 'nocturne';
+  conceptsVisualBible.value = '';
+  conceptMetaphorsDraft.value = [];
+  conceptsMeta.oneLineThesis = '';
+  conceptsMeta.ahaMoment = '';
   errorMsg.value = '';
 }
 
+function focusStoryboardStep() {
+  studioStep.value = 'storyboard';
+  previewTab.value = 'scene';
+}
+
 function focusFirstSample() {
-  studioStep.value = 'studio';
+  studioStep.value = 'sample';
   previewTab.value = 'scene';
   if (scenes.value[0]) activeSceneId.value = scenes.value[0].id;
 }
 
 function openFullPreviewTab() {
-  studioStep.value = 'studio';
+  studioStep.value = 'export';
   previewTab.value = 'full';
 }
 
@@ -1211,9 +1241,18 @@ async function loadProjectDetail(projectId, { preserveError = false } = {}) {
     syncConceptsFromProject(data.project);
     scenes.value = data.scenes || [];
     activeSceneId.value = scenes.value[0]?.id || '';
-    studioStep.value = scenes.value.length === 0 ? 'concepts' : 'studio';
     exportFps.value = data.project?.targetFps === 30 ? 30 : 60;
-    previewTab.value = (data.project?.outputVideoUrl || data.project?.previewVideoUrl) ? 'full' : 'scene';
+    const hasFullVideo = Boolean(data.project?.outputVideoUrl || data.project?.previewVideoUrl);
+    if (scenes.value.length === 0) {
+      studioStep.value = 'concepts';
+    } else if (hasFullVideo) {
+      studioStep.value = 'export';
+    } else if (Boolean(scenes.value[0]?.previewClipUrl)) {
+      studioStep.value = 'sample';
+    } else {
+      studioStep.value = 'storyboard';
+    }
+    previewTab.value = hasFullVideo ? 'full' : 'scene';
   } catch (err) {
     errorMsg.value = err.message;
   }
@@ -1230,7 +1269,7 @@ async function createBaseProject() {
       knowledgeMode,
       styleId: createForm.styleId || '',
       audioMode: createForm.audioMode,
-      burnSubtitles: createForm.burnSubtitles,
+      burnSubtitles: createForm.audioMode === 'narrated' ? createForm.burnSubtitles : false,
       targetFps: exportFps.value,
       aspectRatio: '16:9',
       worldPreset: 'nocturne',
@@ -1249,6 +1288,14 @@ async function createAndFindConcepts() {
   busyAction.value = 'concepts';
   try {
     const proj = await createBaseProject();
+    // Attach immediately so a transient /concepts failure retries on this project instead of spawning zombies
+    projects.value = [proj, ...projects.value.filter((p) => p.id !== proj.id)];
+    activeProjectId.value = proj.id;
+    activeProject.value = proj;
+    syncConceptsFromProject(proj);
+    scenes.value = [];
+    studioStep.value = 'concepts';
+
     const res = await props.wb.request(`/api/video/projects/${proj.id}/concepts`, {
       method: 'POST',
       body: { knowledgeMode: proj.knowledgeMode },
@@ -1343,9 +1390,15 @@ async function confirmConceptsAndStoryboard() {
     }
     scenes.value = sb.scenes || [];
     activeSceneId.value = scenes.value[0]?.id || '';
-    studioStep.value = 'studio';
+    studioStep.value = 'storyboard';
     previewTab.value = 'scene';
-    props.wb.notify?.({ type: 'success', title: `连续段落分镜已生成（${scenes.value.length} 段），请先生成第 1 段样片验收` });
+    const warnCount = Array.isArray(sb.validationWarnings) ? sb.validationWarnings.length : 0;
+    props.wb.notify?.({
+      type: warnCount > 0 ? 'warning' : 'success',
+      title: warnCount > 0
+        ? `连续段落分镜已生成（含 ${warnCount} 条静态检查告警，建议微调）`
+        : `连续段落分镜已生成（${scenes.value.length} 段），请先生成第 1 段样片验收`,
+    });
   } catch (err) {
     errorMsg.value = err.message;
   } finally {
@@ -1359,10 +1412,19 @@ async function createAndGenerateStoryboard() {
   busyAction.value = 'storyboard';
   try {
     const proj = await createBaseProject();
+    // Attach immediately so retry after /storyboard error reuses the same project
+    projects.value = [proj, ...projects.value.filter((p) => p.id !== proj.id)];
+    activeProjectId.value = proj.id;
+    activeProject.value = proj;
+    syncConceptsFromProject(proj);
+    scenes.value = [];
+    studioStep.value = 'concepts';
+
     const sb = await props.wb.request(`/api/video/projects/${proj.id}/storyboard`, {
       method: 'POST',
       body: {
         knowledgeMode: proj.knowledgeMode,
+        skipConcepts: true,
         sceneCount: 3,
         synthesizeTts: proj.audioMode === 'narrated',
       },
@@ -1378,9 +1440,15 @@ async function createAndGenerateStoryboard() {
     syncConceptsFromProject(enrichedProj);
     scenes.value = sb.scenes || [];
     activeSceneId.value = scenes.value[0]?.id || '';
-    studioStep.value = 'studio';
+    studioStep.value = 'storyboard';
     previewTab.value = 'scene';
-    props.wb.notify?.({ type: 'success', title: `分镜已生成（${scenes.value.length} 段）` });
+    const warnCount = Array.isArray(sb.validationWarnings) ? sb.validationWarnings.length : 0;
+    props.wb.notify?.({
+      type: warnCount > 0 ? 'warning' : 'success',
+      title: warnCount > 0
+        ? `分镜已生成（${scenes.value.length} 段，含 ${warnCount} 条告警）`
+        : `分镜已生成（${scenes.value.length} 段）`,
+    });
   } catch (err) {
     errorMsg.value = err.message;
   } finally {
@@ -1412,9 +1480,13 @@ async function handleStoryboardAction() {
     }
     scenes.value = sb.scenes || [];
     activeSceneId.value = scenes.value[0]?.id || '';
-    studioStep.value = 'studio';
+    studioStep.value = 'storyboard';
     previewTab.value = 'scene';
-    props.wb.notify?.({ type: 'success', title: '分镜已重新生成' });
+    const warnCount = Array.isArray(sb.validationWarnings) ? sb.validationWarnings.length : 0;
+    props.wb.notify?.({
+      type: warnCount > 0 ? 'warning' : 'success',
+      title: warnCount > 0 ? `分镜已重新生成（含 ${warnCount} 条告警）` : '分镜已重新生成',
+    });
   } catch (err) {
     errorMsg.value = err.message;
   } finally {
@@ -1511,6 +1583,7 @@ async function awaitVideoJob(jobId, fallbackMsg = '任务执行中…') {
     const snap = await props.wb.request(`/api/video/jobs/${jobId}`);
     const job = snap.job || {};
     if (typeof job.progress === 'number') jobProgress.percent = job.progress;
+    if (typeof job.message === 'string' && job.message.trim()) jobProgress.message = job.message.trim();
     if (job.status === 'DONE' || job.status === 'FAILED') {
       terminalStatus = job.status;
       terminalError = String(job.errorMessage || '');
@@ -1521,6 +1594,9 @@ async function awaitVideoJob(jobId, fallbackMsg = '任务执行中…') {
 
   if (terminalStatus === 'FAILED') {
     throw new Error(terminalError || '后台任务执行失败，请稍后重试。');
+  }
+  if (!terminalStatus) {
+    throw new Error('后台任务等待超时，请刷新项目状态查看最新结果。');
   }
 }
 

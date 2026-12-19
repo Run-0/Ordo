@@ -7,6 +7,7 @@ from typing import Any
 
 from app.llm.client import AsyncLlmClient, LlmConfig, WorkflowError
 from app.video.styles.builtins import BUILTIN_STYLES
+from app.video.workflows.storyboard_graph import extract_json_object
 
 MAX_STYLE_INPUT_CHARS = 12_000
 
@@ -188,11 +189,10 @@ def compile_style_spec(
                     {"role": "user", "content": user_prompt},
                 ],
                 task_label="video_style_compile",
+                max_output_tokens=3_072,
             )
         )
-        raw_json = res.content.strip()
-        raw_json = re.sub(r"^```(?:json)?\s*", "", raw_json).rstrip("`").strip()
-        parsed = json.loads(raw_json)
+        parsed = extract_json_object(res.content)
         if not isinstance(parsed, dict) or not str(parsed.get("compiledStyleMarkdown") or "").strip():
             return deterministic
         # Re-sanitize LLM output defensively

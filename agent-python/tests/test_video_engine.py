@@ -471,3 +471,210 @@ def test_v3_16x9_cinema_concepts_storyboard_blind_vlm_and_sfx_mux(tmp_path: Path
     )
     assert mux_out["losslessVideoCopy"] is True
     assert (tmp_path / "v3_cinema_final.mp4").exists()
+
+
+def test_batch1_json_extract_byte_budget_skip_concepts_and_infra_error(tmp_path: Path, monkeypatch):
+    from app.llm.client import LlmChatResult, LlmConfig
+    from app.video.renderer_client import RenderWorkerError
+    from app.video.workflows.scene_code_graph import _fit_scene_messages_to_byte_budget, _trim_sub_brief_to_budget
+    from app.video.workflows.storyboard_graph import (
+        _fit_messages_to_byte_budget,
+        _normalize_cinema_segments,
+        _safe_float,
+        extract_json_object,
+    )
+
+    # 1. extract_json_object handles <think> blocks, prose wrappers, and markdown fences
+    raw_think = "<think>先推理一下 {不是json}</think> 好的，结果如下：\n```json\n{\"segments\": [{\"segmentOrder\": 2}]}\n```\n完成。"
+    assert extract_json_object(raw_think) == {"segments": [{"segmentOrder": 2}]}
+    raw_plain = "输出结果：{\"ok\": true, \"nested\": {\"a\": [1, 2]}}，请查收。"
+    assert extract_json_object(raw_plain) == {"ok": True, "nested": {"a": [1, 2]}}
+
+    # 2. _safe_float tolerates unit suffixes and null
+    assert _safe_float("3.2s", 1.0) == 3.2
+    assert _safe_float("4.5秒", 1.0) == 4.5
+    assert _safe_float(None, 2.5) == 2.5
+    assert _safe_float("bad", 2.5) == 2.5
+
+    # 3. _normalize_cinema_segments sorts by segmentOrder
+    ordered = _normalize_cinema_segments(
+        [
+            {"segmentOrder": 2, "title": "第二段", "durationSec": "12s", "subtitles": [{"startSec": "0.2s", "endSec": "3.2s", "text": "B"}]},
+            {"segmentOrder": 1, "title": "第一段", "durationSec": "12s", "subtitles": [{"startSec": "0.2s", "endSec": "3.2s", "text": "A"}]},
+        ],
+        knowledge_mode="NONE",
+    )
+    assert [s["keyword"] for s in ordered] == ["第一段", "第二段"]
+
+    # 4. UTF-8 byte budget trimmer guarantees <= 11,200 bytes for both storyboard and scene code
+    import json
+    huge_payload = {
+        "topic": "高尔顿钉板与正态分布",
+        "visualBible": "光影细节" * 120,
+        "conceptMetaphors": [
+            {"concept": f"概念{i}", "everydayMetaphor": "高尔顿钉板", "visualAnchor": "金属钉阵" * 20, "whyItClicks": "直观" * 60}
+            for i in range(6)
+        ],
+        "facts": [{"claim": f"事实{i}" * 20, "detail": "详述" * 300} for i in range(8)],
+    }
+    sb_msgs = _fit_messages_to_byte_budget("系统提示" * 300, huge_payload, max_bytes=11_200, extra_suffix="报错" * 150)
+    assert len(json.dumps(sb_msgs, ensure_ascii=False, separators=(",", ":")).encode("utf-8")) <= 11_200
+
+    sc_msgs = _fit_scene_messages_to_byte_budget(
+        "导演铁律" * 400,
+        header="第 1 / 3 段\n",
+        visual_bible="圣经" * 150,
+        metaphors=huge_payload["conceptMetaphors"],
+        prev_summary="上一段" * 100,
+        style_md="风格文档" * 600,
+        brief_label="分镜：",
+        brief_obj={"title": "钉板", "subtitles": [{"startSec": 0.2, "endSec": 3.2, "text": "看这一颗钢珠", "verb": "落下碰撞" * 30, "camera": "大幅拉远" * 20} for _ in range(6)]},
+        instruction="微调指令" * 120,
+        feedback="VLM缺陷" * 250,
+        max_bytes=11_200,
+    )
+    assert len(json.dumps(sc_msgs, ensure_ascii=False, separators=(",", ":")).encode("utf-8")) <= 11_200
+    trimmed_json = _trim_sub_brief_to_budget(
+        [{"t": "0-3s", "subject": "钢珠" * 10, "verb": "滚落撞击" * 80} for _ in range(6)],
+        1400,
+    )
+    assert isinstance(json.loads(trimmed_json), list)
+
+    # 5. skip_concepts=True does NOT secretly call Layer 1A LLM
+    seen_tasks: list[str] = []
+
+    async def fake_chat(self, _messages, *, response_format=None, task_label="AI 调用", max_output_tokens=None):
+        seen_tasks.append(f"{task_label}:{max_output_tokens}")
+        content = json.dumps(
+            {
+                "segments": [
+                    {
+                        "segmentOrder": 1,
+                        "title": "开场",
+                        "durationSec": 14.0,
+                        "visualStage": "高尔顿钉板",
+                        "subtitles": [
+                            {"startSec": 0.2, "endSec": 3.2, "text": "先看一颗钢珠落下。", "mode": "center_blank", "drawMode": "blank"},
+                            {"startSec": 3.6, "endSec": 7.6, "text": "每次碰撞都像掷硬币。", "mode": "bottom", "drawMode": "concrete_action"},
+                        ],
+                    }
+                ]
+            },
+            ensure_ascii=False,
+        )
+        return LlmChatResult(
+            content=content,
+            finish_reason="stop",
+            usage={"prompt_tokens": 100, "completion_tokens": 200, "total_tokens": 300},
+            estimated_cny=0.001,
+            request_id="req-skip-1",
+            provider="OpenAI",
+            model="gpt-4o-mini",
+            latency_ms=10,
+        )
+
+    monkeypatch.setattr("app.llm.client.AsyncLlmClient.chat", fake_chat)
+    fake_cfg = LlmConfig(
+        provider_id="OpenAI",
+        provider_name="Mock",
+        base_url="https://api.example.com/v1",
+        model="gpt-4o-mini",
+        api_key="sk-test",
+        check_balance=False,
+    )
+    sb_skip = run_storyboard_pipeline(
+        topic="正态分布",
+        knowledge_mode="NONE",
+        audio_mode="cinema_sfx",
+        aspect_ratio="16:9",
+        skip_concepts=True,
+        llm_config=fake_cfg,
+    )
+    assert all(not t.startswith("video_concepts") for t in seen_tasks)
+    assert any(t.startswith("video_storyboard_try1:4096") for t in seen_tasks)
+    assert sb_skip["conceptMetaphors"] == []
+
+    # 6. Infra RenderWorkerError fails fast with 503 RENDER_WORKER_UNAVAILABLE without retrying LLM
+    class InfraFailRenderClient:
+        def run_qc(self, **_kwargs):
+            raise RenderWorkerError("单幕渲染超时（>90s），已强制熔断终止。", is_infra_error=True)
+
+    with pytest.raises(WorkflowError) as exc_infra:
+        generate_scene_code_with_qc(
+            scene={"sceneOrder": 1, "durationSec": 12.0, "subtitles": []},
+            scene_index=0,
+            aspect_ratio="16:9",
+            work_dir=tmp_path / "infra_fail",
+            render_client=InfraFailRenderClient(),
+        )
+    assert exc_infra.value.status_code == 503
+    assert exc_infra.value.code == "RENDER_WORKER_UNAVAILABLE"
+
+
+def test_batch3_narrated_template_no_kb_copy_and_silent_sfx_skip(tmp_path: Path, monkeypatch):
+    from app.video.audio import mux as mux_mod
+    from app.video.workflows.scene_templates import generate_deterministic_cinema_16x9_code
+
+    # 1. Narrated 16:9 template omits drawCinemaSubtitle to avoid double captions
+    code_nar = generate_deterministic_cinema_16x9_code(
+        scene={"keyword": "旁白测试", "durationSec": 12.0, "subtitles": []},
+        style_meta={},
+        world_preset="nocturne",
+        audio_mode="narrated",
+    )
+    assert "lib.drawCinemaSubtitle(" not in code_nar
+
+    code_cin = generate_deterministic_cinema_16x9_code(
+        scene={"keyword": "无旁白测试", "durationSec": 12.0, "subtitles": []},
+        style_meta={},
+        world_preset="nocturne",
+        audio_mode="cinema_sfx",
+    )
+    assert "lib.drawCinemaSubtitle(" in code_cin
+
+    # 2. No-KB fallback copy no longer says PPT "左栏 / 右栏"
+    bundle = NoKbFactProvider().build_facts("复利效应", {})
+    joined = " ".join(f"{f.claim} {f.detail}" for f in bundle.facts)
+    assert "左栏" not in joined and "右栏" not in joined
+
+    # 3. mux_final_video skips 'silent' / 'none' / '' SFX events instead of emitting metallic clicks
+    synthesized: list[str] = []
+
+    def spy_sfx(kind: str, out_path: Path, sample_rate: int = 44100) -> Path:
+        synthesized.append(kind)
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_bytes(b"RIFF" + b"\x00" * 120)
+        return out_path
+
+    def fake_concat(_clips, out_path: Path, ffmpeg_bin=None):
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_bytes(b"mp4")
+        return out_path
+
+    def fake_run(*_args, **_kwargs):
+        return None
+
+    monkeypatch.setattr(mux_mod, "synthesize_sfx_wav", spy_sfx)
+    monkeypatch.setattr(mux_mod, "concat_scenes_lossless", fake_concat)
+    monkeypatch.setattr(mux_mod.subprocess, "run", fake_run)
+
+    clip = tmp_path / "dummy.mp4"
+    clip.write_bytes(b"mp4")
+    mux_mod.mux_final_video(
+        scenes=[{
+            "clipPath": str(clip),
+            "durationSec": 10.0,
+            "subtitles": [],
+            "sfxEvents": [
+                {"at": 0.2, "type": "silent", "gain": 0.4},
+                {"at": 0.5, "type": "none", "gain": 0.4},
+                {"at": 0.8, "type": "", "gain": 0.4},
+                {"at": 1.2, "type": "click", "gain": 0.5},
+            ],
+        }],
+        output_mp4_path=tmp_path / "out.mp4",
+        output_srt_path=tmp_path / "out.srt",
+        audio_mode="cinema_sfx",
+        work_dir=tmp_path / "mux_silent",
+    )
+    assert synthesized == ["click"]

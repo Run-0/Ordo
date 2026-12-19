@@ -12,11 +12,13 @@ import fs from 'node:fs';
 import path from 'node:path';
 import vm from 'node:vm';
 import { spawn } from 'node:child_process';
-import { createCanvas } from '@napi-rs/canvas';
+import { fileURLToPath } from 'node:url';
+import { createCanvas, Path2D } from '@napi-rs/canvas';
 import ffmpegStatic from 'ffmpeg-static';
 
 import {
   createLib,
+  applySegmentFade,
   buildBeats,
   mulberry32,
   resolveStyleTokens,
@@ -58,6 +60,51 @@ const FORBIDDEN_PATTERNS = [
   { re: /\bsetTimeout\b|\bsetInterval\b|\bsetImmediate\b/, reason: '禁止异步定时器（画面必须由纯函数 render(t) 决定）' },
 ];
 
+export function stripJsComments(src) {
+  const s = String(src || '');
+  let out = '';
+  let i = 0;
+  while (i < s.length) {
+    const ch = s[i];
+    const next = s[i + 1];
+    // Preserve single/double/template string literals (so URLs like https:// stay intact)
+    if (ch === "'" || ch === '"' || ch === '`') {
+      const quote = ch;
+      out += ch;
+      i++;
+      while (i < s.length) {
+        const c = s[i];
+        out += c;
+        if (c === '\\' && i + 1 < s.length) {
+          out += s[i + 1];
+          i += 2;
+          continue;
+        }
+        i++;
+        if (c === quote) break;
+      }
+      continue;
+    }
+    if (ch === '/' && next === '/') {
+      i += 2;
+      while (i < s.length && s[i] !== '\n') i++;
+      continue;
+    }
+    if (ch === '/' && next === '*') {
+      i += 2;
+      while (i < s.length && !(s[i] === '*' && s[i + 1] === '/')) {
+        if (s[i] === '\n') out += '\n';
+        i++;
+      }
+      i += 2;
+      continue;
+    }
+    out += ch;
+    i++;
+  }
+  return out;
+}
+
 export function validateSceneCodeSafety(code) {
   const src = String(code || '');
   if (!src.trim()) {
@@ -66,8 +113,9 @@ export function validateSceneCodeSafety(code) {
   if (src.length > 48_000) {
     throw new Error('单幕代码超过 48KB 上限。');
   }
+  const codeWithoutComments = stripJsComments(src);
   for (const rule of FORBIDDEN_PATTERNS) {
-    if (rule.re.test(src)) {
+    if (rule.re.test(codeWithoutComments)) {
       throw new Error(`安全沙箱拦截：${rule.reason}`);
     }
   }
@@ -77,6 +125,7 @@ function normalizeSceneModuleSource(code) {
   let src = String(code || '').trim();
   // Strip optional markdown fences if caller forgot
   src = src.replace(/^```(?:js|javascript|mjs)?\s*/i, '').replace(/\s*```$/, '').trim();
+  src = stripJsComments(src);
   // Rewrite `export default` into a return statement inside the isolated IIFE
   if (/\bexport\s+default\b/.test(src)) {
     src = src.replace(/\bexport\s+default\b/, 'const __ordo_scene__ =');
@@ -108,9 +157,23 @@ export function compileSceneInSandbox(code) {
   sandbox.JSON = JSON;
   sandbox.Map = Map;
   sandbox.Set = Set;
+  sandbox.Error = Error;
+  sandbox.TypeError = TypeError;
+  sandbox.RangeError = RangeError;
+  sandbox.RegExp = RegExp;
+  sandbox.Symbol = Symbol;
+  sandbox.ArrayBuffer = ArrayBuffer;
+  sandbox.DataView = DataView;
   sandbox.Float32Array = Float32Array;
+  sandbox.Float64Array = Float64Array;
   sandbox.Uint8Array = Uint8Array;
+  sandbox.Uint8ClampedArray = Uint8ClampedArray;
+  sandbox.Int16Array = Int16Array;
+  sandbox.Uint16Array = Uint16Array;
   sandbox.Int32Array = Int32Array;
+  if (typeof Path2D === 'function') {
+    sandbox.Path2D = Path2D;
+  }
   sandbox.isNaN = Number.isNaN;
   sandbox.isFinite = Number.isFinite;
   sandbox.parseInt = Number.parseInt;
@@ -179,6 +242,7 @@ function renderMp4ViaPipe({
   reserveSubtitleBand,
   burnSubtitles,
   audioWords,
+  subtitles = [],
   segmentFadeSec = 0,
   outputPath,
   crf = 20,
@@ -210,11 +274,18 @@ function renderMp4ViaPipe({
 
     const ff = spawn(ffmpegBin, args, { stdio: ['pipe', 'ignore', 'pipe'] });
     let stderr = '';
+    let failed = false;
     ff.stderr.on('data', (chunk) => {
       if (stderr.length < 4000) stderr += chunk.toString('utf8');
     });
+    ff.stdin.on('error', () => {
+      if (!failed) failed = true;
+    });
 
-    ff.on('error', (err) => reject(new Error(`启动 FFmpeg 失败: ${err.message}`)));
+    ff.on('error', (err) => {
+      failed = true;
+      reject(new Error(`启动 FFmpeg 失败: ${err.message}`));
+    });
 
     const totalFrames = Math.max(1, Math.round(duration * fps));
     const canvas = createCanvas(outW, outH);
@@ -227,11 +298,16 @@ function renderMp4ViaPipe({
       reserveSubtitleBand,
       fontFamilies,
       styleMeta,
+      defaultSubtitles: subtitles,
     });
 
-    let failed = false;
     ff.on('close', (code) => {
-      if (failed) return;
+      if (failed) {
+        if (code !== 0 && stderr) {
+          reject(new Error(`FFmpeg 编码失败 (exit=${code}): ${stderr.slice(-500)}`));
+        }
+        return;
+      }
       if (code !== 0) {
         reject(new Error(`FFmpeg 编码失败 (exit=${code}): ${stderr.slice(-500)}`));
       } else {
@@ -241,7 +317,9 @@ function renderMp4ViaPipe({
 
     (async () => {
       try {
+        const fadeColor = styleTokens.isLight ? '#1C1917' : '#000000';
         for (let f = 0; f < totalFrames; f++) {
+          if (failed || ff.killed) break;
           const t = Math.min(duration, f / fps);
           realCtx.save();
           realCtx.setTransform(renderScale, 0, 0, renderScale, 0, 0);
@@ -260,17 +338,24 @@ function renderMp4ViaPipe({
           if (segmentFadeSec > 0) {
             realCtx.save();
             realCtx.setTransform(renderScale, 0, 0, renderScale, 0, 0);
-            lib.applySegmentFade(realCtx, t, duration, { fadeInSec: segmentFadeSec, fadeOutSec: segmentFadeSec });
+            applySegmentFade(realCtx, width, height, t, duration, {
+              fadeInSec: segmentFadeSec,
+              fadeOutSec: segmentFadeSec,
+              color: fadeColor,
+            });
             realCtx.restore();
           }
 
           // Zero-copy raw RGBA Buffer direct to FFmpeg stdin
+          if (failed || ff.killed) break;
           const frameBuf = canvas.data();
           if (!ff.stdin.write(frameBuf)) {
             await new Promise((r) => ff.stdin.once('drain', r));
           }
         }
-        ff.stdin.end();
+        if (!failed && !ff.killed) {
+          ff.stdin.end();
+        }
       } catch (err) {
         failed = true;
         try {
@@ -329,6 +414,7 @@ export async function runSandboxJob(job) {
       reserveSubtitleBand,
       burnSubtitles,
       audioWords,
+      subtitles,
       segmentFadeSec,
       outputPath: job.outputPath,
       crf: Number(job.crf) || (fps <= 30 ? 24 : 19),
@@ -375,6 +461,7 @@ export async function runSandboxJob(job) {
 
   const samples = [];
   const keyframeBuffers = [];
+  const kfSampleIndices = [];
   const keyframeCanvases = [];
   const keyframeLabels = [];
   const blindCanvases = [];
@@ -397,6 +484,7 @@ export async function runSandboxJob(job) {
     fontFamilies,
     onTextBox: recordBox,
     styleMeta,
+    defaultSubtitles: subtitles,
   });
   const proxiedCtx = wrapContextForTextCapture(realCtx, (box) => activeBoxes.push(box));
 
@@ -422,6 +510,7 @@ export async function runSandboxJob(job) {
 
     if (pt.isKeyframe) {
       keyframeBuffers.push(Buffer.from(canvas.data()));
+      kfSampleIndices.push(samples.length - 1);
       const copyCanvas = createCanvas(width, height);
       copyCanvas.getContext('2d').drawImage(canvas, 0, 0);
       keyframeCanvases.push(copyCanvas);
@@ -447,8 +536,10 @@ export async function runSandboxJob(job) {
     }
   }
 
+  const midKfPos = Math.floor(keyframeBuffers.length / 2);
   const firstBuf = keyframeBuffers[0] || null;
-  const midBuf = keyframeBuffers[Math.floor(keyframeBuffers.length / 2)] || null;
+  const midBuf = keyframeBuffers[midKfPos] || null;
+  const midSampleIndex = kfSampleIndices[midKfPos] ?? -1;
   const lastBuf = keyframeBuffers[keyframeBuffers.length - 1] || null;
   const freezeDiffs = {
     diff02_05: Number(computeRgbaDiffRatio(firstBuf, midBuf).toFixed(5)),
@@ -462,6 +553,7 @@ export async function runSandboxJob(job) {
     duration,
     freezeDiffs,
     midFrameBuf: midBuf,
+    midSampleIndex,
     blindFrames: useSixFrameCinema ? blindFrames : null,
     width,
     height,
@@ -502,6 +594,7 @@ export async function runSandboxJob(job) {
       reserveSubtitleBand,
       burnSubtitles,
       audioWords,
+      subtitles,
       segmentFadeSec,
       outputPath: job.previewOutputPath,
       crf: 26,
@@ -523,7 +616,7 @@ export async function runSandboxJob(job) {
 }
 
 // CLI entrypoint when invoked as short-lived child process
-const isMain = process.argv[1] && path.resolve(process.argv[1]) === path.resolve(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1'));
+const isMain = process.argv[1] && path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url));
 if (isMain) {
   let raw = '';
   process.stdin.setEncoding('utf8');

@@ -4,6 +4,8 @@ import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.ordo.common.OrdoProperties;
 import com.ordo.common.TraceIdFilter;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.stereotype.Component;
@@ -17,8 +19,10 @@ import java.util.Map;
 @Component
 public class PythonVideoClient {
 
-    private static final int DEFAULT_TIMEOUT_MS = 60_000;
-    private static final int RENDER_TIMEOUT_MS = 240_000;
+    private static final Logger log = LoggerFactory.getLogger(PythonVideoClient.class);
+    private static final int DEFAULT_TIMEOUT_MS = 180_000;
+    private static final int PLAN_TIMEOUT_MS = 240_000;
+    private static final int RENDER_TIMEOUT_MS = 360_000;
     private static final TypeReference<Map<String, Object>> MAP_TYPE = new TypeReference<>() {};
 
     private final WebClient webClient;
@@ -48,11 +52,11 @@ public class PythonVideoClient {
     }
 
     public Map<String, Object> generateConcepts(Map<String, Object> payload, String traceId) {
-        return postJson("/internal/video/concepts", payload, traceId, DEFAULT_TIMEOUT_MS);
+        return postJson("/internal/video/concepts", payload, traceId, PLAN_TIMEOUT_MS);
     }
 
     public Map<String, Object> generateStoryboard(Map<String, Object> payload, String traceId) {
-        return postJson("/internal/video/storyboard", payload, traceId, DEFAULT_TIMEOUT_MS);
+        return postJson("/internal/video/storyboard", payload, traceId, PLAN_TIMEOUT_MS);
     }
 
     public Map<String, Object> generateSceneCode(Map<String, Object> payload, String traceId) {
@@ -165,6 +169,22 @@ public class PythonVideoClient {
             Map<String, Object> parsed = objectMapper.readValue(ex.getResponseBodyAsString(), MAP_TYPE);
             if (parsed.get("error") instanceof String err && !err.isBlank()) {
                 message = err;
+            } else if (parsed.get("detail") instanceof String detail && !detail.isBlank()) {
+                message = detail;
+            } else if (parsed.get("detail") instanceof List<?> detailList && !detailList.isEmpty()) {
+                StringBuilder sb = new StringBuilder();
+                for (Object item : detailList) {
+                    if (item instanceof Map<?, ?> m && m.get("msg") != null) {
+                        if (!sb.isEmpty()) sb.append("；");
+                        if (m.get("loc") instanceof List<?> loc && !loc.isEmpty()) {
+                            sb.append(loc.get(loc.size() - 1)).append(": ");
+                        }
+                        sb.append(m.get("msg"));
+                    }
+                }
+                if (!sb.isEmpty()) {
+                    message = sb.toString();
+                }
             }
             if (parsed.get("code") instanceof String c && !c.isBlank()) {
                 code = c;
@@ -176,6 +196,7 @@ public class PythonVideoClient {
             }
         } catch (Exception ignored) {
         }
+        log.warn("Python video RPC failed status={} code={} message={}", status.value(), code, message);
         return new PythonWorkflowException(status, message, code, null, null, usageRecords);
     }
 }

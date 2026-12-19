@@ -9,6 +9,8 @@ import com.ordo.guard.AiDailyBudgetService;
 import com.ordo.modules.connection.service.ConnectionRepository;
 import com.ordo.modules.connection.service.ConnectionService;
 import jakarta.annotation.PreDestroy;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.slf4j.MDC;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
@@ -38,10 +40,12 @@ import java.util.concurrent.Executors;
 @Service
 public class VideoService {
 
+    private static final Logger log = LoggerFactory.getLogger(VideoService.class);
     private static final Set<String> VALID_KNOWLEDGE_MODES = Set.of("NONE", "KB");
     private static final Set<String> VALID_AUDIO_MODES = Set.of("cinema_sfx", "beat_sync", "narrated");
     private static final Set<String> VALID_ASPECT_RATIOS = Set.of("16:9", "9:16");
     private static final Set<String> VALID_WORLD_PRESETS = Set.of("nocturne", "fable");
+    private static final Set<String> VALID_SCENE_STATUSES = Set.of("DRAFT", "TIMING_READY", "CODE_READY", "QC_WARN", "QC_FAILED", "RENDERED");
     private static final Set<Integer> PHASE12_ALLOWED_FPS = Set.of(30, 60);
     private static final Set<String> ALLOWED_BGM_EXTS = Set.of(".mp3", ".wav", ".m4a", ".ogg", ".flac");
     private static final long MAX_BGM_BYTES = 20L * 1024L * 1024L;
@@ -418,7 +422,8 @@ public class VideoService {
         payload.put("knowledgeMode", km);
         payload.put("referenceText", project.getOrDefault("referenceText", ""));
         payload.put("styleName", stringVal(project.get("styleId")).isBlank() ? "" : stringVal(style.get("name")));
-        payload.put("worldPreset", body != null && body.get("worldPreset") != null ? stringVal(body.get("worldPreset")) : "");
+        String requestedPreset = body != null && body.get("worldPreset") != null ? stringVal(body.get("worldPreset")).trim() : "";
+        payload.put("worldPreset", requestedPreset.isBlank() ? worldPreset : requestedPreset);
 
         boolean useLlm = body == null || body.get("useLlm") == null || Boolean.TRUE.equals(body.get("useLlm"));
         Map<String, Object> res = runWithOptionalLlmGuard(userId, "视频具象概念策划", useLlm, (llmCfg, traceId) -> {
@@ -483,7 +488,7 @@ public class VideoService {
             throw ApiException.badRequest("请先生成分镜与第 1 段样片，再确认放行。");
         }
         Map<String, Object> first = scenes.get(0);
-        if (stringVal(first.get("codeContent")).isBlank() && stringVal(first.get("previewClipUrl")).isBlank()) {
+        if (stringVal(first.get("previewClipUrl")).isBlank()) {
             throw ApiException.badRequest("第 1 段 30 秒样片尚未生成，请先点击「生成首段样片」。");
         }
         repository.updateProjectSampleApproved(userId, projectId, true);
@@ -527,6 +532,7 @@ public class VideoService {
         payload.put("aspectRatio", aspectRatio);
         payload.put("worldPreset", worldPreset);
         payload.put("conceptMetaphors", existingMetaphors);
+        payload.put("skipConcepts", body != null && Boolean.TRUE.equals(body.get("skipConcepts")));
         payload.put("visualBible", existingBible);
         payload.put("referenceText", project.getOrDefault("referenceText", ""));
         payload.put("bgmId", project.get("bgmId"));
@@ -575,15 +581,16 @@ public class VideoService {
         repository.updateProjectConcepts(userId, projectId, finalPreset, finalMetaphors, factBundle, "STORYBOARD_READY");
         repository.replaceProjectScenes(userId, projectId, prepared);
 
-        return Map.of(
-                "ok", true,
-                "worldPreset", finalPreset,
-                "conceptMetaphors", finalMetaphors,
-                "factBundle", factBundle,
-                "visualBible", visualBible,
-                "project", signProjectUrls(repository.findProject(userId, projectId).orElseThrow()),
-                "scenes", repository.listScenes(userId, projectId)
-        );
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("ok", true);
+        out.put("worldPreset", finalPreset);
+        out.put("conceptMetaphors", finalMetaphors);
+        out.put("factBundle", factBundle);
+        out.put("visualBible", visualBible);
+        out.put("validationWarnings", res.get("validationWarnings") instanceof List<?> w ? w : List.of());
+        out.put("project", signProjectUrls(repository.findProject(userId, projectId).orElseThrow()));
+        out.put("scenes", repository.listScenes(userId, projectId).stream().map(this::signSceneUrls).toList());
+        return out;
     }
 
     public Map<String, Object> updateScene(long userId, String sceneId, Map<String, Object> body) {
@@ -607,6 +614,7 @@ public class VideoService {
         boolean beatsChanged = beatCount != oldBeats;
         repository.updateSceneEditableFields(userId, sceneId, badge, keyword, narration, visualIntent, beatCount, subtitles, sampleTimes);
 
+        final String[] timingWarning = {""};
         String projectId = stringVal(existing.get("projectId"));
         if ((narrationChanged || beatsChanged || subtitlesChanged) && !projectId.isBlank()) {
             repository.findProject(userId, projectId).ifPresent(project -> {
@@ -645,20 +653,35 @@ public class VideoService {
                                 newSamples
                         );
                     }
-                } catch (Exception ignored) {
+                } catch (Exception ex) {
+                    log.warn("refreshSceneTiming failed for scene={} project={}: {}", sceneId, projectId, ex.getMessage());
+                    timingWarning[0] = "时轴/关键帧重算暂失败，已保留文案修改（建议稍后重试或重新生成单段预览）。";
                 }
             });
         }
-        return Map.of("ok", true, "scene", signSceneUrls(repository.findScene(userId, sceneId).orElseThrow()));
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("ok", true);
+        out.put("scene", signSceneUrls(repository.findScene(userId, sceneId).orElseThrow()));
+        if (!timingWarning[0].isBlank()) {
+            out.put("timingWarning", timingWarning[0]);
+        }
+        return out;
+    }
+
+    public Map<String, Object> regenerateSceneCode(long userId, String sceneId, Map<String, Object> body) {
+        return generateSceneCodeInternal(userId, sceneId, body, null);
     }
 
     @SuppressWarnings("unchecked")
-    public Map<String, Object> regenerateSceneCode(long userId, String sceneId, Map<String, Object> body) {
+    private Map<String, Object> generateSceneCodeInternal(long userId, String sceneId, Map<String, Object> body, String parentJobId) {
         Map<String, Object> scene = repository.findScene(userId, sceneId)
                 .orElseThrow(() -> ApiException.notFound("单段不存在。"));
         String projectId = stringVal(scene.get("projectId"));
         Map<String, Object> project = repository.findProject(userId, projectId)
                 .orElseThrow(() -> ApiException.notFound("所属项目不存在。"));
+        // Validate optional VLM config BEFORE creating any job row so invalid input leaves zero orphan jobs
+        Map<String, Object> vlmCfg = resolveOptionalVlmPayload(userId, body);
+
         String aspectRatio = stringVal(project.get("aspectRatio")).isBlank() ? "16:9" : stringVal(project.get("aspectRatio"));
         String worldPreset = stringVal(project.get("worldPreset")).isBlank() ? "nocturne" : stringVal(project.get("worldPreset"));
         String styleId = stringVal(project.get("styleId")).trim();
@@ -674,9 +697,12 @@ public class VideoService {
         }
         String visualBible = project.get("factBundle") instanceof Map<?, ?> fb ? stringVal(fb.get("visualBible")) : "";
 
-        String jobId = "vjob_" + UUID.randomUUID().toString().replace("-", "").substring(0, 12);
-        repository.insertJob(jobId, userId, projectId, sceneId, "SCENE_CODE", 30);
-        emitProgress(jobId, "RUNNING", 15, "正在调用大模型手绘 Canvas 2D 动效代码并执行 Skia 质检…", Map.of("sceneId", sceneId));
+        boolean ownJob = (parentJobId == null || parentJobId.isBlank());
+        String jobId = ownJob ? "vjob_" + UUID.randomUUID().toString().replace("-", "").substring(0, 12) : parentJobId;
+        if (ownJob) {
+            repository.insertJob(jobId, userId, projectId, sceneId, "SCENE_CODE", 30);
+            emitProgress(jobId, "RUNNING", 15, "正在调用大模型手绘 Canvas 2D 动效代码并执行 Skia 质检…", Map.of("sceneId", sceneId));
+        }
 
         Map<String, Object> sceneBrief = new LinkedHashMap<>();
         sceneBrief.put("id", scene.get("id"));
@@ -714,8 +740,6 @@ public class VideoService {
         payload.put("audioMode", project.get("audioMode"));
         payload.put("burnSubtitles", project.get("burnSubtitles"));
         payload.put("instruction", body != null ? stringVal(body.get("instruction")).trim() : "");
-
-        Map<String, Object> vlmCfg = resolveOptionalVlmPayload(userId, body);
         if (vlmCfg != null) {
             payload.put("vlmConfig", vlmCfg);
         }
@@ -726,7 +750,13 @@ public class VideoService {
                 if (llmCfg != null) payload.put("llmConfig", llmCfg);
                 return pythonVideoClient.generateSceneCode(payload, traceId);
             });
-            String status = stringVal(res.get("status")).isBlank() ? "CODE_READY" : stringVal(res.get("status"));
+            String rawStatus = stringVal(res.get("status")).trim().toUpperCase();
+            String status = rawStatus.isBlank()
+                    ? "CODE_READY"
+                    : (VALID_SCENE_STATUSES.contains(rawStatus) ? rawStatus : "QC_WARN");
+            if (!rawStatus.isBlank() && !VALID_SCENE_STATUSES.contains(rawStatus)) {
+                log.warn("Unexpected scene status '{}' from Python for scene={}, degrading to QC_WARN", rawStatus, sceneId);
+            }
             repository.updateSceneCodeAndPreview(
                     userId,
                     sceneId,
@@ -740,13 +770,17 @@ public class VideoService {
                     status
             );
             Map<String, Object> updatedScene = signSceneUrls(repository.findScene(userId, sceneId).orElseThrow());
-            tryAutoStitchFullPreview(userId, projectId);
-            repository.updateJobStatus(jobId, "DONE", 100, "", Map.of("scene", updatedScene));
-            emitProgress(jobId, "DONE", 100, "单段代码、6 帧拼图与 30fps 预览片已生成", Map.of("sceneId", sceneId, "status", status));
+            if (ownJob) {
+                tryAutoStitchFullPreview(userId, projectId);
+                repository.updateJobStatus(jobId, "DONE", 100, "", Map.of("scene", updatedScene));
+                emitProgress(jobId, "DONE", 100, "单段代码、6 帧拼图与 30fps 预览片已生成", Map.of("sceneId", sceneId, "status", status));
+            }
             return Map.of("ok", true, "jobId", jobId, "scene", updatedScene);
         } catch (ApiException ex) {
-            repository.updateJobStatus(jobId, "FAILED", 100, ex.getMessage(), Map.of());
-            emitProgress(jobId, "FAILED", 100, ex.getMessage(), Map.of("sceneId", sceneId));
+            if (ownJob) {
+                repository.updateJobStatus(jobId, "FAILED", 100, ex.getMessage(), Map.of());
+                emitProgress(jobId, "FAILED", 100, ex.getMessage(), Map.of("sceneId", sceneId));
+            }
             throw ex;
         }
     }
@@ -836,8 +870,14 @@ public class VideoService {
                     subBody.put("vlmProviderId", vlmProviderId);
                     subBody.put("vlmModel", vlmModel);
                 }
-                regenerateSceneCode(userId, scId, subBody);
+                generateSceneCodeInternal(userId, scId, subBody, jobId);
                 generatedCount++;
+                if (jobId != null) {
+                    int donePct = 5 + (int) Math.round(((i + 1) / (double) Math.max(1, total)) * 90.0);
+                    String doneLabel = "第 " + (i + 1) + "/" + total + " 段代码与 30fps 预览已就绪";
+                    repository.updateJobStatus(jobId, "RUNNING", donePct, "", Map.of("completedScene", i + 1, "totalScenes", total));
+                    emitProgress(jobId, "RUNNING", donePct, doneLabel, Map.of("sceneId", scId, "completedScene", i + 1, "totalScenes", total));
+                }
             } else if (jobId != null) {
                 emitProgress(jobId, "RUNNING", pct, "第 " + (i + 1) + "/" + total + " 段命中已有画面缓存", Map.of("sceneId", scId));
             }
@@ -953,6 +993,7 @@ public class VideoService {
         if (targetScene == null) {
             targetScene = allScenes.stream().filter(s -> !stringVal(s.get("codeContent")).isBlank()).findFirst().orElse(null);
         }
+        String previewWarning = "";
         if (targetScene != null && !stringVal(targetScene.get("codeContent")).isBlank()) {
             try {
                 Map<String, Object> pPayload = new LinkedHashMap<>();
@@ -981,10 +1022,16 @@ public class VideoService {
                             prevRes.get("qcReport") instanceof Map<?, ?> m ? (Map<String, Object>) m : Map.of()
                     );
                 }
-            } catch (Exception ignored) {
+            } catch (Exception ex) {
+                log.warn("switchProjectStyle preview re-render failed for project={} scene={}: {}", projectId, targetScene.get("id"), ex.getMessage());
+                previewWarning = "新风格已保存，但实时重渲预览失败（可手动点击单段重新预览）。";
             }
         }
-        return getProjectDetail(userId, projectId);
+        Map<String, Object> detail = new LinkedHashMap<>(getProjectDetail(userId, projectId));
+        if (!previewWarning.isBlank()) {
+            detail.put("previewWarning", previewWarning);
+        }
+        return detail;
     }
 
     public Map<String, Object> renderProject(long userId, String projectId, Map<String, Object> body) {
@@ -1366,7 +1413,7 @@ public class VideoService {
         ConnectionService.ResolvedLlmConfig active = connectionService.resolveActiveLlmConfig(userId);
         Map<String, Object> llmCfg = toLlmPayload(active);
 
-        AiConcurrencyLockService.LockHandle lockHandle = lockService != null ? lockService.tryAcquire(userId, taskLabel) : null;
+        AiConcurrencyLockService.LockHandle lockHandle = lockService != null ? lockService.tryAcquire(userId, taskLabel, 360L) : null;
         AiDailyBudgetService.BudgetReservation reservation = null;
         String dayKey = budgetService != null ? budgetService.currentDbDayKey() : "";
         try {

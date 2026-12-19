@@ -74,6 +74,7 @@ export function wrapContextForTextCapture(realCtx, onRecordBox) {
         text: clean,
         ...world,
         alpha: realCtx.globalAlpha,
+        color: String(method === 'strokeText' ? (realCtx.strokeStyle || '') : (realCtx.fillStyle || '')),
         isSubtitleOverlay: false,
         source: `ctx.${method}`,
       });
