@@ -1608,33 +1608,58 @@ function onSceneVideoLoaded() {
 }
 
 async function runRegenerateSceneCode(preserveExistingCode = true) {
-  if (!activeScene.value) return;
+  if (!activeScene.value || !activeProject.value) return;
+  const projectId = activeProject.value.id;
+  const sceneId = activeScene.value.id;
   errorMsg.value = '';
   busyAction.value = 'scene_code';
   const ins = rewriteInstruction.value.trim();
   const focusSec = preserveExistingCode ? extractStartSecFromInstruction(ins) : null;
+  let succeeded = false;
   try {
-    const res = await props.wb.request(`/api/video/scenes/${activeScene.value.id}/regenerate-code`, {
+    const res = await props.wb.request(`/api/video/scenes/${sceneId}/regenerate-code`, {
       method: 'POST',
       body: {
         instruction: ins,
         preserveExistingCode: Boolean(preserveExistingCode),
+        async: true,
         ...buildVlmBodyFields(),
       },
     });
-    const idx = scenes.value.findIndex((s) => s.id === activeScene.value.id);
-    if (idx >= 0) scenes.value[idx] = res.scene;
+    if (res.async && res.jobId) {
+      await awaitVideoJob(
+        res.jobId,
+        preserveExistingCode && ins
+          ? '正在局部微调代码、质检并生成 30fps 预览…'
+          : '正在生成本段代码、6 帧拼图与 30fps 预览…'
+      );
+      await loadProjectDetail(projectId, { preserveError: false });
+      activeSceneId.value = sceneId;
+    } else if (res.scene) {
+      const idx = scenes.value.findIndex((s) => s.id === sceneId);
+      if (idx >= 0) scenes.value[idx] = res.scene;
+    }
+    succeeded = true;
     pendingSeekSec.value = focusSec;
     previewTab.value = 'scene';
     rewriteInstruction.value = '';
+    const latestScene = scenes.value.find((s) => s.id === sceneId);
     props.wb.notify?.({
-      type: res.scene?.status === 'QC_WARN' ? 'warning' : 'success',
-      title: res.scene?.status === 'QC_WARN' ? '预览已生成（含质检告警）' : '本段预览与 6 帧拼图已生成',
+      type: latestScene?.status === 'QC_WARN' ? 'warning' : 'success',
+      title: latestScene?.status === 'QC_WARN' ? '预览已生成（含质检告警）' : '本段预览与 6 帧拼图已生成',
     });
   } catch (err) {
     errorMsg.value = err.message;
   } finally {
+    jobProgress.active = false;
     busyAction.value = '';
+    if (!succeeded) {
+      try {
+        await loadProjectDetail(projectId, { preserveError: true });
+      } catch {
+        // Keep the primary error message visible
+      }
+    }
   }
 }
 
@@ -1684,17 +1709,26 @@ async function awaitVideoJob(jobId, fallbackMsg = '任务执行中…') {
     // Fallback to snapshot polling
   }
 
-  for (let i = 0; i < 160 && !terminalStatus; i++) {
-    const snap = await props.wb.request(`/api/video/jobs/${jobId}`);
-    const job = snap.job || {};
-    if (typeof job.progress === 'number') jobProgress.percent = job.progress;
-    if (typeof job.message === 'string' && job.message.trim()) jobProgress.message = job.message.trim();
-    if (job.status === 'DONE' || job.status === 'FAILED') {
-      terminalStatus = job.status;
-      terminalError = String(job.errorMessage || '');
-      break;
+  let consecutivePollErrors = 0;
+  for (let i = 0; i < 360 && !terminalStatus; i++) {
+    try {
+      const snap = await props.wb.request(`/api/video/jobs/${jobId}`, { timeoutMs: 25000 });
+      consecutivePollErrors = 0;
+      const job = snap.job || {};
+      if (typeof job.progress === 'number') jobProgress.percent = job.progress;
+      if (typeof job.message === 'string' && job.message.trim()) jobProgress.message = job.message.trim();
+      if (job.status === 'DONE' || job.status === 'FAILED') {
+        terminalStatus = job.status;
+        terminalError = String(job.errorMessage || '');
+        break;
+      }
+    } catch (pollErr) {
+      consecutivePollErrors += 1;
+      if (consecutivePollErrors >= 5) {
+        throw pollErr;
+      }
     }
-    await new Promise((r) => window.setTimeout(r, 1500));
+    await new Promise((r) => window.setTimeout(r, 2000));
   }
 
   if (terminalStatus === 'FAILED') {

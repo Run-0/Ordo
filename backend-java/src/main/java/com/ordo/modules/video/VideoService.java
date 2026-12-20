@@ -668,8 +668,66 @@ public class VideoService {
         return out;
     }
 
+    @SuppressWarnings("unchecked")
     public Map<String, Object> regenerateSceneCode(long userId, String sceneId, Map<String, Object> body) {
-        return generateSceneCodeInternal(userId, sceneId, body, null);
+        boolean async = body != null && Boolean.TRUE.equals(body.get("async"));
+        if (!async) {
+            return generateSceneCodeInternal(userId, sceneId, body, null);
+        }
+
+        Map<String, Object> scene = repository.findScene(userId, sceneId)
+                .orElseThrow(() -> ApiException.notFound("单段不存在。"));
+        String projectId = stringVal(scene.get("projectId"));
+        // Validate optional VLM config before creating a job row so invalid input leaves zero orphan jobs
+        resolveOptionalVlmPayload(userId, body);
+
+        String jobId = "vjob_" + UUID.randomUUID().toString().replace("-", "").substring(0, 12);
+        String traceId = currentTraceId();
+        Map<String, Object> bodyCopy = body != null ? new LinkedHashMap<>(body) : new LinkedHashMap<>();
+        boolean isPartial = !Boolean.FALSE.equals(bodyCopy.get("preserveExistingCode"))
+                && !stringVal(bodyCopy.get("instruction")).isBlank()
+                && !stringVal(scene.get("codeContent")).isBlank();
+
+        repository.insertJob(jobId, userId, projectId, sceneId, "SCENE_CODE", 30);
+        emitProgress(
+                jobId,
+                "QUEUED",
+                5,
+                isPartial ? "已创建局部微调任务，正在调用模型修补代码…" : "已创建单段画面生成任务，正在调用模型与渲染预览…",
+                Map.of("projectId", projectId, "sceneId", sceneId)
+        );
+        videoJobExecutor.submit(() -> {
+            MDC.put("traceId", traceId);
+            try {
+                emitProgress(
+                        jobId,
+                        "RUNNING",
+                        15,
+                        isPartial ? "正在局部精修代码、执行质检与 30fps 预览编码…" : "正在生成单段动画代码、6 帧拼图与 30fps 预览…",
+                        Map.of("projectId", projectId, "sceneId", sceneId)
+                );
+                Map<String, Object> result = generateSceneCodeInternal(userId, sceneId, bodyCopy, jobId);
+                Map<String, Object> updatedScene = result.get("scene") instanceof Map<?, ?> m
+                        ? (Map<String, Object>) m
+                        : signSceneUrls(repository.findScene(userId, sceneId).orElseThrow());
+                tryAutoStitchFullPreview(userId, projectId);
+                repository.updateJobStatus(jobId, "DONE", 100, "", Map.of("scene", updatedScene));
+                emitProgress(
+                        jobId,
+                        "DONE",
+                        100,
+                        "单段代码、6 帧拼图与 30fps 预览片已生成",
+                        Map.of("projectId", projectId, "sceneId", sceneId, "status", stringVal(updatedScene.get("status")))
+                );
+            } catch (Exception ex) {
+                String msg = ex.getMessage() != null && !ex.getMessage().isBlank() ? ex.getMessage() : "单段代码生成失败。";
+                repository.updateJobStatus(jobId, "FAILED", 100, msg, Map.of());
+                emitProgress(jobId, "FAILED", 100, msg, Map.of("projectId", projectId, "sceneId", sceneId));
+            } finally {
+                MDC.clear();
+            }
+        });
+        return Map.of("ok", true, "async", true, "jobId", jobId, "sceneId", sceneId);
     }
 
     @SuppressWarnings("unchecked")

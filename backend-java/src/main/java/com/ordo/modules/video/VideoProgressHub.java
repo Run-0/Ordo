@@ -19,7 +19,7 @@ import java.util.concurrent.TimeUnit;
 public class VideoProgressHub {
 
     public static final String REDIS_CHANNEL_PREFIX = "ordo:video:job:";
-    private static final long SSE_TIMEOUT_MS = 600_000L;
+    private static final long SSE_TIMEOUT_MS = 900_000L;
 
     private final Map<String, CopyOnWriteArrayList<SseEmitter>> emittersByJob = new ConcurrentHashMap<>();
     private final ObjectMapper objectMapper;

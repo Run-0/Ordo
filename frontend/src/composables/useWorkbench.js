@@ -500,14 +500,16 @@ export function useWorkbench() {
     const controller = new AbortController();
     const method = options.method || 'GET';
     const requestBody = options.body === undefined && ['POST', 'PATCH', 'DELETE'].includes(method) ? {} : options.body;
+    const isVideoLongCall = (method === 'POST' || method === 'PUT') && /^\/api\/video\//.test(path);
     const isLongAiCall = (method === 'POST' || method === 'PUT') && (
       /^\/api\/items\/[^/]+\/(?:ai-draft|ai-refine|review)$/.test(path)
-      || /^\/api\/video\//.test(path)
+      || isVideoLongCall
       || path === '/api/plan/ai-suggest'
       || path === '/api/plan/evaluate-idea'
       || path === '/api/report/ai-diagnose'
     );
-    const timeoutMs = Number.isFinite(options.timeoutMs) ? options.timeoutMs : (isLongAiCall ? 150000 : 20000);
+    const defaultTimeoutMs = isVideoLongCall ? 420000 : (isLongAiCall ? 180000 : 20000);
+    const timeoutMs = Number.isFinite(options.timeoutMs) ? options.timeoutMs : defaultTimeoutMs;
     const timeout = window.setTimeout(() => controller.abort(), timeoutMs);
     const perform = () => {
       const isFormData = typeof FormData !== 'undefined' && requestBody instanceof FormData;
@@ -567,7 +569,7 @@ export function useWorkbench() {
     const response = await rawFetch(path, {
       method: 'GET',
       accept: 'text/event-stream',
-      timeoutMs: 360000,
+      timeoutMs: 900000,
     });
     if (!response.ok || !response.body) {
       throw new Error('进度流连接失败。');

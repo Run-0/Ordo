@@ -20,9 +20,9 @@ import java.util.Map;
 public class PythonVideoClient {
 
     private static final Logger log = LoggerFactory.getLogger(PythonVideoClient.class);
-    private static final int DEFAULT_TIMEOUT_MS = 180_000;
-    private static final int PLAN_TIMEOUT_MS = 240_000;
-    private static final int RENDER_TIMEOUT_MS = 360_000;
+    private static final int DEFAULT_TIMEOUT_MS = 240_000;
+    private static final int PLAN_TIMEOUT_MS = 420_000;
+    private static final int RENDER_TIMEOUT_MS = 900_000;
     private static final TypeReference<Map<String, Object>> MAP_TYPE = new TypeReference<>() {};
 
     private final WebClient webClient;

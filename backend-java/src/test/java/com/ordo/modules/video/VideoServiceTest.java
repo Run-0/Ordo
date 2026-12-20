@@ -25,6 +25,7 @@ import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.timeout;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -471,5 +472,57 @@ class VideoServiceTest {
                 "subtitles", List.of(Map.of("startSec", 0.2, "endSec", 3.2, "text", "新字幕"))
         ));
         assertThat(upd).containsKey("timingWarning");
+    }
+
+    @Test
+    void regenerateSceneCodeAsyncReturnsJobIdAndUpdatesDoneOrFailed() {
+        Map<String, Object> scene = new LinkedHashMap<>();
+        scene.put("id", "vsc_async");
+        scene.put("projectId", "vproj_async");
+        scene.put("sceneOrder", 1);
+        scene.put("durationSec", 14.0);
+        scene.put("codeVersion", 1);
+        scene.put("codeContent", "export default { render() {} };");
+        scene.put("status", "CODE_READY");
+        scene.put("codeHistory", List.of());
+
+        when(repository.findScene(1L, "vsc_async")).thenReturn(Optional.of(scene));
+        when(repository.findProject(1L, "vproj_async")).thenReturn(Optional.of(Map.of(
+                "id", "vproj_async",
+                "styleId", "style_builtin_swiss",
+                "audioMode", "cinema_sfx",
+                "burnSubtitles", false
+        )));
+        when(repository.findStyleAccessible(1L, "style_builtin_swiss")).thenReturn(Optional.of(Map.of(
+                "id", "style_builtin_swiss",
+                "slug", "ordo-swiss-cinema",
+                "compiledStyleMarkdown", "",
+                "meta", Map.of("accent", "#F59E0B")
+        )));
+        when(pythonVideoClient.generateSceneCode(anyMap(), anyString()))
+                .thenReturn(Map.of("code", "export default { /* v2 */ };", "status", "CODE_READY"))
+                .thenThrow(new RuntimeException("上游模型限流 429"));
+
+        Map<String, Object> okRes = service.regenerateSceneCode(1L, "vsc_async", Map.of(
+                "instruction", "[1.0s-3.0s] 调整亮度",
+                "preserveExistingCode", true,
+                "async", true,
+                "useLlm", false
+        ));
+        assertThat(okRes.get("ok")).isEqualTo(true);
+        assertThat(okRes.get("async")).isEqualTo(true);
+        assertThat(okRes.get("sceneId")).isEqualTo("vsc_async");
+        String okJobId = String.valueOf(okRes.get("jobId"));
+        assertThat(okJobId).startsWith("vjob_");
+        verify(repository, timeout(3000)).updateJobStatus(eq(okJobId), eq("DONE"), eq(100), eq(""), anyMap());
+
+        Map<String, Object> failRes = service.regenerateSceneCode(1L, "vsc_async", Map.of(
+                "instruction", "整段重写",
+                "preserveExistingCode", false,
+                "async", true,
+                "useLlm", false
+        ));
+        String failJobId = String.valueOf(failRes.get("jobId"));
+        verify(repository, timeout(3000)).updateJobStatus(eq(failJobId), eq("FAILED"), eq(100), eq("上游模型限流 429"), anyMap());
     }
 }
