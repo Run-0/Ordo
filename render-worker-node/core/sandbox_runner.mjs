@@ -10,10 +10,11 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
+import { performance } from 'node:perf_hooks';
 import vm from 'node:vm';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { createCanvas, Path2D } from '@napi-rs/canvas';
+import { createCanvas, loadImage, Path2D } from '@napi-rs/canvas';
 import ffmpegStatic from 'ffmpeg-static';
 
 import {
@@ -44,7 +45,7 @@ import {
   spring,
 } from './lib.js';
 import { wrapContextForTextCapture, transformRect } from './ctx_proxy.js';
-import { computeRgbaDiffRatio, evaluateReadcheck, buildContactSheetPng } from './readcheck.js';
+import { computeRgbaDiffRatio, evaluateReadcheck, buildContactSheetPng, drawVisualAnchorsOnTile } from './readcheck.js';
 import { ensureFontsRegistered } from './fonts.mjs';
 
 const FORBIDDEN_PATTERNS = [
@@ -134,13 +135,7 @@ function normalizeSceneModuleSource(code) {
   return `${src}\n;return (typeof scene !== 'undefined' ? scene : null);`;
 }
 
-export function compileSceneInSandbox(
-  code,
-  { width = 1920, height = 1080, reserveSubtitleBand = false, styleMeta = null } = {}
-) {
-  validateSceneCodeSafety(code);
-  const body = normalizeSceneModuleSource(code);
-
+function buildBaseSandbox({ width = 1920, height = 1080, reserveSubtitleBand = false, styleMeta = null, props = null } = {}) {
   // Deterministic Math clone (prevents Math.random() flicker)
   const rng = mulberry32(20260418);
   const safeMath = Object.create(null);
@@ -206,8 +201,52 @@ export function compileSceneInSandbox(
   sandbox.mulberry32 = mulberry32;
   sandbox.PI = Math.PI;
   sandbox.TAU = Math.PI * 2;
-  // Expose read-only top-level `lib` so LLM precomputation (lib.mulberry32, lib.W/H) compiles cleanly
-  sandbox.lib = createLib({ width, height, reserveSubtitleBand, styleMeta });
+  sandbox.lib = createLib({ width, height, createCanvas, Path2D, props, reserveSubtitleBand, styleMeta });
+  return sandbox;
+}
+
+export function compilePropLibraryInSandbox(
+  propLibraryCode,
+  { width = 1920, height = 1080, reserveSubtitleBand = false, styleMeta = null } = {}
+) {
+  const src = String(propLibraryCode || '').trim();
+  if (!src) return { props: Object.freeze({}), propNames: [] };
+  validateSceneCodeSafety(src);
+  const body = normalizeSceneModuleSource(src);
+  const sandbox = buildBaseSandbox({ width, height, reserveSubtitleBand, styleMeta });
+  const ctx = vm.createContext(sandbox, {
+    codeGeneration: { strings: false, wasm: false },
+  });
+  const wrapped = `'use strict';\n(() => {\n${body}\n})();`;
+  const script = new vm.Script(wrapped, { filename: 'prop_library_sandbox.js' });
+  const exported = script.runInContext(ctx, { timeout: 1500 });
+  if (!exported || typeof exported !== 'object') {
+    throw new Error('道具库模块必须 export default { drawPropName(ctx, x, y, size, state, style) { ... }, ... }。');
+  }
+  const props = {};
+  const propNames = [];
+  for (const key of Object.keys(exported)) {
+    if (typeof exported[key] === 'function') {
+      props[key] = exported[key];
+      propNames.push(key);
+    }
+  }
+  if (propNames.length === 0) {
+    throw new Error('道具库未导出任何可调用的绘制函数。');
+  }
+  return { props: Object.freeze(props), propNames };
+}
+
+export function compileSceneInSandbox(
+  code,
+  { width = 1920, height = 1080, reserveSubtitleBand = false, styleMeta = null, propLibraryCode = '' } = {}
+) {
+  validateSceneCodeSafety(code);
+  const body = normalizeSceneModuleSource(code);
+  const compiledProps = propLibraryCode
+    ? compilePropLibraryInSandbox(propLibraryCode, { width, height, reserveSubtitleBand, styleMeta }).props
+    : Object.freeze({});
+  const sandbox = buildBaseSandbox({ width, height, reserveSubtitleBand, styleMeta, props: compiledProps });
 
   const ctx = vm.createContext(sandbox, {
     codeGeneration: { strings: false, wasm: false },
@@ -223,6 +262,7 @@ export function compileSceneInSandbox(
   return {
     render: exported.render,
     sfxEvents: typeof exported.sfxEvents === 'function' ? exported.sfxEvents : () => [],
+    props: compiledProps,
   };
 }
 
@@ -234,6 +274,79 @@ function resolveFfmpegBin() {
     return ffmpegStatic;
   }
   return 'ffmpeg';
+}
+
+function wrapContextForScaledPreview(realCtx, logicalW, logicalH, scaleX, scaleY) {
+  const logicalCanvas = Object.freeze({ width: logicalW, height: logicalH });
+  const blurScale = (scaleX + scaleY) * 0.5;
+  return new Proxy(realCtx, {
+    get(target, prop) {
+      if (prop === 'canvas') return logicalCanvas;
+      if (prop === 'setTransform') {
+        return (a, b, c, d, e, f) => {
+          if (a && typeof a === 'object') {
+            return target.setTransform(
+              (Number(a.a ?? 1)) * scaleX,
+              (Number(a.b ?? 0)) * scaleY,
+              (Number(a.c ?? 0)) * scaleX,
+              (Number(a.d ?? 1)) * scaleY,
+              (Number(a.e ?? 0)) * scaleX,
+              (Number(a.f ?? 0)) * scaleY
+            );
+          }
+          if (a === undefined) {
+            return target.setTransform(scaleX, 0, 0, scaleY, 0, 0);
+          }
+          return target.setTransform(
+            Number(a) * scaleX,
+            Number(b) * scaleY,
+            Number(c) * scaleX,
+            Number(d) * scaleY,
+            Number(e) * scaleX,
+            Number(f) * scaleY
+          );
+        };
+      }
+      if (prop === 'resetTransform') {
+        return () => target.setTransform(scaleX, 0, 0, scaleY, 0, 0);
+      }
+      if (prop === 'getTransform') {
+        return () => {
+          const m = target.getTransform();
+          return {
+            ...m,
+            a: m.a / scaleX,
+            b: m.b / scaleY,
+            c: m.c / scaleX,
+            d: m.d / scaleY,
+            e: m.e / scaleX,
+            f: m.f / scaleY,
+          };
+        };
+      }
+      if (prop === 'shadowBlur') return target.shadowBlur / blurScale;
+      if (prop === 'shadowOffsetX') return target.shadowOffsetX / scaleX;
+      if (prop === 'shadowOffsetY') return target.shadowOffsetY / scaleY;
+      const val = target[prop];
+      return typeof val === 'function' ? val.bind(target) : val;
+    },
+    set(target, prop, value) {
+      if (prop === 'shadowBlur') {
+        target.shadowBlur = Number(value) * blurScale;
+        return true;
+      }
+      if (prop === 'shadowOffsetX') {
+        target.shadowOffsetX = Number(value) * scaleX;
+        return true;
+      }
+      if (prop === 'shadowOffsetY') {
+        target.shadowOffsetY = Number(value) * scaleY;
+        return true;
+      }
+      target[prop] = value;
+      return true;
+    },
+  });
 }
 
 function renderMp4ViaPipe({
@@ -295,19 +408,20 @@ function renderMp4ViaPipe({
 
     const totalFrames = Math.max(1, Math.round(duration * fps));
     const needsDownsample = outW !== width || outH !== height;
-    const stageCanvas = createCanvas(width, height);
-    const stageCtx = stageCanvas.getContext('2d');
-    const outCanvas = needsDownsample ? createCanvas(outW, outH) : stageCanvas;
-    const outCtx = needsDownsample ? outCanvas.getContext('2d') : stageCtx;
-    if (needsDownsample) {
-      outCtx.imageSmoothingEnabled = true;
-      outCtx.imageSmoothingQuality = 'high';
-    }
+    const scaleX = outW / width;
+    const scaleY = outH / height;
+    const outCanvas = createCanvas(outW, outH);
+    const rawOutCtx = outCanvas.getContext('2d');
+    const stageCtx = needsDownsample
+      ? wrapContextForScaledPreview(rawOutCtx, width, height, scaleX, scaleY)
+      : rawOutCtx;
     const styleTokens = resolveStyleTokens(styleMeta);
     const lib = createLib({
       width,
       height,
       createCanvas,
+      Path2D,
+      props: scene.props || null,
       reserveSubtitleBand,
       fontFamilies,
       styleMeta,
@@ -359,12 +473,6 @@ function renderMp4ViaPipe({
             stageCtx.restore();
           }
 
-          if (needsDownsample) {
-            outCtx.setTransform(1, 0, 0, 1, 0, 0);
-            outCtx.clearRect(0, 0, outW, outH);
-            outCtx.drawImage(stageCanvas, 0, 0, width, height, 0, 0, outW, outH);
-          }
-
           // Zero-copy raw RGBA Buffer direct to FFmpeg stdin
           if (failed || ff.killed) break;
           const frameBuf = outCanvas.data();
@@ -407,7 +515,126 @@ export async function runSandboxJob(job) {
   const styleMeta = job.styleMeta && typeof job.styleMeta === 'object' ? job.styleMeta : {};
   const styleTokens = resolveStyleTokens(styleMeta);
 
-  const scene = compileSceneInSandbox(job.code, { width, height, reserveSubtitleBand, styleMeta });
+  if (mode === 'annotate_sheet') {
+    const srcPath = String(job.inputPath || '').trim();
+    const outPath = String(job.outputPath || '').trim();
+    if (!srcPath || !outPath || !fs.existsSync(srcPath)) {
+      throw new Error('annotate_sheet 模式需要有效的 inputPath 与 outputPath');
+    }
+    const img = await loadImage(srcPath);
+    const sheetW = img.width;
+    const sheetH = img.height;
+    const canvas = createCanvas(sheetW, sheetH);
+    const sctx = canvas.getContext('2d');
+    sctx.drawImage(img, 0, 0);
+    // Match 3x2 1920x780 grid layout produced by buildContactSheetPng
+    if (sheetW === 1920 && sheetH === 780) {
+      const cols = 3, rows = 2, gap = 16, labelH = 30;
+      const cellW = Math.floor((sheetW - gap * (cols + 1)) / cols);
+      const cellH = Math.floor((sheetH - gap * (rows + 1)) / rows) - labelH;
+      const scale = Math.min(cellW / 1920, cellH / 1080);
+      const dw = Math.round(1920 * scale);
+      const dh = Math.round(1080 * scale);
+      for (let i = 0; i < 6; i++) {
+        const col = i % cols;
+        const row = Math.floor(i / cols);
+        const cellX = gap + col * (cellW + gap);
+        const cellY = gap + row * (cellH + labelH + gap);
+        const dx = cellX + Math.floor((cellW - dw) / 2);
+        const dy = cellY + labelH + Math.floor((cellH - dh) / 2);
+        drawVisualAnchorsOnTile(sctx, dx, dy, dw, dh);
+      }
+    }
+    fs.mkdirSync(path.dirname(outPath), { recursive: true });
+    fs.writeFileSync(outPath, canvas.toBuffer('image/png'));
+    return { ok: true, mode: 'annotate_sheet', vlmAnchorSheetPath: outPath };
+  }
+
+  if (mode === 'prop_sheet') {
+    const propCode = String(job.propLibraryCode || job.code || '');
+    const compiled = compilePropLibraryInSandbox(propCode, { width, height, reserveSubtitleBand, styleMeta });
+    const requestedNames = Array.isArray(job.propNames) && job.propNames.length > 0
+      ? job.propNames.filter((n) => typeof compiled.props[n] === 'function')
+      : compiled.propNames;
+    const names = (requestedNames.length > 0 ? requestedNames : compiled.propNames).slice(0, 6);
+    const labelMap = job.propLabels && typeof job.propLabels === 'object' ? job.propLabels : {};
+    const cols = names.length <= 2 ? names.length : (names.length <= 4 ? 2 : 3);
+    const rows = Math.max(1, Math.ceil(names.length / cols));
+    const cellW = 720;
+    const cellH = 480;
+    const gap = 24;
+    const headerH = 44;
+    const sheetW = cols * cellW + gap * (cols + 1);
+    const sheetH = rows * (cellH + headerH) + gap * (rows + 1);
+    const sheetCanvas = createCanvas(sheetW, sheetH);
+    const sctx = sheetCanvas.getContext('2d');
+    const propLib = createLib({ width: cellW, height: cellH, createCanvas, Path2D, props: compiled.props, styleMeta, fontFamilies });
+
+    sctx.fillStyle = styleTokens.isLight ? '#E7E0D2' : '#090E1A';
+    sctx.fillRect(0, 0, sheetW, sheetH);
+
+    const propResults = [];
+    for (let i = 0; i < names.length; i++) {
+      const fnName = names[i];
+      const cell = createCanvas(cellW, cellH);
+      const cctx = cell.getContext('2d');
+      propLib.drawGradientSky(cctx, styleTokens.bgStops, 180);
+      const beforeBuf = Buffer.from(cell.data());
+      const t0 = performance.now();
+      cctx.save();
+      compiled.props[fnName](
+        cctx,
+        cellW * 0.5,
+        cellH * 0.52,
+        Math.min(cellW, cellH) * 0.62,
+        { progress: 0.65, active: 1, open: 0.4, split: 0.35, phase: 0.5, heat: 0.5, t: 1.5 },
+        styleTokens,
+        propLib
+      );
+      cctx.restore();
+      const drawMs = Number((performance.now() - t0).toFixed(1));
+      const afterBuf = Buffer.from(cell.data());
+      const diffRatio = Number(computeRgbaDiffRatio(beforeBuf, afterBuf, 8).toFixed(4));
+      propResults.push({ name: fnName, label: String(labelMap[fnName] || fnName), drawMs, coverageRatio: diffRatio });
+
+      const col = i % cols;
+      const row = Math.floor(i / cols);
+      const dx = gap + col * (cellW + gap);
+      const dy = gap + row * (cellH + headerH + gap);
+      sctx.drawImage(cell, dx, dy + headerH);
+      sctx.strokeStyle = styleTokens.isLight ? 'rgba(28,25,23,0.18)' : 'rgba(248,250,252,0.18)';
+      sctx.lineWidth = 2;
+      sctx.strokeRect(dx, dy + headerH, cellW, cellH);
+      sctx.fillStyle = styleTokens.isLight ? '#1C1917' : '#F8FAFC';
+      sctx.font = `700 22px ${propLib.fonts.sans}`;
+      const titleText = labelMap[fnName] ? `${labelMap[fnName]} · ${fnName}` : fnName;
+      sctx.fillText(titleText, dx + 8, dy + 30);
+    }
+
+    const emptyProps = propResults.filter((p) => p.coverageRatio < 0.004);
+    const outPath = job.outputPath || '';
+    if (outPath) {
+      fs.mkdirSync(path.dirname(outPath), { recursive: true });
+      fs.writeFileSync(outPath, sheetCanvas.toBuffer('image/png'));
+    }
+    return {
+      ok: true,
+      mode: 'prop_sheet',
+      propNames: compiled.propNames,
+      propResults,
+      emptyProps: emptyProps.map((p) => p.name),
+      passed: emptyProps.length === 0,
+      sheetPath: outPath,
+    };
+  }
+
+  const scene = compileSceneInSandbox(job.code, {
+    width,
+    height,
+    reserveSubtitleBand,
+    styleMeta,
+    propLibraryCode: job.propLibraryCode || '',
+  });
   const rawSfx = scene.sfxEvents(duration, beats);
   const sfxEvents = Array.isArray(rawSfx)
     ? rawSfx
@@ -419,6 +646,31 @@ export async function runSandboxJob(job) {
           gain: Math.max(0.05, Math.min(1.0, Number(e.gain ?? 0.5))),
         }))
     : [];
+
+  if (mode === 'preview') {
+    const outPath = job.previewOutputPath || job.outputPath;
+    if (!outPath) throw new Error('preview 模式必须提供 previewOutputPath 或 outputPath');
+    const previewClip = await renderMp4ViaPipe({
+      scene,
+      width,
+      height,
+      renderScale: Number(job.renderScale) || 0.5,
+      fps: Number(job.previewFps || job.fps) || 30,
+      duration,
+      beats,
+      styleMeta,
+      reserveSubtitleBand,
+      burnSubtitles,
+      audioWords,
+      subtitles,
+      segmentFadeSec,
+      outputPath: outPath,
+      crf: Number(job.crf) || 26,
+      preset: job.preset || 'ultrafast',
+      fontFamilies,
+    });
+    return { ok: true, mode, sfxEvents, previewClip };
+  }
 
   if (mode === 'render') {
     if (!job.outputPath) throw new Error('render 模式必须提供 outputPath');
@@ -499,6 +751,8 @@ export async function runSandboxJob(job) {
     width,
     height,
     createCanvas,
+    Path2D,
+    props: scene.props || null,
     reserveSubtitleBand,
     fontFamilies,
     onTextBox: recordBox,
@@ -506,6 +760,7 @@ export async function runSandboxJob(job) {
     defaultSubtitles: subtitles,
   });
   const proxiedCtx = wrapContextForTextCapture(realCtx, (box) => activeBoxes.push(box));
+  const frameTimesMs = [];
 
   for (const pt of samplePoints) {
     const t = pt.t;
@@ -515,7 +770,9 @@ export async function runSandboxJob(job) {
     realCtx.setTransform(1, 0, 0, 1, 0, 0);
     realCtx.globalAlpha = 1;
     realCtx.clearRect(0, 0, width, height);
+    const t0 = performance.now();
     scene.render(proxiedCtx, t, duration, lib, beats, styleTokens);
+    frameTimesMs.push(performance.now() - t0);
     realCtx.restore();
 
     if (burnSubtitles && audioWords.length > 0) {
@@ -566,6 +823,11 @@ export async function runSandboxJob(job) {
     diff02_08: Number(computeRgbaDiffRatio(firstBuf, lastBuf).toFixed(5)),
   };
 
+  const avgFrameMs = frameTimesMs.length > 0
+    ? frameTimesMs.reduce((acc, v) => acc + v, 0) / frameTimesMs.length
+    : 0;
+  const maxFrameMs = frameTimesMs.length > 0 ? Math.max(...frameTimesMs) : 0;
+
   const qcReport = evaluateReadcheck({
     samples,
     safeRect: lib.safeRect({ reserveSubtitleBand }),
@@ -576,11 +838,17 @@ export async function runSandboxJob(job) {
     blindFrames: useSixFrameCinema ? blindFrames : null,
     width,
     height,
+    perfMetrics: {
+      avgFrameMs,
+      maxFrameMs,
+      sampleCount: frameTimesMs.length,
+    },
   });
 
   const savedKeyframes = [];
   let contactSheetPath = '';
   let blindContactSheetPath = '';
+  let vlmAnchorSheetPath = '';
   if (job.outputDir) {
     fs.mkdirSync(job.outputDir, { recursive: true });
     for (let i = 0; i < keyframeCanvases.length; i++) {
@@ -596,6 +864,11 @@ export async function runSandboxJob(job) {
     if (useSixFrameCinema && blindCanvases.length > 0) {
       blindContactSheetPath = path.join(job.outputDir, 'blind_contact_sheet.png');
       fs.writeFileSync(blindContactSheetPath, buildContactSheetPng(createCanvas, blindCanvases, keyframeLabels));
+      vlmAnchorSheetPath = path.join(job.outputDir, 'vlm_anchor_sheet.png');
+      fs.writeFileSync(
+        vlmAnchorSheetPath,
+        buildContactSheetPng(createCanvas, blindCanvases, keyframeLabels, { visualAnchors: true })
+      );
     }
   }
 
@@ -630,6 +903,7 @@ export async function runSandboxJob(job) {
     keyframes: savedKeyframes,
     contactSheetPath,
     blindContactSheetPath,
+    vlmAnchorSheetPath,
     previewClip,
   };
 }

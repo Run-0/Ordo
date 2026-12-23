@@ -102,7 +102,17 @@ class AiGuardServicesTest {
         svc.release(handle);
         AiConcurrencyLockService.LockHandle second = svc.tryAcquire(7L, "再次起草");
         assertThat(second).isNotNull();
-        svc.release(second);
+
+        // Cancel active user request runs hook & immediately releases lock for retry
+        AtomicBoolean hookCalled = new AtomicBoolean(false);
+        svc.registerCancelHook(second, () -> hookCalled.set(true));
+        assertThat(svc.cancelActiveForUser(7L)).isTrue();
+        assertThat(hookCalled.get()).isTrue();
+        assertThat(svc.isCancelled(second)).isFalse(); // cleaned up after release
+
+        AiConcurrencyLockService.LockHandle third = svc.tryAcquire(7L, "中止后立即重试");
+        assertThat(third).isNotNull();
+        svc.release(third);
     }
 
     @Test

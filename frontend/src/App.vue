@@ -104,6 +104,9 @@
       <n-button size="tiny" type="primary" secondary @click="wb.navigate(wb.aiTask.page)">
         {{ wb.l('回到查看', 'View') }}
       </n-button>
+      <n-button size="tiny" type="error" secondary :loading="wb.aiTask.cancelling" @click="wb.cancelActiveAiTask()">
+        {{ wb.l('停止', 'Stop') }}
+      </n-button>
     </div>
 
     <div id="toast-region" class="toast-region" role="status" aria-live="polite" aria-atomic="true">

@@ -447,7 +447,8 @@ def test_v3_16x9_cinema_concepts_storyboard_blind_vlm_and_sfx_mux(tmp_path: Path
     assert len(gen["keyframes"]) == 6
     assert Path(gen["contactSheetPath"]).exists()
     assert Path(gen["blindContactSheetPath"]).exists()
-    assert seen_sheets == ["blind_contact_sheet.png"]
+    assert Path(gen["blindContactSheetPath"]).name == "blind_contact_sheet.png"
+    assert seen_sheets == ["vlm_anchor_sheet.png"]
 
     # 5. Cinematic event SFX + ambient drone + subtitles[] SRT + cinema_sfx lossless mux
     for kind in ("click", "riser", "reveal", "bass_drop"):
@@ -789,22 +790,43 @@ def test_scene_code_partial_edit_patch_and_focus_sampling(monkeypatch, tmp_path:
     assert len(inside) == 3 and len(outside) == 3
     assert pts == sorted(pts)
 
-    # 5. Byte budget drops oversized existing_code completely instead of truncating JS
-    msgs_huge = _fit_scene_messages_to_byte_budget(
-        "sys",
-        header="hdr\n",
-        visual_bible="v",
-        metaphors=[],
-        prev_summary="",
-        style_md="s",
-        brief_label="brief:",
-        brief_obj={"title": "t"},
-        instruction="修改颜色",
-        feedback="",
-        existing_code="const a = 1;\n" * 3000,
-        max_bytes=2000,
+    # 4b. Multi-interval focus sampling covers ALL edited segments (2 ranges & 3 ranges)
+    pts2 = _resolve_focus_sample_times(
+        {"durationSec": 24.0},
+        "- [0.0s-3.5s] 碗放大一点\n- [14.0s-18.5s] 马蹄磁铁更醒目",
     )
-    assert "<existing_code>" not in msgs_huge[1]["content"]
+    assert pts2 is not None and len(pts2) == 6
+    assert len([p for p in pts2 if 0.0 <= p <= 3.5]) == 2
+    assert len([p for p in pts2 if 14.0 <= p <= 18.5]) == 2
+    assert pts2 == sorted(pts2)
+
+    pts3 = _resolve_focus_sample_times(
+        {"durationSec": 24.0},
+        "- [0.0s-3.5s] A\n- [7.5s-11.0s] B\n- [18.5s-24.0s] C",
+    )
+    assert pts3 is not None and len(pts3) == 6
+    assert any(0.0 <= p <= 3.5 for p in pts3)
+    assert any(7.5 <= p <= 11.0 for p in pts3)
+    assert any(18.5 <= p <= 24.0 for p in pts3)
+    assert pts3 == sorted(pts3)
+
+    # 5. Byte budget NEVER silently drops oversized existing_code in partial-edit mode
+    with pytest.raises(WorkflowError) as exc_ctx:
+        _fit_scene_messages_to_byte_budget(
+            "sys",
+            header="hdr\n",
+            visual_bible="v",
+            metaphors=[],
+            prev_summary="",
+            style_md="s",
+            brief_label="brief:",
+            brief_obj={"title": "t"},
+            instruction="修改颜色",
+            feedback="",
+            existing_code="const a = 1;\n" * 3000,
+            max_bytes=2000,
+        )
+    assert exc_ctx.value.code == "SCENE_CODE_CONTEXT_TOO_LARGE"
 
     # 6. End-to-end graph: attempt 1 injects <existing_code>, bad patch falls back to whole-file on attempt 2
     seen_prompts: list[tuple[str, str]] = []
@@ -970,3 +992,388 @@ def test_storyboard_json_sanitize_and_parse_error_retry(monkeypatch):
     assert exc_parse.value.code == "STORYBOARD_PARSE_ERROR"
     assert "第 3 行第" in exc_parse.value.message
     assert "附近片段" in exc_parse.value.message
+
+
+def test_long_instruction_dual_memory_and_preview_timeout_preservation(tmp_path: Path):
+    from app.video.renderer_client import RenderWorkerError
+    from app.video.workflows.scene_code_graph import _fit_scene_messages_to_byte_budget
+
+    # 1. Long multi-segment instruction (>260 chars) is NOT truncated + M+/M- memory injected
+    long_ins = " ".join([f"[片段{i}: {i*3}.0s-{i*3+3}.0s] 把米粒铺满整碗并保留柔和反光细节" for i in range(1, 14)])
+    assert len(long_ins) > 400
+    msgs = _fit_scene_messages_to_byte_budget(
+        "sys",
+        header="hdr\n",
+        visual_bible="warm paper",
+        metaphors=[],
+        prev_summary="前段微调摘要：碗口放大 15%",
+        style_md="spec",
+        brief_label="brief:",
+        brief_obj={"title": "t"},
+        instruction=long_ins,
+        feedback="",
+        existing_code="export default { render() {} };",
+        edit_memory_positive=["v2: [0.0s-3.5s] 米粒铺满整碗"],
+        edit_memory_negative=["回退否决: 把磁针改成方块导致太抽象"],
+    )
+    user_text = msgs[1]["content"]
+    assert long_ins in user_text
+    assert "<edit_memory_positive>" in user_text
+    assert "米粒铺满整碗" in user_text
+    assert "<edit_memory_negative>" in user_text
+    assert "把磁针改成方块" in user_text
+
+    # 2. If Level 1 QC passes (6 frames saved) and only preview MP4 fails/times out,
+    #    preserve new code + 6 frames as QC_WARN with previewWarning instead of discarding!
+    sheet_file = tmp_path / "contact_sheet.png"
+    sheet_file.write_bytes(b"\x89PNG\r\n\x1a\n")
+
+    class PreviewTimeoutRenderClient:
+        def __init__(self):
+            self.qc_calls = 0
+            self.preview_calls = 0
+
+        def run_qc(self, **_kwargs):
+            self.qc_calls += 1
+            return {
+                "ok": True,
+                "qcReport": {"passed": True, "issues": [], "warnings": []},
+                "sfxEvents": [{"at": 0.5, "type": "click", "gain": 0.5}],
+                "keyframes": [str(sheet_file)],
+                "contactSheetPath": str(sheet_file),
+                "blindContactSheetPath": str(sheet_file),
+            }
+
+        def render_preview(self, **_kwargs):
+            self.preview_calls += 1
+            raise RenderWorkerError("单幕渲染超时（>172s），已强制熔断终止。", is_infra_error=True)
+
+    rc = PreviewTimeoutRenderClient()
+    out = generate_scene_code_with_qc(
+        scene={"sceneOrder": 1, "durationSec": 24.6, "subtitles": []},
+        scene_index=0,
+        aspect_ratio="16:9",
+        work_dir=tmp_path / "preserve_qc",
+        render_client=rc,
+    )
+    assert rc.qc_calls == 1
+    assert rc.preview_calls == 1
+    assert out["status"] == "QC_WARN"
+    assert out["code"]
+    assert out["contactSheetPath"] == str(sheet_file)
+    assert out["previewClipPath"] == ""
+    assert "6 帧抽查图已安全保留" in out["previewWarning"]
+
+
+def test_prop_library_generation_injection_and_vlm_on_demand_refine(tmp_path: Path, monkeypatch):
+    from app.llm.client import LlmChatResult, LlmConfig
+    from app.video.workflows.prop_library_graph import generate_prop_library
+    from app.video.workflows.scene_code_graph import (
+        _fit_scene_messages_to_byte_budget,
+        refine_scene_with_vlm_audit,
+    )
+
+    # 1. Deterministic prop library renders a valid 2x2 showcase PNG + manifest
+    prop_out = generate_prop_library(
+        topic="微波炉是怎么加热食物的",
+        visual_bible="暖米白纸底 + 白瓷米饭碗 + 红蓝双色小磁针",
+        concept_metaphors=[
+            {"concept": "容器", "everydayMetaphor": "白瓷米饭碗", "visualAnchor": "剖面碗"},
+            {"concept": "水分子", "everydayMetaphor": "红蓝双色磁针", "visualAnchor": "双极小针"},
+        ],
+        world_preset="fable",
+        work_dir=tmp_path / "props",
+    )
+    assert prop_out["code"]
+    assert len(prop_out["manifest"]) == 3
+    assert prop_out["manifest"][0]["label"] == "白瓷米饭碗"
+    assert Path(prop_out["sheetPath"]).exists()
+
+    # 2. Scene prompt injects <project_prop_library> manifest cleanly
+    msgs = _fit_scene_messages_to_byte_budget(
+        "sys",
+        header="hdr\n",
+        visual_bible="vb",
+        metaphors=[],
+        prev_summary="",
+        style_md="spec",
+        brief_label="brief:",
+        brief_obj={"title": "t"},
+        instruction="",
+        feedback="",
+        prop_library_manifest=prop_out["manifest"],
+    )
+    assert "<project_prop_library>" in msgs[1]["content"]
+    assert "lib.props.drawPrimaryVessel" in msgs[1]["content"]
+
+    # 3. On-demand VLM refine audits existing blind sheet and patches code when defects found
+    sheet_png = tmp_path / "blind_sheet.png"
+    sheet_png.write_bytes(Path(prop_out["sheetPath"]).read_bytes())
+
+    vlm_calls = {"count": 0}
+    def fake_vlm_review(sheet_p, _style_md, _scene):
+        vlm_calls["count"] += 1
+        if vlm_calls["count"] == 1:
+            return {
+                "enabled": True,
+                "passed": False,
+                "severity": "critical",
+                "defects": [{"frame": "02", "issue": "双手画成椭圆", "fixInstruction": "改用清晰五指 SVG Path2D 剪影并居中到 x=960"}],
+                "feedback": "请修复第 2 帧手部轮廓并居中构图",
+            }
+        return {"enabled": True, "passed": True, "severity": "none", "defects": [], "feedback": ""}
+
+    refined_scene_code = """
+export default {
+  render(ctx, t, duration, lib, beats, style) {
+    lib.drawGradientSky(ctx, style.bgStops, 180);
+    lib.props.drawPrimaryVessel(ctx, 960, 440, 620, { heat: t / duration }, style);
+    lib.props.drawActiveUnit(ctx, 960 + Math.sin(t * 4) * 160, 340, 140, { phase: t * 0.5 }, style);
+  },
+  sfxEvents() { return [{ at: 0.5, type: 'click', gain: 0.4 }]; }
+};
+""".strip()
+
+    async def fake_stream(self, messages, *, response_format=None, task_label="AI", on_delta=None, max_output_tokens=None):
+        assert "VLM 视觉导演看图精修指令" in messages[1]["content"]
+        assert "双手画成椭圆" in messages[1]["content"]
+        return LlmChatResult(
+            content=f"```js\n{refined_scene_code}\n```",
+            finish_reason="stop",
+            usage={"prompt_tokens": 120, "completion_tokens": 80, "total_tokens": 200},
+            estimated_cny=0.002,
+            request_id="req-vlm-ref-1",
+            provider="OpenAI",
+            model="gpt-4o-mini",
+            latency_ms=15,
+        )
+
+    monkeypatch.setattr("app.llm.client.AsyncLlmClient.chat_stream", fake_stream)
+    ref_out = refine_scene_with_vlm_audit(
+        scene={"sceneOrder": 1, "durationSec": 4.0, "subtitles": []},
+        existing_code="export default { render(ctx, t, d, lib) { lib.drawGradientSky(ctx, lib.style.bgStops); } };",
+        prop_library_code=prop_out["code"],
+        prop_library_manifest=prop_out["manifest"],
+        existing_blind_sheet_path=sheet_png,
+        work_dir=tmp_path / "vlm_refine",
+        llm_config=LlmConfig(
+            provider_id="OpenAI",
+            provider_name="Mock",
+            base_url="https://api.example.com/v1",
+            model="gpt-4o-mini",
+            api_key="sk-test",
+            check_balance=False,
+        ),
+        vlm_review_fn=fake_vlm_review,
+    )
+    assert ref_out["refined"] is True
+    assert ref_out["vlmAudit"]["passed"] is False
+    assert "lib.props.drawPrimaryVessel" in ref_out["code"]
+    assert ref_out["status"] == "CODE_READY"
+    assert Path(ref_out["previewClipPath"]).exists()
+
+
+def test_patch_failure_decoupled_from_visual_qc_retries_and_vlm_anchor_sheet(monkeypatch, tmp_path):
+    from app.llm.client import LlmChatResult, LlmConfig
+    from app.video.workflows.scene_code_graph import generate_scene_code_with_qc
+
+    base_code = "export default { render(ctx, t, d, lib) { const r = 10; } };"
+    replies = [
+        # Call 1: bad SEARCH/REPLACE patch -> must NOT consume visual QC retry budget
+        "<<<<<<< SEARCH\nNON_EXISTENT;\n=======\nconst r = 20;\n>>>>>>> REPLACE",
+        # Call 2: whole-file output -> renders, triggers Level 1 QC issue (qc_attempts=1 < max_retries=2)
+        "```js\nexport default { render(ctx, t, d, lib) { const r = 20; } };\n```",
+        # Call 3: fixes Level 1 QC issue (qc_attempts=2 == max_retries=2) -> CODE_READY!
+        "```js\nexport default { render(ctx, t, d, lib) { const r = 30; } };\n```",
+    ]
+    seen_vlm_paths: list[Path] = []
+    anchor_png = tmp_path / "vlm_anchor_sheet.png"
+    blind_png = tmp_path / "blind_contact_sheet.png"
+    anchor_png.write_bytes(b"\x89PNG-anchor")
+    blind_png.write_bytes(b"\x89PNG-blind")
+
+    async def fake_stream(self, messages, *, response_format=None, task_label="AI", on_delta=None, max_output_tokens=None):
+        return LlmChatResult(
+            content=replies.pop(0),
+            finish_reason="stop",
+            usage={"prompt_tokens": 50, "completion_tokens": 30, "total_tokens": 80},
+            estimated_cny=0.001,
+            request_id="req-decouple",
+            provider="OpenAI",
+            model="gpt-4o-mini",
+            latency_ms=5,
+        )
+
+    class TwoStepQcRenderClient:
+        def __init__(self):
+            self.qc_calls = 0
+
+        def run_qc(self, **kwargs):
+            self.qc_calls += 1
+            if self.qc_calls == 1:
+                return {
+                    "qcReport": {
+                        "passed": False,
+                        "issues": [{"code": "SUBTITLE_BAND_POLLUTION", "message": "严重沉底"}],
+                        "warnings": [],
+                    },
+                    "sfxEvents": [],
+                    "keyframes": [],
+                    "blindContactSheetPath": str(blind_png),
+                    "vlmAnchorSheetPath": str(anchor_png),
+                }
+            return {
+                "qcReport": {"passed": True, "issues": [], "warnings": []},
+                "sfxEvents": [],
+                "keyframes": [],
+                "contactSheetPath": str(blind_png),
+                "blindContactSheetPath": str(blind_png),
+                "vlmAnchorSheetPath": str(anchor_png),
+            }
+
+        def render_preview(self, **kwargs):
+            Path(kwargs["preview_output_path"]).write_bytes(b"mp4")
+            return {"ok": True}
+
+    def spy_vlm(sheet_path: Path, style_md: str, scene: dict):
+        seen_vlm_paths.append(sheet_path)
+        return {"enabled": True, "passed": True, "severity": "none", "defects": [], "feedback": ""}
+
+    monkeypatch.setattr("app.llm.client.AsyncLlmClient.chat_stream", fake_stream)
+    spy_client = TwoStepQcRenderClient()
+    out = generate_scene_code_with_qc(
+        scene={"sceneOrder": 1, "durationSec": 12.0, "subtitles": []},
+        aspect_ratio="16:9",
+        instruction="[0.0s-4.0s] 调整位置",
+        existing_code=base_code,
+        max_retries=2,
+        work_dir=tmp_path / "decouple_run",
+        llm_config=LlmConfig(
+            provider_id="OpenAI",
+            provider_name="Mock",
+            base_url="https://api.example.com/v1",
+            model="gpt-4o-mini",
+            api_key="sk-test",
+            check_balance=False,
+        ),
+        render_client=spy_client,
+        vlm_review_fn=spy_vlm,
+    )
+    assert out["status"] == "CODE_READY"
+    assert out["attempts"] == 3
+    assert spy_client.qc_calls == 2
+    assert "const r = 30;" in out["code"]
+    # VLM must receive the Code2Video anchor-annotated sheet, while user-facing blindContactSheetPath stays clean
+    assert seen_vlm_paths == [anchor_png]
+    assert out["blindContactSheetPath"] == str(blind_png)
+
+
+def test_concepts_regenerate_avoids_previous_honors_preset_and_preserves_locked_cards(monkeypatch):
+    from app.llm.client import LlmChatResult, LlmConfig
+    from app.video.workflows.storyboard_graph import run_concepts_pipeline
+
+    captured: list[dict] = []
+
+    async def fake_chat(self, messages, *, response_format=None, task_label="AI", max_output_tokens=None, temperature=None):
+        captured.append({"sys": messages[0]["content"], "user": messages[1]["content"], "temperature": temperature})
+        return LlmChatResult(
+            content=(
+                '{"worldPreset":"fable","oneLineThesis":"新论点","ahaMoment":"新揭晓",'
+                '"visualBible":"全新厨房钟表机关主线",'
+                '"conceptMetaphors":[{"concept":"能量传递","everydayMetaphor":"黄铜共振音叉","visualAnchor":"双臂音叉与水波","whyItClicks":"同频共振一眼看懂"}]}'
+            ),
+            finish_reason="stop",
+            usage={"prompt_tokens": 80, "completion_tokens": 60, "total_tokens": 140},
+            estimated_cny=0.001,
+            request_id="req-c-regen",
+            provider="OpenAI",
+            model="gpt-4o-mini",
+            latency_ms=10,
+        )
+
+    monkeypatch.setattr("app.llm.client.AsyncLlmClient.chat", fake_chat)
+    locked_card = {
+        "concept": "高频交替",
+        "everydayMetaphor": "双摆节拍器",
+        "visualAnchor": "左右急促切换的铜摆臂",
+        "whyItClicks": "节拍越快越直观",
+    }
+    res = run_concepts_pipeline(
+        topic="微波炉是怎么加热食物的",
+        knowledge_mode="NONE",
+        world_preset="nocturne",
+        direction_hint="不要磁针和白瓷碗，换声学与机械共振比喻",
+        avoid_metaphors=["白瓷碗与双色磁针（红蓝小磁针）"],
+        locked_metaphors=[locked_card],
+        regenerate_attempt=2,
+        llm_config=LlmConfig(
+            provider_id="OpenAI",
+            provider_name="Mock",
+            base_url="https://api.example.com/v1",
+            model="gpt-4o-mini",
+            api_key="sk-test",
+            check_balance=False,
+        ),
+    )
+    assert len(captured) == 1
+    # Hardcoded "白瓷碗与双色磁针" anchor must be gone from system prompt
+    assert "白瓷碗与双色磁针" not in captured[0]["sys"]
+    assert "重新构思防重复铁律" in captured[0]["sys"]
+    assert "不要磁针和白瓷碗" in captured[0]["user"]
+    assert "avoidMetaphors" in captured[0]["user"]
+    assert "lockedMetaphors" in captured[0]["user"]
+    assert captured[0]["temperature"] == 0.9
+    # Explicit worldPreset must be honored even if LLM returned "fable"
+    assert res["worldPreset"] == "nocturne"
+    # Locked card must be preserved at index 0 with locked=True alongside newly generated cards
+    assert res["conceptMetaphors"][0]["everydayMetaphor"] == "双摆节拍器"
+    assert res["conceptMetaphors"][0]["locked"] is True
+    assert any(m["everydayMetaphor"] == "黄铜共振音叉" for m in res["conceptMetaphors"])
+
+
+def test_vlm_warn_severity_auto_passes_and_caps_top3_defects(monkeypatch, tmp_path):
+    from app.llm.client import LlmChatResult, LlmConfig
+    from app.video.workflows.scene_code_graph import _default_vlm_review
+
+    dummy_sheet = tmp_path / "anchor.png"
+    dummy_sheet.write_bytes(b"\x89PNG\r\n\x1a\n")
+
+    async def fake_vlm_chat(self, messages, *, response_format=None, task_label="AI", max_output_tokens=None, temperature=None):
+        assert "Top 3" in messages[0]["content"]
+        return LlmChatResult(
+            content=(
+                '{"passed": false, "severity": "warn", '
+                '"defects": ['
+                '{"frame":"01","issue":"高光略弱","fixInstruction":"略增高光"},'
+                '{"frame":"02","issue":"阴影偏淡","fixInstruction":"略加深阴影"},'
+                '{"frame":"03","issue":"线条偏细","fixInstruction":"加粗0.5px"},'
+                '{"frame":"04","issue":"第四条多余项","fixInstruction":"应被截断"}'
+                '], "feedback": "整体合格，仅轻微润色建议"}'
+            ),
+            finish_reason="stop",
+            usage={"prompt_tokens": 100, "completion_tokens": 50, "total_tokens": 150},
+            estimated_cny=0.001,
+            request_id="req-vlm-warn",
+            provider="OpenAI",
+            model="gpt-4o-mini",
+            latency_ms=10,
+        )
+
+    monkeypatch.setattr("app.llm.client.AsyncLlmClient.chat", fake_vlm_chat)
+    out = _default_vlm_review(
+        dummy_sheet,
+        "# style",
+        {"visualIntent": "测试", "subtitles": []},
+        LlmConfig(
+            provider_id="OpenAI",
+            provider_name="Mock",
+            base_url="https://api.example.com/v1",
+            model="gpt-4o-mini",
+            api_key="sk-test",
+            check_balance=False,
+        ),
+        is_blind_16x9=True,
+    )
+    assert out["passed"] is True
+    assert out["severity"] == "warn"
+    assert len(out["defects"]) == 3

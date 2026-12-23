@@ -158,19 +158,60 @@ export function createRenderServer() {
       return;
     }
 
-    if (req.method === 'POST' && (urlPath === '/internal/render/qc' || urlPath === '/internal/render/scene')) {
+    if (req.method === 'POST' && urlPath === '/internal/render/annotate-sheet') {
       try {
         const body = await readJsonBody(req);
-        const fps = Number(body.fps) || (urlPath.endsWith('/qc') ? 30 : 60);
+        const timeoutMs = Number(process.env.RENDER_TIMEOUT_PROPS_MS || 25_000);
+        const job = {
+          mode: 'annotate_sheet',
+          inputPath: body.inputPath ? assertSafePath(body.inputPath) : '',
+          outputPath: body.outputPath ? assertSafePath(body.outputPath) : '',
+        };
+        const result = await runIsolatedChild(job, timeoutMs);
+        sendJson(res, 200, result);
+      } catch (err) {
+        sendJson(res, 422, { ok: false, error: err?.message || String(err) });
+      }
+      return;
+    }
+
+    if (req.method === 'POST' && urlPath === '/internal/render/props') {
+      try {
+        const body = await readJsonBody(req);
+        const timeoutMs = Number(process.env.RENDER_TIMEOUT_PROPS_MS || 35_000);
+        const job = {
+          ...body,
+          mode: 'prop_sheet',
+          outputPath: body.outputPath ? assertSafePath(body.outputPath) : undefined,
+        };
+        const result = await runIsolatedChild(job, timeoutMs);
+        sendJson(res, 200, result);
+      } catch (err) {
+        sendJson(res, 422, { ok: false, error: err?.message || String(err) });
+      }
+      return;
+    }
+
+    if (req.method === 'POST' && (urlPath === '/internal/render/qc' || urlPath === '/internal/render/preview' || urlPath === '/internal/render/scene')) {
+      try {
+        const body = await readJsonBody(req);
+        const isPreviewRoute = urlPath.endsWith('/preview') || body.mode === 'preview';
+        const isQcRoute = urlPath.endsWith('/qc') && !isPreviewRoute;
+        const fps = Number(body.previewFps || body.fps) || ((isQcRoute || isPreviewRoute) ? 30 : 60);
         const duration = Math.max(1, Number(body.duration) || 4);
+        const resolvedMode = isPreviewRoute
+          ? 'preview'
+          : (isQcRoute ? (body.previewOutputPath ? 'qc_and_preview' : 'qc') : 'render');
         // Scale timeout cleanly for 16:9 14-28s continuous cinema segments
-        const baseTimeoutMs = fps <= 30
-          ? Math.max(Number(process.env.RENDER_TIMEOUT_30FPS_MS || 90_000), Math.round(duration * 7_000))
-          : Math.max(Number(process.env.RENDER_TIMEOUT_60FPS_MS || 120_000), Math.round(duration * 15_000));
+        const baseTimeoutMs = resolvedMode === 'qc'
+          ? Math.max(Number(process.env.RENDER_TIMEOUT_QC_MS || 50_000), Math.round(duration * 3_500))
+          : (fps <= 30
+            ? Math.max(Number(process.env.RENDER_TIMEOUT_30FPS_MS || 120_000), Math.round(duration * 8_000))
+            : Math.max(Number(process.env.RENDER_TIMEOUT_60FPS_MS || 150_000), Math.round(duration * 16_000)));
 
         const job = {
           ...body,
-          mode: urlPath.endsWith('/qc') ? (body.previewOutputPath ? 'qc_and_preview' : 'qc') : 'render',
+          mode: resolvedMode,
           fps,
           outputDir: body.outputDir ? assertSafePath(body.outputDir) : undefined,
           outputPath: body.outputPath ? assertSafePath(body.outputPath) : undefined,

@@ -294,7 +294,9 @@
               :steps="wb.aiTask.steps"
               :status-text="streamStatusText"
               :elapsed-sec="wb.aiTask.elapsedSec"
+              :cancelling="wb.aiTask.cancelling"
               compact
+              @cancel="wb.cancelActiveAiTask()"
             />
           </form>
 
@@ -388,7 +390,9 @@
             :label="wb.aiTask.label"
             :steps="wb.aiTask.steps"
             :elapsed-sec="wb.aiTask.elapsedSec"
+            :cancelling="wb.aiTask.cancelling"
             compact
+            @cancel="wb.cancelActiveAiTask()"
           />
 
           <div id="review-results">

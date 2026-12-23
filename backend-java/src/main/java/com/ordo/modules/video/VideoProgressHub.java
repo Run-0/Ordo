@@ -69,7 +69,7 @@ public class VideoProgressHub {
             try {
                 emitter.send(SseEmitter.event().name("progress").data(initialSnapshot));
                 String status = String.valueOf(initialSnapshot.getOrDefault("status", ""));
-                if ("DONE".equals(status) || "FAILED".equals(status)) {
+                if ("DONE".equals(status) || "FAILED".equals(status) || "CANCELLED".equals(status)) {
                     emitter.complete();
                 }
             } catch (IOException ex) {
@@ -95,7 +95,7 @@ public class VideoProgressHub {
         for (SseEmitter emitter : list) {
             try {
                 emitter.send(SseEmitter.event().name("progress").data(payload));
-                if ("DONE".equals(status) || "FAILED".equals(status)) {
+                if ("DONE".equals(status) || "FAILED".equals(status) || "CANCELLED".equals(status)) {
                     emitter.complete();
                 }
             } catch (Exception ex) {

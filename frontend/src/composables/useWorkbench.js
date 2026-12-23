@@ -327,6 +327,7 @@ export function useWorkbench() {
   const aiTask = reactive({
     active: false,
     recovered: false,
+    cancelling: false,
     page: '',
     subTask: '',
     label: '',
@@ -336,6 +337,7 @@ export function useWorkbench() {
   });
   let aiElapsedTimer = null;
   let aiLockPollTimer = null;
+  let activeAiAbortController = null;
 
   function stopLockPolling() {
     if (aiLockPollTimer) {
@@ -351,7 +353,30 @@ export function useWorkbench() {
     }
     aiTask.active = false;
     aiTask.recovered = false;
+    aiTask.cancelling = false;
     aiTask.subTask = '';
+    activeAiAbortController = null;
+  }
+
+  async function cancelActiveAiTask() {
+    if (!aiTask.active && !activeAiAbortController) return;
+    aiTask.cancelling = true;
+    const ctrl = activeAiAbortController;
+    activeAiAbortController = null;
+    if (ctrl) {
+      try { ctrl.abort('USER_CANCELLED'); } catch { /* ignore */ }
+    }
+    try {
+      await request('/api/ai/cancel', { method: 'POST', body: {}, timeoutMs: 8000 });
+    } catch {
+      // Best-effort backend cancel
+    }
+    if (aiTask.recovered) {
+      stopLockPolling();
+      stopAiTask();
+      void loadConnectionStatus();
+      showToast('已停止后台 AI 生成，原有内容已保留');
+    }
   }
 
   function startAiTask({ page: targetPage, subTask = '', label, steps, startedAt = Date.now(), recovered = false } = {}) {
@@ -510,7 +535,20 @@ export function useWorkbench() {
     );
     const defaultTimeoutMs = isVideoLongCall ? 420000 : (isLongAiCall ? 180000 : 20000);
     const timeoutMs = Number.isFinite(options.timeoutMs) ? options.timeoutMs : defaultTimeoutMs;
-    const timeout = window.setTimeout(() => controller.abort(), timeoutMs);
+    let userAborted = false;
+    const externalSignal = options.signal || (isLongAiCall && !isVideoLongCall ? activeAiAbortController?.signal : null);
+    const onExternalAbort = () => {
+      userAborted = true;
+      controller.abort('USER_CANCELLED');
+    };
+    if (externalSignal) {
+      if (externalSignal.aborted) {
+        onExternalAbort();
+      } else {
+        externalSignal.addEventListener('abort', onExternalAbort, { once: true });
+      }
+    }
+    const timeout = window.setTimeout(() => controller.abort('TIMEOUT'), timeoutMs);
     const perform = () => {
       const isFormData = typeof FormData !== 'undefined' && requestBody instanceof FormData;
       const headers = {
@@ -539,11 +577,20 @@ export function useWorkbench() {
       }
       return response;
     } catch (error) {
+      if (userAborted || externalSignal?.aborted) {
+        const cancelledErr = new Error('已停止生成，原有内容已保留。');
+        cancelledErr.code = 'USER_CANCELLED';
+        cancelledErr.cancelled = true;
+        throw cancelledErr;
+      }
       if (error.name === 'AbortError') throw new Error('请求超时，请检查状态后重试。');
       if (error instanceof TypeError) throw new Error('无法连接本地服务，请确认服务已启动。');
       throw error;
     } finally {
       window.clearTimeout(timeout);
+      if (externalSignal) {
+        externalSignal.removeEventListener('abort', onExternalAbort);
+      }
     }
   }
 
@@ -565,11 +612,13 @@ export function useWorkbench() {
     return data;
   }
 
-  async function streamSseGet(path, onEvent) {
+  async function streamSseGet(path, onEvent, options = {}) {
+    const signal = options?.signal || null;
     const response = await rawFetch(path, {
       method: 'GET',
       accept: 'text/event-stream',
       timeoutMs: 900000,
+      signal,
     });
     if (!response.ok || !response.body) {
       throw new Error('进度流连接失败。');
@@ -577,6 +626,13 @@ export function useWorkbench() {
     const reader = response.body.getReader();
     const decoder = new TextDecoder('utf-8');
     let buffer = '';
+    const onAbort = () => {
+      try { void reader.cancel(); } catch { /* ignore */ }
+    };
+    if (signal) {
+      if (signal.aborted) onAbort();
+      else signal.addEventListener('abort', onAbort, { once: true });
+    }
     const dispatch = block => {
       if (!block.trim()) return;
       let eventName = 'message';
@@ -595,6 +651,12 @@ export function useWorkbench() {
     };
     try {
       while (true) {
+        if (signal?.aborted) {
+          const cancelledErr = new Error('已停止生成，原有内容已保留。');
+          cancelledErr.code = 'USER_CANCELLED';
+          cancelledErr.cancelled = true;
+          throw cancelledErr;
+        }
         const { value, done } = await reader.read();
         if (done) break;
         buffer += decoder.decode(value, { stream: true });
@@ -606,16 +668,27 @@ export function useWorkbench() {
         }
       }
       if (buffer.trim()) dispatch(buffer);
+    } catch (err) {
+      if (signal?.aborted) {
+        const cancelledErr = new Error('已停止生成，原有内容已保留。');
+        cancelledErr.code = 'USER_CANCELLED';
+        cancelledErr.cancelled = true;
+        throw cancelledErr;
+      }
+      throw err;
     } finally {
+      if (signal) signal.removeEventListener('abort', onAbort);
       reader.releaseLock();
     }
   }
 
-  async function requestSse(path, { body = {}, onStatus = null, onDelta = null } = {}) {
+  async function requestSse(path, { body = {}, onStatus = null, onDelta = null, signal = null } = {}) {
+    const activeSignal = signal || activeAiAbortController?.signal || null;
     const response = await rawFetch(path, {
       method: 'POST',
       body,
       accept: 'text/event-stream',
+      signal: activeSignal,
     });
     const contentType = String(response.headers?.get?.('content-type') || '').toLowerCase();
     if (!response.ok || !contentType.includes('text/event-stream') || !response.body) {
@@ -639,6 +712,13 @@ export function useWorkbench() {
     let buffer = '';
     let finalResult = null;
     let streamError = null;
+    const onAbort = () => {
+      try { void reader.cancel(); } catch { /* ignore */ }
+    };
+    if (activeSignal) {
+      if (activeSignal.aborted) onAbort();
+      else activeSignal.addEventListener('abort', onAbort, { once: true });
+    }
 
     const handleBlock = block => {
       if (!block.trim()) return;
@@ -660,6 +740,7 @@ export function useWorkbench() {
       } else if (eventName === 'error') {
         const err = new Error(typeof parsed?.error === 'string' ? parsed.error : 'AI 生成没有完成，原稿已保留。');
         if (typeof parsed?.code === 'string') err.code = parsed.code;
+        if (err.code === 'USER_CANCELLED') err.cancelled = true;
         if (parsed && typeof parsed === 'object') err.data = parsed;
         streamError = err;
       }
@@ -667,6 +748,12 @@ export function useWorkbench() {
 
     try {
       while (true) {
+        if (activeSignal?.aborted) {
+          const cancelledErr = new Error('已停止生成，原稿已保留。');
+          cancelledErr.code = 'USER_CANCELLED';
+          cancelledErr.cancelled = true;
+          throw cancelledErr;
+        }
         const { value, done } = await reader.read();
         if (done) break;
         buffer += decoder.decode(value, { stream: true });
@@ -676,7 +763,16 @@ export function useWorkbench() {
       }
       buffer += decoder.decode();
       if (buffer.trim()) handleBlock(buffer);
+    } catch (err) {
+      if (activeSignal?.aborted) {
+        const cancelledErr = new Error('已停止生成，原稿已保留。');
+        cancelledErr.code = 'USER_CANCELLED';
+        cancelledErr.cancelled = true;
+        throw cancelledErr;
+      }
+      throw err;
     } finally {
+      if (activeSignal) activeSignal.removeEventListener('abort', onAbort);
       reader.releaseLock();
     }
 
@@ -764,14 +860,20 @@ export function useWorkbench() {
   async function runAiTask({ page: targetPage, subTask = '', label, steps, errorRef, task }) {
     if (busy.value || aiTask.active) return;
     stopLockPolling();
+    activeAiAbortController = new AbortController();
     startAiTask({ page: targetPage, subTask, label, steps });
     if (errorRef) errorRef.value = '';
     try {
       await task();
     } catch (error) {
-      const message = error instanceof Error ? error.message : 'AI 请求没有完成，原内容已保留。';
-      if (errorRef) errorRef.value = message;
-      showToast(message, true);
+      if (error?.cancelled || error?.code === 'USER_CANCELLED') {
+        if (errorRef) errorRef.value = '';
+        showToast('已停止生成，原有内容已保留');
+      } else {
+        const message = error instanceof Error ? error.message : 'AI 请求没有完成，原内容已保留。';
+        if (errorRef) errorRef.value = message;
+        showToast(message, true);
+      }
     } finally {
       stopAiTask();
       stopLockPolling();
@@ -1249,6 +1351,7 @@ export function useWorkbench() {
     connectionData,
     activeModelLabel,
     aiTask,
+    cancelActiveAiTask,
     formatElapsed,
     remoteBalanceText,
     usageLogs,

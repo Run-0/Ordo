@@ -313,6 +313,8 @@ export function createLib({
   width = 1080,
   height = 1920,
   createCanvas = null,
+  Path2D = null,
+  props = null,
   reserveSubtitleBand = false,
   fontFamilies = null,
   onTextBox = null,
@@ -322,6 +324,7 @@ export function createLib({
   const W = width;
   const H = height;
   const defaultStyle = resolveStyleTokens(styleMeta);
+  const frozenProps = props && typeof props === 'object' ? Object.freeze({ ...props }) : Object.freeze({});
   const fonts = {
     sans: fontFamilies?.sans || '"Noto Sans SC", "Microsoft YaHei", sans-serif',
     serif: fontFamilies?.serif || '"Noto Serif SC", "Noto Sans SC", serif',
@@ -331,8 +334,172 @@ export function createLib({
   let grainTile = null;
   let grainPattern = null;
   let hideSubtitles = false;
+  let offscreenCount = 0;
+  const MAX_OFFSCREEN_CANVASES = 12;
   const skyCache = new Map();
   const vignetteCache = new Map();
+  const svgPathCache = new Map();
+  const MAX_SVG_PATH_CACHE = 256;
+
+  function getCachedPath2D(d) {
+    const key = String(d || '').trim();
+    if (!key || typeof Path2D !== 'function') return null;
+    let p = svgPathCache.get(key);
+    if (!p) {
+      if (svgPathCache.size >= MAX_SVG_PATH_CACHE) {
+        const firstKey = svgPathCache.keys().next().value;
+        svgPathCache.delete(firstKey);
+      }
+      p = new Path2D(key);
+      svgPathCache.set(key, p);
+    }
+    return p;
+  }
+
+  /**
+   * Draw a single SVG path string `d` via native Skia Path2D (cached for high FPS).
+   */
+  function drawSvgPath(ctx, d, opts = {}) {
+    const p = getCachedPath2D(d);
+    if (!p) return;
+    ctx.save();
+    if (opts.x || opts.y) {
+      ctx.translate(Number(opts.x) || 0, Number(opts.y) || 0);
+    }
+    if (opts.rotation) {
+      ctx.rotate(Number(opts.rotation) || 0);
+    }
+    const sx = opts.scaleX !== undefined ? Number(opts.scaleX) : (opts.scale !== undefined ? Number(opts.scale) : 1);
+    const sy = opts.scaleY !== undefined ? Number(opts.scaleY) : (opts.scale !== undefined ? Number(opts.scale) : 1);
+    if (sx !== 1 || sy !== 1) {
+      ctx.scale(sx, sy);
+    }
+    if (opts.alpha !== undefined) {
+      ctx.globalAlpha *= clamp01(opts.alpha);
+    }
+    if (opts.shadowColor && Number(opts.shadowBlur) > 0) {
+      ctx.shadowColor = opts.shadowColor;
+      ctx.shadowBlur = Number(opts.shadowBlur);
+      ctx.shadowOffsetX = Number(opts.shadowOffsetX || 0);
+      ctx.shadowOffsetY = Number(opts.shadowOffsetY || 0);
+    }
+    if (opts.fill && opts.fill !== 'none') {
+      ctx.fillStyle = opts.fill;
+      if (opts.fillRule === 'evenodd') ctx.fill(p, 'evenodd');
+      else ctx.fill(p);
+    }
+    if (opts.stroke && opts.stroke !== 'none' && (opts.lineWidth ?? 1) > 0) {
+      ctx.strokeStyle = opts.stroke;
+      ctx.lineWidth = Number(opts.lineWidth ?? 2);
+      ctx.lineCap = opts.lineCap || 'round';
+      ctx.lineJoin = opts.lineJoin || 'round';
+      ctx.stroke(p);
+    }
+    ctx.restore();
+  }
+
+  /**
+   * Draw a multi-layer SVG vector illustration scaled cleanly from `viewBox` into `(x, y, w, h)`.
+   * Default anchor is `'center'` so props stay centered at `(x, y)` without off-center drift.
+   */
+  function drawSvgLayers(ctx, viewBox, layers, x, y, w, h = w, opts = {}) {
+    if (!Array.isArray(layers) || layers.length === 0) return;
+    let vbX = 0, vbY = 0, vbW = 200, vbH = 200;
+    if (Array.isArray(viewBox)) {
+      if (viewBox.length >= 4) {
+        [vbX, vbY, vbW, vbH] = viewBox.map((n) => Number(n) || 0);
+      } else if (viewBox.length >= 2) {
+        vbW = Number(viewBox[0]) || 200;
+        vbH = Number(viewBox[1]) || 200;
+      }
+    } else if (viewBox && typeof viewBox === 'object') {
+      vbX = Number(viewBox.x) || 0;
+      vbY = Number(viewBox.y) || 0;
+      vbW = Number(viewBox.w ?? viewBox.width) || 200;
+      vbH = Number(viewBox.h ?? viewBox.height) || 200;
+    }
+    vbW = Math.max(1, vbW);
+    vbH = Math.max(1, vbH);
+    const targetW = Math.max(1, Number(w) || 100);
+    const targetH = Math.max(1, Number(h) || targetW);
+    const uniformScale = Math.min(targetW / vbW, targetH / vbH);
+    const anchor = opts.anchor || 'center';
+
+    ctx.save();
+    const cx = anchor === 'top-left' ? (Number(x) || 0) + targetW * 0.5 : (Number(x) || 0);
+    const cy = anchor === 'top-left' ? (Number(y) || 0) + targetH * 0.5 : (Number(y) || 0);
+    ctx.translate(cx, cy);
+    if (opts.rotation) ctx.rotate(Number(opts.rotation) || 0);
+    const flipX = opts.flipX ? -1 : 1;
+    const flipY = opts.flipY ? -1 : 1;
+    ctx.scale(uniformScale * flipX, uniformScale * flipY);
+    ctx.translate(-(vbX + vbW * 0.5), -(vbY + vbH * 0.5));
+    if (opts.alpha !== undefined) ctx.globalAlpha *= clamp01(opts.alpha);
+
+    for (const layer of layers) {
+      if (!layer || typeof layer !== 'object') continue;
+      const layerAlpha = layer.alpha !== undefined ? clamp01(layer.alpha) : 1;
+      if (layerAlpha <= 0.002) continue;
+      ctx.save();
+      if (layerAlpha < 1) ctx.globalAlpha *= layerAlpha;
+      if (layer.d) {
+        const p = getCachedPath2D(layer.d);
+        if (p) {
+          if (layer.fill && layer.fill !== 'none') {
+            ctx.fillStyle = layer.fill;
+            if (layer.fillRule === 'evenodd') ctx.fill(p, 'evenodd');
+            else ctx.fill(p);
+          }
+          if (layer.stroke && layer.stroke !== 'none' && (layer.lineWidth ?? 1) > 0) {
+            ctx.strokeStyle = layer.stroke;
+            ctx.lineWidth = Number(layer.lineWidth ?? 2);
+            ctx.lineCap = layer.lineCap || 'round';
+            ctx.lineJoin = layer.lineJoin || 'round';
+            ctx.stroke(p);
+          }
+        }
+      } else if (Array.isArray(layer.circle) && layer.circle.length >= 3) {
+        ctx.beginPath();
+        ctx.arc(Number(layer.circle[0]) || 0, Number(layer.circle[1]) || 0, Math.max(0.5, Number(layer.circle[2]) || 1), 0, Math.PI * 2);
+        if (layer.fill && layer.fill !== 'none') {
+          ctx.fillStyle = layer.fill;
+          ctx.fill();
+        }
+        if (layer.stroke && layer.stroke !== 'none') {
+          ctx.strokeStyle = layer.stroke;
+          ctx.lineWidth = Number(layer.lineWidth ?? 2);
+          ctx.stroke();
+        }
+      } else if (Array.isArray(layer.rect) && layer.rect.length >= 4) {
+        const [rx, ry, rw, rh, rad = 0] = layer.rect.map((n) => Number(n) || 0);
+        drawRoundedRect(ctx, rx, ry, rw, rh, rad);
+        if (layer.fill && layer.fill !== 'none') {
+          ctx.fillStyle = layer.fill;
+          ctx.fill();
+        }
+        if (layer.stroke && layer.stroke !== 'none') {
+          ctx.strokeStyle = layer.stroke;
+          ctx.lineWidth = Number(layer.lineWidth ?? 2);
+          ctx.stroke();
+        }
+      }
+      ctx.restore();
+    }
+    ctx.restore();
+  }
+
+  function safeCreateCanvas(cw = W, ch = H) {
+    if (!createCanvas) {
+      throw new Error('当前环境不支持离屏画布 createCanvas。');
+    }
+    if (offscreenCount >= MAX_OFFSCREEN_CANVASES) {
+      throw new Error(`离屏画布数量超出上限（最多 ${MAX_OFFSCREEN_CANVASES} 张），请复用已创建的离屏画布。`);
+    }
+    const safeW = Math.max(1, Math.min(2048, Math.round(Number(cw) || W)));
+    const safeH = Math.max(1, Math.min(2048, Math.round(Number(ch) || H)));
+    offscreenCount += 1;
+    return createCanvas(safeW, safeH);
+  }
 
   function setHideSubtitles(flag) {
     hideSubtitles = Boolean(flag);
@@ -1603,7 +1770,20 @@ export function createLib({
           baseRatio = 0.84;
         }
       }
-      // Strictly locked inside 80%-95% bottom safe band for 16:9 (no grey card box)
+      // Strictly locked inside 80%-95% bottom safe band for 16:9 with soft theme-matched backdrop scrim
+      if (isLandscape) {
+        const bgStops = Array.isArray(st.bgStops) && st.bgStops.length > 0 ? st.bgStops : null;
+        const bottomStop = bgStops ? bgStops[bgStops.length - 1] : (st.isLight ? '#F4EDE0' : '#0B0F1A');
+        const scrimRgb = parseRgbTriplet(bottomStop, st.isLight ? '244,237,224' : '11,15,26');
+        const scrimTop = Math.round(H * 0.76);
+        const scrimGrad = ctx.createLinearGradient(0, scrimTop, 0, H);
+        scrimGrad.addColorStop(0, `rgba(${scrimRgb},0)`);
+        scrimGrad.addColorStop(0.28, `rgba(${scrimRgb},${(0.76 * alpha).toFixed(3)})`);
+        scrimGrad.addColorStop(0.58, `rgba(${scrimRgb},${(0.93 * alpha).toFixed(3)})`);
+        scrimGrad.addColorStop(1, `rgba(${scrimRgb},${(0.97 * alpha).toFixed(3)})`);
+        ctx.fillStyle = scrimGrad;
+        ctx.fillRect(0, scrimTop, W, H - scrimTop);
+      }
       const yPos = isLandscape
         ? Math.round(H * baseRatio + (1 - cin) * 8)
         : Math.round(safeRect().bottom - 88 + (1 - cin) * 10);
@@ -1686,6 +1866,9 @@ export function createLib({
     H,
     fonts,
     style: defaultStyle,
+    props: frozenProps,
+    drawSvgPath,
+    drawSvgLayers,
     clamp,
     clamp01,
     lerp,
@@ -1749,5 +1932,6 @@ export function createLib({
     drawSubtitleOverlay,
     setHideSubtitles,
     isHideSubtitles,
+    ...(createCanvas ? { createCanvas: safeCreateCanvas } : {}),
   });
 }

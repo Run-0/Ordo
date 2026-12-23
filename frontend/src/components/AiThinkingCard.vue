@@ -4,6 +4,18 @@
       <span class="ai-spinner-ring" aria-hidden="true"></span>
       <span class="ai-shimmer-text">{{ displayText }}</span>
       <span class="ai-thinking-timer">{{ formattedElapsed }}</span>
+      <n-button
+        v-if="cancellable"
+        id="ai-stop-btn"
+        size="tiny"
+        type="error"
+        secondary
+        :loading="cancelling"
+        :disabled="cancelling"
+        @click="emit('cancel')"
+      >
+        {{ cancelling ? '停止中…' : '停止生成' }}
+      </n-button>
     </div>
 
     <div v-if="!compact" class="ai-skel-grid" aria-hidden="true">
@@ -16,6 +28,7 @@
 
 <script setup>
 import { computed } from 'vue';
+import { NButton } from 'naive-ui';
 
 const props = defineProps({
   label: { type: String, default: 'AI 处理' },
@@ -25,7 +38,11 @@ const props = defineProps({
   recovered: { type: Boolean, default: false },
   modelLabel: { type: String, default: '' },
   compact: { type: Boolean, default: false },
+  cancellable: { type: Boolean, default: true },
+  cancelling: { type: Boolean, default: false },
 });
+
+const emit = defineEmits(['cancel']);
 
 const safeSteps = computed(() => (
   Array.isArray(props.steps) && props.steps.length

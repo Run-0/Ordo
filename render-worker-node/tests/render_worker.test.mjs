@@ -490,6 +490,89 @@ test('Batch 2 fixes: comment-safe sandbox, runtime subtitle override, no double 
     duration: 4.0,
   });
   assert.ok(!smoothRes.qcReport.issues.some((i) => i.code === 'SUBTITLE_BAND_POLLUTION'));
+
+  // 6. Tiered QC: mild close-up edge brush (<=30% of subtitle band) warns instead of failing,
+  // and soft theme-matched bottom subtitle scrim protects legibility + VLM anchor sheet is generated cleanly.
+  const tmpTierDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ordo-tier-qc-'));
+  try {
+    const edgeBrushScene = `
+      export default {
+        render(ctx, t, duration, lib, beats, style) {
+          lib.drawGradientSky(ctx, ['#FBF8F1', '#F4EDE0', '#EFE6D5'], 180);
+          ctx.fillStyle = '#B53A2A';
+          // Main hero occupies 46% width in upper stage; bottom edge brushes 18% of subtitle band (y=885..955)
+          ctx.fillRect(520 + t * 15, 220, 880, 735);
+          lib.drawCinemaSubtitle(ctx, null, t, style);
+        }
+      };
+    `;
+    const brushRes = await runSandboxJob({
+      mode: 'qc',
+      code: edgeBrushScene,
+      width: 1920,
+      height: 1080,
+      duration: 4.0,
+      styleMeta: { palette: { bg: ['#FBF8F1', '#F4EDE0', '#EFE6D5'], ink: '#1C1917', accent: '#DC2626' } },
+      subtitles: [{ startSec: 0, endSec: 5, text: '柔雾护底测试字幕', mode: 'bottom' }],
+      outputDir: tmpTierDir,
+    });
+    assert.equal(brushRes.ok, true);
+    assert.equal(brushRes.qcReport.passed, true, JSON.stringify(brushRes.qcReport.issues));
+    assert.ok(!brushRes.qcReport.issues.some((i) => i.code === 'SUBTITLE_BAND_POLLUTION'));
+    assert.ok(brushRes.qcReport.warnings.some((w) => w.code === 'SUBTITLE_BAND_EDGE_BRUSH'));
+    assert.ok(brushRes.blindContactSheetPath && fs.existsSync(brushRes.blindContactSheetPath));
+    assert.ok(brushRes.vlmAnchorSheetPath && fs.existsSync(brushRes.vlmAnchorSheetPath));
+    // Clean blind sheet and VLM anchor sheet must differ (anchor guides only on VLM sheet)
+    const cleanBytes = fs.readFileSync(brushRes.blindContactSheetPath);
+    const anchorBytes = fs.readFileSync(brushRes.vlmAnchorSheetPath);
+    assert.notEqual(Buffer.compare(cleanBytes, anchorBytes), 0);
+
+    // Annotate-sheet mode overlays anchors on an existing 3x2 sheet without modifying the source
+    const annotatedOut = path.join(tmpTierDir, 'annotated_copy.png');
+    const annRes = await runSandboxJob({
+      mode: 'annotate_sheet',
+      inputPath: brushRes.blindContactSheetPath,
+      outputPath: annotatedOut,
+    });
+    assert.equal(annRes.ok, true);
+    assert.ok(fs.existsSync(annotatedOut));
+    assert.notEqual(Buffer.compare(cleanBytes, fs.readFileSync(annotatedOut)), 0);
+
+    // 7. Prop-internal decorative short text (e.g. microwave LCD "0:00") zoomed offscreen or inside dark bezel
+    // must NOT trigger false-positive SAFE_AREA_OVERFLOW or LOW_TEXT_CONTRAST
+    const microwaveLcdScene = `
+      export default {
+        render(ctx, t, duration, lib, beats, style) {
+          lib.drawGradientSky(ctx, ['#FBF8F1', '#F4EDE0', '#EFE6D5'], 180);
+          const zoom = 1 + (t / duration) * 1.6;
+          lib.withCamera(ctx, { zoom, pivotX: 960, pivotY: 420 }, () => {
+            ctx.fillStyle = '#D9CBB8';
+            ctx.fillRect(460, 220, 1000, 420);
+            ctx.fillStyle = '#1E293B';
+            ctx.fillRect(1340, 248, 86, 36);
+            ctx.fillStyle = '#22C55E';
+            ctx.font = '700 22px monospace';
+            ctx.fillText('0:00', 1356, 274);
+          });
+          lib.drawCinemaSubtitle(ctx, null, t, style);
+        }
+      };
+    `;
+    const lcdRes = await runSandboxJob({
+      mode: 'qc',
+      code: microwaveLcdScene,
+      width: 1920,
+      height: 1080,
+      duration: 4.0,
+      styleMeta: { palette: { bg: ['#FBF8F1', '#F4EDE0', '#EFE6D5'], ink: '#1C1917', accent: '#DC2626' } },
+      subtitles: [{ startSec: 0, endSec: 5, text: '微波炉数字计时器测试', mode: 'bottom' }],
+    });
+    assert.equal(lcdRes.ok, true);
+    assert.ok(!lcdRes.qcReport.issues.some((i) => i.code === 'SAFE_AREA_OVERFLOW'), JSON.stringify(lcdRes.qcReport.issues));
+    assert.ok(!lcdRes.qcReport.issues.some((i) => i.code === 'LOW_TEXT_CONTRAST'), JSON.stringify(lcdRes.qcReport.issues));
+  } finally {
+    fs.rmSync(tmpTierDir, { recursive: true, force: true });
+  }
 });
 
 test('compileSceneInSandbox injects top-level lib (W/H/mulberry32) and bare mulberry32', async () => {
@@ -589,6 +672,177 @@ test('preview downsampling preserves bottom-right quadrant when scene calls ctx.
     // Background pixel at (100, 300) should be dark navy (not pure blue from wrong canvas.width)
     const bgOff = (300 * 960 + 100) * 4;
     assert.ok(raw[bgOff + 2] < 80, `expected dark navy bg confirming logical 1920x1080 canvas, got rgb(${raw[bgOff]},${raw[bgOff + 1]},${raw[bgOff + 2]})`);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('preview-only mode renders 0.5x MP4 without QC loop, lib.createCanvas caches offscreen, and SLOW_FRAME_PERF catches slow render', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ordo-perf-preview-test-'));
+  try {
+    // 1. Top-level lib.createCanvas offscreen cache + preview-only mode
+    const previewMp4 = path.join(tmpDir, 'preview_only.mp4');
+    const cachedScene = `
+      const bg = lib.createCanvas(lib.W, lib.H);
+      const bctx = bg.getContext('2d');
+      bctx.fillStyle = '#111827';
+      bctx.fillRect(0, 0, lib.W, lib.H);
+      bctx.fillStyle = '#F59E0B';
+      bctx.fillRect(400, 200, 900, 400);
+      export default {
+        render(ctx, t, duration, lib) {
+          ctx.drawImage(bg, 0, 0);
+          ctx.fillStyle = '#38BDF8';
+          ctx.fillRect(200 + t * 300, 300, 220, 120);
+        },
+        sfxEvents() { return [{ at: 0.2, type: 'click', gain: 0.5 }]; }
+      };
+    `;
+    const qcRes = await runSandboxJob({
+      mode: 'qc',
+      code: cachedScene,
+      width: 1920,
+      height: 1080,
+      duration: 2.0,
+    });
+    assert.equal(qcRes.ok, true);
+    assert.equal(qcRes.qcReport.passed, true, JSON.stringify(qcRes.qcReport.issues));
+    assert.ok(qcRes.qcReport.perfMetrics && typeof qcRes.qcReport.perfMetrics.avgFrameMs === 'number');
+
+    const prevRes = await runSandboxJob({
+      mode: 'preview',
+      code: cachedScene,
+      width: 1920,
+      height: 1080,
+      duration: 1.0,
+      previewFps: 15,
+      previewOutputPath: previewMp4,
+    });
+    assert.equal(prevRes.ok, true);
+    assert.equal(prevRes.mode, 'preview');
+    assert.equal(prevRes.previewClip.width, 960);
+    assert.equal(prevRes.previewClip.height, 540);
+    assert.equal(prevRes.previewClip.fps, 15);
+    assert.ok(fs.existsSync(previewMp4));
+
+    // 2. SLOW_FRAME_PERF catches pathologically slow per-frame loop
+    const slowScene = `
+      export default {
+        render(ctx, t, duration, lib) {
+          ctx.fillStyle = '#0F172A';
+          ctx.fillRect(0, 0, lib.W, lib.H);
+          // Burn >200ms per frame with heavy shadows + CPU math
+          let acc = 0;
+          for (let k = 0; k < 4500000; k++) {
+            acc += Math.sin(k * 0.001 + t);
+          }
+          for (let i = 0; i < 600; i++) {
+            ctx.beginPath();
+            ctx.arc(300 + ((i * 37 + t * 80) % 1300), 120 + ((i * 53) % 620), 22, 0, Math.PI * 2);
+            ctx.shadowBlur = 24;
+            ctx.shadowColor = '#F59E0B';
+            ctx.fillStyle = '#F59E0B';
+            ctx.fill();
+          }
+          ctx.shadowBlur = 0;
+          if (acc < -1e12) ctx.fillRect(0, 0, 1, 1);
+        }
+      };
+    `;
+    const slowRes = await runSandboxJob({
+      mode: 'qc',
+      code: slowScene,
+      width: 1920,
+      height: 1080,
+      duration: 24.0,
+    });
+    assert.equal(slowRes.ok, true);
+    assert.equal(slowRes.qcReport.passed, false);
+    assert.ok(
+      slowRes.qcReport.issues.some((i) => i.code === 'SLOW_FRAME_PERF'),
+      `expected SLOW_FRAME_PERF issue, got ${JSON.stringify(slowRes.qcReport)}`
+    );
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('Vector quality upgrade: lib.drawSvgLayers, lib.props injection, prop_sheet showcase, and HERO_OFF_CENTER/HERO_EDGE_CLIPPED gates', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ordo-props-'));
+  try {
+    const propLibraryCode = `
+      export default {
+        drawBowl(ctx, x, y, size, state = {}, style = lib.style) {
+          lib.drawSvgLayers(ctx, [0, 0, 200, 140], [
+            { d: 'M 20 50 Q 20 125 100 125 Q 180 125 180 50 Z', fill: '#F8F3E8', stroke: style.ink, lineWidth: 5 },
+            { d: 'M 24 50 Q 100 32 176 50 Q 100 66 24 50 Z', fill: '#FFFDF8', stroke: style.ink, lineWidth: 4 },
+            { d: 'M 60 48 L 140 48', stroke: style.accent, lineWidth: 6 },
+          ], x, y, size, size * 0.7);
+        },
+        drawMagnet(ctx, x, y, size, state = {}, style = lib.style) {
+          lib.drawSvgLayers(ctx, [0, 0, 120, 120], [
+            { d: 'M 20 60 L 60 22 L 100 60 L 60 98 Z', fill: style.accent, stroke: style.ink, lineWidth: 4 },
+            { circle: [60, 60, 14], fill: '#2563EB', stroke: style.ink, lineWidth: 3 },
+          ], x, y, size, size);
+        }
+      };
+    `;
+
+    const propSheetPath = path.join(tmpDir, 'props_sheet.png');
+    const sheetRes = await runSandboxJob({
+      mode: 'prop_sheet',
+      propLibraryCode,
+      outputPath: propSheetPath,
+      propLabels: { drawBowl: '白瓷米饭碗', drawMagnet: '双色小磁针' },
+      styleMeta: { bgStops: ['#FBF8F1', '#F4EDE0', '#EFE6D5'], textPrimary: '#1C1917', accent: '#DC2626' },
+    });
+    assert.equal(sheetRes.ok, true);
+    assert.equal(sheetRes.passed, true, JSON.stringify(sheetRes));
+    assert.deepEqual(sheetRes.propNames, ['drawBowl', 'drawMagnet']);
+    assert.ok(fs.existsSync(propSheetPath) && fs.statSync(propSheetPath).size > 2000);
+
+    // Scene consuming injected lib.props renders cleanly & passes composition QC
+    const propScene = `
+      export default {
+        render(ctx, t, duration, lib, beats, style) {
+          lib.drawGradientSky(ctx, style.bgStops, 180);
+          lib.props.drawBowl(ctx, 960, 440, 760, { progress: t / duration }, style);
+          lib.props.drawMagnet(ctx, 960 + Math.sin(t * 3) * 140, 340, 160, { phase: t }, style);
+        }
+      };
+    `;
+    const sceneRes = await runSandboxJob({
+      mode: 'qc',
+      code: propScene,
+      propLibraryCode,
+      width: 1920,
+      height: 1080,
+      duration: 4.0,
+      styleMeta: { bgStops: ['#FBF8F1', '#F4EDE0', '#EFE6D5'], textPrimary: '#1C1917', accent: '#DC2626' },
+    });
+    assert.equal(sceneRes.ok, true);
+    assert.equal(sceneRes.qcReport.passed, true, JSON.stringify(sceneRes.qcReport.issues));
+
+    // Crooked left-clipped + off-center microwave scenario must trigger HERO_EDGE_CLIPPED & HERO_OFF_CENTER
+    const offCenterClipped = `
+      export default {
+        render(ctx, t, duration, lib, beats, style) {
+          lib.drawGradientSky(ctx, ['#FBF8F1', '#F4EDE0'], 180);
+          ctx.fillStyle = '#2B2623';
+          ctx.fillRect(-120, 180 + Math.sin(t * 2) * 10, 820, 460);
+        }
+      };
+    `;
+    const badRes = await runSandboxJob({
+      mode: 'qc',
+      code: offCenterClipped,
+      width: 1920,
+      height: 1080,
+      duration: 4.0,
+    });
+    assert.equal(badRes.qcReport.passed, false);
+    assert.ok(badRes.qcReport.issues.some((i) => i.code === 'HERO_EDGE_CLIPPED'), JSON.stringify(badRes.qcReport.issues));
+    assert.ok(badRes.qcReport.issues.some((i) => i.code === 'HERO_OFF_CENTER'), JSON.stringify(badRes.qcReport.issues));
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

@@ -62,7 +62,9 @@
         :elapsed-sec="wb.aiTask.elapsedSec"
         :recovered="wb.aiTask.recovered"
         :model-label="wb.activeModelLabel.value"
+        :cancelling="wb.aiTask.cancelling"
         compact
+        @cancel="wb.cancelActiveAiTask()"
       />
 
       <!-- 手动加一条 -->

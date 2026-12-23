@@ -572,6 +572,33 @@ public class VideoRepository {
         );
     }
 
+    public void updateSceneCodeHistory(long userId, String sceneId, List<?> codeHistory) {
+        jdbcTemplate.update(
+                """
+                UPDATE video_scenes
+                SET code_history_json = ?::jsonb, updated_at = NOW()
+                WHERE id = ? AND user_id = ?
+                """,
+                toJson(codeHistory != null ? codeHistory : List.of()),
+                sceneId,
+                userId
+        );
+    }
+
+    public void updateSceneQcStatus(long userId, String sceneId, String status, Map<String, Object> qcReport) {
+        jdbcTemplate.update(
+                """
+                UPDATE video_scenes
+                SET status = ?, qc_report_json = ?::jsonb, updated_at = NOW()
+                WHERE id = ? AND user_id = ?
+                """,
+                status,
+                toJson(qcReport != null ? qcReport : Map.of()),
+                sceneId,
+                userId
+        );
+    }
+
     public void updateSceneTiming(
             long userId,
             String sceneId,

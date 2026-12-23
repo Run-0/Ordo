@@ -16,7 +16,9 @@ import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
 
 @Service
 public class AiConcurrencyLockService {
@@ -31,6 +33,8 @@ public class AiConcurrencyLockService {
     private final String instanceId = UUID.randomUUID().toString();
     private final AtomicLong ownerIdSeq = new AtomicLong(1000L);
     private final ConcurrentHashMap<Long, String> localActiveTokens = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<Long, ActiveExecution> localExecutions = new ConcurrentHashMap<>();
+    private final java.util.Set<String> cancelledReleasedTokens = ConcurrentHashMap.newKeySet();
 
     public AiConcurrencyLockService(RedissonClient redissonClient, StringRedisTemplate redisTemplate) {
         this.redissonClient = redissonClient;
@@ -64,7 +68,9 @@ public class AiConcurrencyLockService {
 
         String token = UUID.randomUUID().toString();
         String startedAt = Instant.now().toString();
+        LockHandle handle = new LockHandle(userId, ownerThreadId, token, startedAt);
         localActiveTokens.put(userId, token);
+        localExecutions.put(userId, new ActiveExecution(handle, Thread.currentThread()));
 
         String metaKey = META_PREFIX + userId;
         Map<String, String> meta = new LinkedHashMap<>();
@@ -75,13 +81,81 @@ public class AiConcurrencyLockService {
         redisTemplate.opsForHash().putAll(metaKey, meta);
         redisTemplate.expire(metaKey, Duration.ofSeconds(leaseSeconds + 5));
 
-        return new LockHandle(userId, ownerThreadId, token, startedAt);
+        return handle;
+    }
+
+    public void registerCancelHook(LockHandle handle, Runnable hook) {
+        if (handle == null || hook == null) {
+            return;
+        }
+        ActiveExecution exec = localExecutions.get(handle.userId());
+        if (exec != null && handle.token().equals(exec.handle.token())) {
+            exec.cancelHook.set(hook);
+            if (exec.cancelled.get()) {
+                runCancelHookSafe(exec);
+            }
+        }
+    }
+
+    public boolean isCancelled(LockHandle handle) {
+        if (handle == null) {
+            return false;
+        }
+        ActiveExecution exec = localExecutions.get(handle.userId());
+        return exec != null && handle.token().equals(exec.handle.token()) && exec.cancelled.get();
+    }
+
+    public boolean cancelActiveForUser(long userId) {
+        ActiveExecution exec = localExecutions.get(userId);
+        if (exec == null) {
+            return false;
+        }
+        exec.cancelled.set(true);
+        runCancelHookSafe(exec);
+        if (exec.thread != null && exec.thread != Thread.currentThread()) {
+            exec.thread.interrupt();
+        }
+        // Release Redis lock immediately (idempotent with worker's finally release) so user can retry right away
+        cancelledReleasedTokens.add(exec.handle.token());
+        releaseExecution(exec);
+        return true;
+    }
+
+    private void runCancelHookSafe(ActiveExecution exec) {
+        Runnable hook = exec.cancelHook.getAndSet(null);
+        if (hook != null) {
+            try {
+                hook.run();
+            } catch (Exception ex) {
+                log.warn("AI cancel hook warning for user={}: {}", exec.handle.userId(), ex.getMessage());
+            }
+        }
     }
 
     public void release(LockHandle handle) {
         if (handle == null) {
             return;
         }
+        if (cancelledReleasedTokens.remove(handle.token())) {
+            return;
+        }
+        ActiveExecution exec = localExecutions.get(handle.userId());
+        if (exec != null && handle.token().equals(exec.handle.token())) {
+            releaseExecution(exec);
+            return;
+        }
+        releaseRedisLock(handle);
+    }
+
+    private void releaseExecution(ActiveExecution exec) {
+        if (!exec.released.compareAndSet(false, true)) {
+            return;
+        }
+        localExecutions.remove(exec.handle.userId(), exec);
+        releaseRedisLock(exec.handle);
+    }
+
+    private void releaseRedisLock(LockHandle handle) {
         long userId = handle.userId();
         localActiveTokens.remove(userId, handle.token());
 
@@ -142,5 +216,18 @@ public class AiConcurrencyLockService {
             String token,
             String startedAt
     ) {
+    }
+
+    private static final class ActiveExecution {
+        private final LockHandle handle;
+        private final Thread thread;
+        private final AtomicBoolean cancelled = new AtomicBoolean(false);
+        private final AtomicBoolean released = new AtomicBoolean(false);
+        private final AtomicReference<Runnable> cancelHook = new AtomicReference<>();
+
+        private ActiveExecution(LockHandle handle, Thread thread) {
+            this.handle = handle;
+            this.thread = thread;
+        }
     }
 }

@@ -59,8 +59,16 @@ public class PythonVideoClient {
         return postJson("/internal/video/storyboard", payload, traceId, PLAN_TIMEOUT_MS);
     }
 
+    public Map<String, Object> generatePropLibrary(Map<String, Object> payload, String traceId) {
+        return postJson("/internal/video/projects/generate-props", payload, traceId, PLAN_TIMEOUT_MS);
+    }
+
     public Map<String, Object> generateSceneCode(Map<String, Object> payload, String traceId) {
         return postJson("/internal/video/scenes/generate-code", payload, traceId, RENDER_TIMEOUT_MS);
+    }
+
+    public Map<String, Object> vlmRefineScene(Map<String, Object> payload, String traceId) {
+        return postJson("/internal/video/scenes/vlm-refine", payload, traceId, RENDER_TIMEOUT_MS);
     }
 
     public Map<String, Object> refreshSceneTiming(Map<String, Object> payload, String traceId) {
@@ -128,6 +136,16 @@ public class PythonVideoClient {
         } catch (PythonWorkflowException ex) {
             throw ex;
         } catch (Exception ex) {
+            if (isInterruptedError(ex)) {
+                throw new PythonWorkflowException(
+                        HttpStatus.REQUEST_TIMEOUT,
+                        "已停止生成，原有画面已保留。",
+                        "USER_CANCELLED",
+                        null,
+                        null,
+                        List.of()
+                );
+            }
             throw new PythonWorkflowException(
                     HttpStatus.SERVICE_UNAVAILABLE,
                     "视频渲染编排服务暂时不可用或超时，请稍后重试。",
@@ -137,6 +155,18 @@ public class PythonVideoClient {
                     List.of()
             );
         }
+    }
+
+    private static boolean isInterruptedError(Throwable ex) {
+        boolean interrupted = Thread.interrupted();
+        Throwable cur = ex;
+        while (cur != null) {
+            if (cur instanceof InterruptedException || cur instanceof java.util.concurrent.CancellationException) {
+                return true;
+            }
+            cur = cur.getCause();
+        }
+        return interrupted;
     }
 
     private Map<String, Object> parseObject(String raw) {

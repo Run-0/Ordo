@@ -5,6 +5,7 @@ import base64
 import json
 from pathlib import Path
 import re
+import shutil
 from typing import Any, Callable, TypedDict
 
 from langgraph.graph import END, START, StateGraph
@@ -62,23 +63,51 @@ def _resolve_focus_sample_times(scene: dict[str, Any], instruction: str) -> list
     duration = _safe_float(scene.get("durationSec"), 0.0)
     if duration <= 0.2 or not str(instruction or "").strip():
         return base_samples
-    m = _INTERVAL_RE.search(str(instruction))
-    if not m:
+
+    intervals: list[tuple[float, float]] = []
+    for m in _INTERVAL_RE.finditer(str(instruction)):
+        lo = max(0.05, min(duration - 0.05, _safe_float(m.group(1), 0.0)))
+        hi = max(0.05, min(duration - 0.05, _safe_float(m.group(2), 0.0)))
+        if hi <= lo + 0.05:
+            continue
+        intervals.append((lo, hi))
+    if not intervals:
         return base_samples
-    lo = max(0.05, min(duration - 0.05, _safe_float(m.group(1), 0.0)))
-    hi = max(0.05, min(duration - 0.05, _safe_float(m.group(2), 0.0)))
-    if hi <= lo + 0.05:
-        return base_samples
-    span = hi - lo
-    focus_pts = [
-        round(lo + 0.15 * span, 3),
-        round((lo + hi) * 0.5, 3),
-        round(hi - 0.15 * span, 3),
-    ]
+
+    intervals.sort()
+    deduped: list[tuple[float, float]] = []
+    for lo, hi in intervals:
+        if deduped and abs(lo - deduped[-1][0]) < 0.05 and abs(hi - deduped[-1][1]) < 0.05:
+            continue
+        deduped.append((lo, hi))
+
+    focus_pts: list[float] = []
+    if len(deduped) == 1:
+        lo, hi = deduped[0]
+        span = hi - lo
+        focus_pts = [
+            round(lo + 0.15 * span, 3),
+            round((lo + hi) * 0.5, 3),
+            round(hi - 0.15 * span, 3),
+        ]
+    elif len(deduped) == 2:
+        for lo, hi in deduped:
+            span = hi - lo
+            focus_pts.extend([
+                round(lo + 0.28 * span, 3),
+                round(hi - 0.28 * span, 3),
+            ])
+    else:
+        for lo, hi in deduped[:6]:
+            focus_pts.append(round((lo + hi) * 0.5, 3))
+
     candidates = [round(max(0.05, min(duration - 0.05, duration * frac)), 3) for frac in (0.08, 0.22, 0.38, 0.54, 0.72, 0.90)]
-    outside = [c for c in candidates if c < lo - 0.15 or c > hi + 0.15]
-    selected = list(focus_pts)
-    for pt in [*outside, *candidates]:
+    outside = [
+        c for c in candidates
+        if all(c < lo - 0.15 or c > hi + 0.15 for lo, hi in deduped)
+    ]
+    selected: list[float] = []
+    for pt in [*focus_pts, *outside, *candidates]:
         if len(selected) >= 6:
             break
         if all(abs(pt - existing) >= 0.05 for existing in selected):
@@ -102,8 +131,15 @@ class SceneCodeState(TypedDict, total=False):
     burn_subtitles: bool
     instruction: str
     existing_code: str
+    prop_library_code: str
+    prop_library_manifest: list[dict[str, Any]]
+    edit_memory_positive: list[str]
+    edit_memory_negative: list[str]
     force_whole_output: bool
     patch_error: str
+    patch_retries: int
+    qc_attempts: int
+    preview_warning: str
     max_retries: int
     attempt: int
     code: str
@@ -114,6 +150,7 @@ class SceneCodeState(TypedDict, total=False):
     keyframes: list[str]
     contact_sheet_path: str
     blind_contact_sheet_path: str
+    vlm_anchor_sheet_path: str
     preview_clip_path: str
     status: str  # CODE_READY | QC_WARN | QC_FAILED
     work_dir: str
@@ -156,17 +193,27 @@ def _fit_scene_messages_to_byte_budget(
     instruction: str,
     feedback: str,
     existing_code: str = "",
+    prop_library_manifest: list[dict[str, Any]] | None = None,
+    edit_memory_positive: list[str] | None = None,
+    edit_memory_negative: list[str] | None = None,
     max_bytes: int | None = None,
 ) -> list[dict[str, str]]:
-    """Progressively trims optional context; protects existing_code from partial truncation."""
-    vb = visual_bible[:260]
-    ps = prev_summary[:180]
-    sm = style_md[:1000]
-    ins = instruction[:260]
-    fb = feedback[:600]
+    """Progressively trims optional context; NEVER silently drops existing_code or user instructions."""
+    vb = visual_bible[:600]
+    ps = prev_summary[:500]
+    sm = style_md[:2400]
+    ins = instruction[:2000]
+    fb = feedback[:1200]
     ec = str(existing_code or "").strip()
-    budget = max_bytes if max_bytes is not None else (28_000 if ec else 11_200)
-    mp = json.loads(json.dumps(metaphors[:4], ensure_ascii=False))
+    prop_lines = [
+        f"- lib.props.{p.get('name')}(ctx, x, y, size, state, style)  // {str(p.get('label') or '')[:30]} | 参数: {str(p.get('params') or 'progress')[:70]}"
+        for p in (prop_library_manifest or [])[:6]
+        if isinstance(p, dict) and str(p.get("name") or "").strip()
+    ]
+    mem_pos = [str(x).strip()[:280] for x in (edit_memory_positive or []) if str(x or "").strip()][:5]
+    mem_neg = [str(x).strip()[:280] for x in (edit_memory_negative or []) if str(x or "").strip()][:3]
+    budget = max_bytes if max_bytes is not None else (58_000 if ec else 22_000)
+    mp = json.loads(json.dumps(metaphors[:6], ensure_ascii=False))
     brief = json.loads(json.dumps(brief_obj, ensure_ascii=False))
 
     def _build() -> list[dict[str, str]]:
@@ -179,7 +226,30 @@ def _fit_scene_messages_to_byte_budget(
             parts.append(f"上一段衔接：{ps}\n")
         if sm:
             parts.append(f"<style_spec>\n{sm}\n</style_spec>\n")
+        if prop_lines:
+            parts.append(
+                "<project_prop_library>\n"
+                "本片已预编译的专属精细可动道具函数（已挂载在 `lib.props`，请优先直接调用以保证全片主角造型一致与高精细度，勿重新用简陋方块凑合）：\n"
+                + "\n".join(prop_lines)
+                + "\n</project_prop_library>\n"
+            )
         parts.append(f"{brief_label}{json.dumps(brief, ensure_ascii=False)}\n")
+        if mem_pos:
+            lines = "\n".join(f"- {item}" for item in mem_pos)
+            parts.append(
+                "<edit_memory_positive>\n"
+                "本段历史已确认生效的微调要求（除非本轮明确要求推翻，否则必须保留）：\n"
+                f"{lines}\n"
+                "</edit_memory_positive>\n"
+            )
+        if mem_neg:
+            lines = "\n".join(f"- {item}" for item in mem_neg)
+            parts.append(
+                "<edit_memory_negative>\n"
+                "本段历史已否决或触发报错/慢帧的避坑清单（严禁重复）：\n"
+                f"{lines}\n"
+                "</edit_memory_negative>\n"
+            )
         if ec:
             parts.append(f"<existing_code>\n{ec}\n</existing_code>\n")
         if ins:
@@ -195,13 +265,13 @@ def _fit_scene_messages_to_byte_budget(
     if _utf8_msg_bytes(msgs) <= budget:
         return msgs
 
-    for lim in (600, 300, 120, 0):
+    for lim in (1200, 600, 300, 0):
         sm = style_md[:lim]
         msgs = _build()
         if _utf8_msg_bytes(msgs) <= budget:
             return msgs
 
-    for lim in (90, 0):
+    for lim in (240, 120, 0):
         ps = prev_summary[:lim]
         msgs = _build()
         if _utf8_msg_bytes(msgs) <= budget:
@@ -222,8 +292,15 @@ def _fit_scene_messages_to_byte_budget(
             if _utf8_msg_bytes(msgs) <= budget:
                 return msgs
 
-    for lim in (120, 50, 0):
+    for lim in (200, 80, 0):
         vb = visual_bible[:lim]
+        msgs = _build()
+        if _utf8_msg_bytes(msgs) <= budget:
+            return msgs
+
+    for pos_cnt, neg_cnt in ((3, 2), (2, 1), (0, 0)):
+        mem_pos = mem_pos[:pos_cnt]
+        mem_neg = mem_neg[:neg_cnt]
         msgs = _build()
         if _utf8_msg_bytes(msgs) <= budget:
             return msgs
@@ -245,20 +322,21 @@ def _fit_scene_messages_to_byte_budget(
             if _utf8_msg_bytes(msgs) <= budget:
                 return msgs
 
-    # Never send truncated JS code; drop existing_code entirely so the LLM rewrites cleanly.
-    if ec:
-        ec = ""
-        msgs = _build()
-        if _utf8_msg_bytes(msgs) <= budget:
-            return msgs
-
-    for lim in (360, 200, 120):
+    for lim in (600, 300, 160):
         fb = feedback[:lim]
         msgs = _build()
         if _utf8_msg_bytes(msgs) <= budget:
             return msgs
 
-    for lim in (140, 80, 0):
+    # Never silently drop or truncate existing_code in partial-edit mode!
+    if ec and _utf8_msg_bytes(msgs) > budget:
+        raise WorkflowError(
+            "当前单段代码与微调上下文超出 64KB 安全上限，为防止误删原画面已拦截。请精简微调指令或改用「整段重写」。",
+            status_code=400,
+            code="SCENE_CODE_CONTEXT_TOO_LARGE",
+        )
+
+    for lim in (800, 360, 160):
         ins = instruction[:lim]
         msgs = _build()
         if _utf8_msg_bytes(msgs) <= budget:
@@ -298,16 +376,23 @@ def _default_vlm_review(
         client = AsyncLlmClient(vlm_config)
         if is_blind_16x9:
             sys_prompt = (
-                "你是 16:9 无旁白科普短片导演，正在做“遮住字幕盲测审片”。\n"
-                "请看这张按段落关键时刻抽取的 6 帧无字幕拼图，对照分镜意图回答四个硬问题：\n"
-                "1. 【具象度】遮住字幕，你能一眼认出屏上画的是什么具体物体吗？有没有退化成看不懂的抽象圆圈/方块/PPT 卡片？\n"
-                "2. 【动词发生】相邻几帧之间，分镜要求的动作变化与推拉运镜是否真实可见？\n"
-                "3. 【主体与构图】主体是否够大（缩到手机横屏能否分清）？有没有发白糊成一团、文字压在图形上或元素侵入底部 80%-95% 字幕区？\n"
-                "4. 【纯画节奏】无字幕揭晓帧是否干净有力？\n\n"
+                "你是 16:9 无旁白科普短片导演，正在做“遮住字幕盲测审片 + 物品造型精修审计”。\n"
+                "图中已叠加仅用于审片的极淡坐标锚点参考线（蓝虚线为 x=220/960/1700 与 y=420 中心线，红虚线为 y=840 底部字幕警戒线），"
+                "切勿把参考线误判为画面缺陷，而是借助它们给出精确的坐标与缩放修正指令。\n"
+                "请看这张按段落关键时刻抽取的 6 帧无字幕拼图，对照分镜意图严格排查五个硬问题：\n"
+                "1. 【具象度与造型精细度】遮住字幕，你能一眼认出屏上画的是什么具体物体吗？有没有退化成粗糙方块/歪斜矩形/像红薯一样的畸形椭圆（尤其是手部、家电、器皿的结构轮廓是否完整、有无分层明暗与高光）？\n"
+                "2. 【构图居中与防裁切】主体是否自然居中在舞台区（x≈960, y: 40..840）？有没有严重偏心挤在左/右半边、导致另一侧大面积空白，或者物体被画布边缘意外截断？\n"
+                "3. 【动词发生】相邻几帧之间，分镜要求的动作变化与推拉运镜是否真实可见？\n"
+                "4. 【主体比例与防叠加撑爆】常规镜头主体宽度宜占 40%–65%；若某帧因特写已经把主体底边大面积压过 y=840 红虚线，必须要求收敛镜头 zoom 或局部 scale 并上移主体（严禁在已很大的特写上继续盲目要求放大，防止多层缩放叠加撑爆舞台）。\n"
+                "5. 【纯画节奏】无字幕揭晓帧是否干净有力？\n\n"
+                "严重度分级与聚焦铁律（严禁罗列一长串枝节要求导致代码改散）：\n"
+                "- `critical`：仅用于明显硬伤（核心主体缺失或严重畸形看不出是什么、主体严重偏心被裁切、关键动词全程完全静止）；存在 `critical` 才设 `passed: false`。\n"
+                "- `warn`：仅剩轻微细节/光影润色建议时，直接设 `passed: true` 放行，避免无休止返工。\n"
+                "- `defects` 最多只列 **Top 3 最优先核心问题**（按优先级排序），让代码模型一次改到位。\n\n"
                 "严格输出 JSON：\n"
                 "{\"passed\": true|false, \"severity\": \"none\"|\"warn\"|\"critical\", "
-                "\"defects\": [{\"frame\": \"02\", \"issue\": \"具体毛病\", \"fixInstruction\": \"精确坐标/比例/绘制修改指令\"}], "
-                "\"feedback\": \"汇总给下一轮代码生成的精简修改清单（<=220字）\"}"
+                "\"defects\": [{\"frame\": \"02\", \"issue\": \"具体造型/构图毛病（<=40字）\", \"fixInstruction\": \"精确坐标/比例/zoom上限/SVG Path2D 分层结构修改指令\"}], "
+                "\"feedback\": \"汇总给下一轮代码生成的精简修改清单（<=200字）\"}"
             )
             sub_brief = [
                 {
@@ -361,11 +446,18 @@ def _default_vlm_review(
             "latencyMs": res.latency_ms,
             "taskLabel": "video_vlm_qc",
         }
+        raw_passed = bool(parsed.get("passed", True))
+        severity = str(parsed.get("severity") or ("none" if raw_passed else "critical")).strip().lower()
+        if severity not in ("none", "warn", "critical"):
+            severity = "none" if raw_passed else "critical"
+        # Code2Video/TheoremExplainAgent severity gating: minor 'warn' polish suggestions pass cleanly;
+        # only 'critical' defects trigger auto-fix loops or QC_WARN banners.
+        effective_passed = True if severity in ("none", "warn") else raw_passed
         return {
             "enabled": True,
-            "passed": bool(parsed.get("passed", True)),
-            "severity": str(parsed.get("severity") or ("none" if parsed.get("passed", True) else "critical")),
-            "defects": defects[:6],
+            "passed": effective_passed,
+            "severity": severity,
+            "defects": defects[:3],
             "feedback": str(parsed.get("feedback") or ""),
             "usage": {"provider": res.provider, "model": res.model, "estimatedCny": res.estimated_cny},
             "usageRecord": usage_record,
@@ -426,7 +518,7 @@ def _build_scene_code_graph(
             if aspect_ratio == "16:9":
                 base_system_prompt = (
                     "你是抖音 #Vibe知识大赏（16:9 纯无旁白代码知识短片）的顶级 Canvas 2D 动画导演工程师。\n"
-                    "只输出一个可直接运行的紧凑 ES Module 代码块（严禁代码外任何解释；目标 120–220 行精炼确定性 Canvas 2D 代码，少写注释、勿展开冗长字面量数组、用循环和公式计算钉阵与轨迹，避免超出输出上限）：\n"
+                    "只输出一个可直接运行的紧凑 ES Module 代码块（严禁代码外任何解释；目标 180–360 行精炼确定性 Canvas 2D + SVG Path2D 代码，给核心道具留足轮廓、明暗与结构细节，勿展开冗长字面量数组、用循环和公式计算点阵与轨迹）：\n"
                     "```js\n"
                     "export default {\n"
                     "  render(ctx, t, duration, lib, beats = [], style = lib.style) { ... },\n"
@@ -435,9 +527,13 @@ def _build_scene_code_graph(
                     "```\n\n"
                     "【16:9 纯无旁白电影铁律】\n"
                     "1. 画布尺寸为 `lib.W = 1920`, `lib.H = 1080`：\n"
-                    "   - 纵向 **0%–78%（y: 40..840）** 是纯粹的视觉舞台，主体物理道具宽度必须占画幅 **40%–65%**，缩到手机横屏也能一眼认清。\n"
-                    "   - 纵向 **80%–95%（y: 864..1026）** 严禁绘制任何图形、底座、刻度或标签，仅在 `render` 最后调用 `lib.drawCinemaSubtitle(ctx, null, t, style)` 输出单行极简电影字幕（渲染器已注入字幕时间轴，勿在代码里重复定义 `SUBTITLES` 数组；`narrated` 模式勿调用）。\n"
-                    "2. **严禁调用任何 PPT 模板组件**：禁止 `drawStageChrome`、`drawStepHeader`、`drawComparePanel`、`drawFlowChain`、`drawMetricBars`、`drawTrendLine`、`drawCalloutCard`、`drawParallaxStage`、`drawSilhouetteFigure`。所有道具（钉板、钢珠、漏斗、细胞、珠链、天平、折纸、齿轮、水槽等）必须用标准 Canvas 2D 矢量路径、多层渐变、高光描边、阴影与 `lib.drawRadialGlow` 从零精绘，画得像它本身！\n"
+                    "   - 纵向 **0%–78%（y: 40..840）**、横向居中 **x ≈ 960（安全横坐标 220..1700）** 是纯粹的视觉舞台，常规全景下主体物理道具宽度占画幅 **40%–65%**，绝不可偏心挤在某一侧或被画布左右边缘意外裁切。\n"
+                    "   - 纵向 **80%–95%（y: 864..1026）** 严禁绘制底座、刻度、标签或让主体大面积沉底，仅在 `render` 最后调用 `lib.drawCinemaSubtitle(ctx, null, t, style)` 输出单行极简电影字幕（渲染器已注入字幕时间轴与柔和护底，勿在代码里重复定义 `SUBTITLES` 数组；`narrated` 模式勿调用）。\n"
+                    "   - **防多层缩放叠加撑爆舞台**：修改道具尺寸或加特写时，必须联动核查 `lib.withCamera` 的 `zoom` 与内部 `ctx.scale`，严禁在大尺寸道具上叠加 `zoom > 2.0` 与额外 `push scale` 相乘导致主体大面积冲破 `y = 840`；特写运镜请锚定 `pivotY <= 440` 并适度收敛总倍率。\n"
+                    "2. **高精矢量精绘工艺（严禁 PPT 卡片与粗糙简笔画）**：\n"
+                    "   - 禁止 `drawStageChrome`、`drawStepHeader`、`drawComparePanel`、`drawFlowChain`、`drawMetricBars`、`drawTrendLine`、`drawCalloutCard`、`drawParallaxStage`、`drawSilhouetteFigure`。\n"
+                    "   - 若上下文提供了 `<project_prop_library>`，**必须优先调用 `lib.props.函数名(ctx, x, y, size, state, style)` 绘制对应核心主角**，保持全片造型一致。\n"
+                    "   - 其余配角与自绘物体，优先使用 **`lib.drawSvgLayers(ctx, [0,0,200,200], layers, x, y, w, h)`** 或 **`lib.drawSvgPath(ctx, d, opts)`** / `new Path2D(d)`，按「落地柔影 + 贝塞尔精准轮廓与主材质 + 内部受光/背光结构细节 + 统一墨线描边与高光」4 层精绘；严禁用粗糙单矩形糊弄家电、严禁用两团椭圆糊弄手部（画手必须有清晰手掌与五指轮廓）。\n"
                     "3. **消费语义配色 Token（支持 0-Token 换肤）**：背景使用 `lib.drawGradientSky(ctx, style.bgStops, 180)`，高光/强调色使用 `style.accent`，主墨/线框使用 `style.ink`，次级辅助线使用 `style.muted`。\n"
                     "4. **连续运镜与真实物理**：\n"
                     "   - 使用 `lib.withCamera(ctx, { zoom, panX, panY, tilt, pivotX, pivotY }, () => { ... })` 实现 0.25x–4.0x 平滑大幅推拉（如 2.1x 特写拉远至 1.0x 全景），段内绝不硬切。\n"
@@ -446,7 +542,8 @@ def _build_scene_code_graph(
                     "   - 字幕出现后 0.3s 内画面必须有清晰对应的动作变化；无字幕空档期保留核心揭示动效（如 `lib.drawPathProgress(ctx, points, progress, { stroke: style.accent, lineWidth: 5 })` 曲线显影）。\n"
                     "   - 纯数学缓动已内置全局与 `lib`：`clamp01`, `clamp`, `lerp`, `invLerp`, `remap`, `smoothstep`, `seg`, `easeInQuad`, `easeOutQuad`, `easeInOutQuad`, `easeOutCubic`, `easeInOutCubic`, `easeOutQuart`, `easeOutExpo`, `easeOutBack`, `spring`。\n"
                     "5. **声音事件精准对齐**：在 `sfxEvents(duration)` 中按画面精确时刻注册拟音：`click`（碰撞/落点）、`riser`（拉镜/推进）、`reveal`（曲线或结构揭晓）、`bass_drop`（核心结论落定）、`whoosh`（快速位移）。提问留白句不加嘈杂音效。\n"
-                    "6. **安全红线**：严禁 import/require/window/document/fetch/Math.random()/setTimeout/手写 texts()。"
+                    "6. **高性能渲染铁律（防超时）**：若画面有大量静态重复元素（如满碗米粒、密集点阵、纹理底图），必须在模块顶层用 `lib.createCanvas(lib.W, lib.H)` 离屏预渲染一次，在 `render(t)` 里直接 `ctx.drawImage` 复用；严禁在每帧循环里高频开启 `shadowBlur` 或重复创建上百个渐变，确保单帧绘制 < 60ms。\n"
+                    "7. **安全红线**：严禁 import/require/window/document/fetch/Math.random()/setTimeout/手写 texts()。"
                 )
                 segment_brief = {
                     "segmentOrder": scene.get("sceneOrder", s_idx + 1),
@@ -466,6 +563,9 @@ def _build_scene_code_graph(
                     instruction=instruction,
                     feedback=feedback,
                     existing_code=base_code if is_partial_intent else "",
+                    prop_library_manifest=list(state.get("prop_library_manifest") or []),
+                    edit_memory_positive=list(state.get("edit_memory_positive") or []),
+                    edit_memory_negative=list(state.get("edit_memory_negative") or []),
                 )
             else:
                 shot_type = str(scene.get("shotType") or ("hook_title" if s_idx == 0 else ("finale_punch" if s_idx == total_scenes - 1 else "hero_demo"))).strip()
@@ -503,6 +603,9 @@ def _build_scene_code_graph(
                     instruction=instruction,
                     feedback=feedback,
                     existing_code=base_code if is_partial_intent else "",
+                    prop_library_manifest=list(state.get("prop_library_manifest") or []),
+                    edit_memory_positive=list(state.get("edit_memory_positive") or []),
+                    edit_memory_negative=list(state.get("edit_memory_negative") or []),
                 )
 
             chat_messages = _fit_scene_messages_to_byte_budget(base_system_prompt + partial_rules, **fit_kwargs)
@@ -539,6 +642,7 @@ def _build_scene_code_graph(
                     "attempt": attempt,
                     "code": base_code,
                     "patch_error": patch_err,
+                    "patch_retries": int(state.get("patch_retries") or 0) + 1,
                     "force_whole_output": True,
                     "feedback": patch_err,
                     "usage_records": usage_records,
@@ -603,6 +707,7 @@ def _build_scene_code_graph(
             else (list(scene.get("sampleTimes") or []) or None)
         )
 
+        qc_attempts = int(state.get("qc_attempts") or 0) + 1
         try:
             res = render_client.run_qc(
                 code=state["code"],
@@ -617,15 +722,18 @@ def _build_scene_code_graph(
                 sample_times=sample_times,
                 subtitles=list(scene.get("subtitles") or []) or None,
                 output_dir=out_dir,
+                prop_library_code=str(state.get("prop_library_code") or ""),
             )
             qc = res.get("qcReport") or {"passed": False, "issues": [{"code": "UNKNOWN", "message": "质检结果为空"}]}
             feedback = "; ".join(i.get("message", "") for i in qc.get("issues", []))
             return {
+                "qc_attempts": qc_attempts,
                 "qc_report": qc,
                 "sfx_events": res.get("sfxEvents") or [],
                 "keyframes": res.get("keyframes") or [],
                 "contact_sheet_path": res.get("contactSheetPath") or "",
                 "blind_contact_sheet_path": res.get("blindContactSheetPath") or "",
+                "vlm_anchor_sheet_path": res.get("vlmAnchorSheetPath") or "",
                 "feedback": feedback,
             }
         except RenderWorkerError as exc:
@@ -637,6 +745,7 @@ def _build_scene_code_graph(
                     usage_records=state.get("usage_records") or [],
                 ) from exc
             return {
+                "qc_attempts": qc_attempts,
                 "qc_report": {
                     "passed": False,
                     "issues": [{"code": "RUNTIME_ERROR", "message": str(exc)}],
@@ -646,6 +755,7 @@ def _build_scene_code_graph(
                 "keyframes": [],
                 "contact_sheet_path": "",
                 "blind_contact_sheet_path": "",
+                "vlm_anchor_sheet_path": "",
                 "feedback": str(exc),
             }
 
@@ -655,8 +765,14 @@ def _build_scene_code_graph(
             return {"vlm_report": {"enabled": False, "passed": False, "skipped": True}}
 
         is_16x9 = (state.get("aspect_ratio") or "16:9") == "16:9"
+        anchor_path = Path(state.get("vlm_anchor_sheet_path") or "")
         blind_path = Path(state.get("blind_contact_sheet_path") or "")
-        sheet = blind_path if (is_16x9 and blind_path.exists()) else Path(state.get("contact_sheet_path") or "")
+        if is_16x9 and anchor_path.exists():
+            sheet = anchor_path
+        elif is_16x9 and blind_path.exists():
+            sheet = blind_path
+        else:
+            sheet = Path(state.get("contact_sheet_path") or "")
 
         if vlm_review_fn is not None:
             vlm_res = vlm_review_fn(sheet, state["style_markdown"], state["scene"])
@@ -746,24 +862,62 @@ def _build_scene_code_graph(
         )
 
         try:
-            res = render_client.run_qc(
-                code=code,
-                duration=_safe_float(scene.get("durationSec"), 4.0),
-                beats=list(scene.get("beats") or []),
-                width=width,
-                height=height,
-                style_meta=state.get("style_meta") or {},
-                reserve_subtitle_band=reserve_band,
-                burn_subtitles=burn_subtitles,
-                audio_words=list(scene.get("audioWords") or []),
-                sample_times=sample_times,
-                subtitles=list(scene.get("subtitles") or []) or None,
-                output_dir=work_dir / "final_kf",
-                preview_output_path=preview_mp4,
-                preview_fps=30,
-                force_preview=True,
+            has_existing_qc_media = (
+                not runtime_failed
+                and bool(state.get("contact_sheet_path"))
+                and Path(str(state.get("contact_sheet_path") or "")).exists()
             )
+            if has_existing_qc_media and hasattr(render_client, "render_preview"):
+                res = render_client.render_preview(
+                    code=code,
+                    duration=_safe_float(scene.get("durationSec"), 4.0),
+                    preview_output_path=preview_mp4,
+                    preview_fps=30,
+                    render_scale=0.5,
+                    beats=list(scene.get("beats") or []),
+                    width=width,
+                    height=height,
+                    style_meta=state.get("style_meta") or {},
+                    reserve_subtitle_band=reserve_band,
+                    burn_subtitles=burn_subtitles,
+                    audio_words=list(scene.get("audioWords") or []),
+                    subtitles=list(scene.get("subtitles") or []) or None,
+                    prop_library_code=str(state.get("prop_library_code") or ""),
+                )
+            else:
+                res = render_client.run_qc(
+                    code=code,
+                    duration=_safe_float(scene.get("durationSec"), 4.0),
+                    beats=list(scene.get("beats") or []),
+                    width=width,
+                    height=height,
+                    style_meta=state.get("style_meta") or {},
+                    reserve_subtitle_band=reserve_band,
+                    burn_subtitles=burn_subtitles,
+                    audio_words=list(scene.get("audioWords") or []),
+                    sample_times=sample_times,
+                    subtitles=list(scene.get("subtitles") or []) or None,
+                    output_dir=work_dir / "final_kf",
+                    preview_output_path=preview_mp4,
+                    preview_fps=30,
+                    force_preview=True,
+                    prop_library_code=str(state.get("prop_library_code") or ""),
+                )
         except RenderWorkerError as exc:
+            # Partial-result preservation: if Level 1 QC already produced valid code + 6-frame sheet,
+            # do NOT discard the user's paid LLM output when only preview MP4 encoding fails/times out.
+            has_preserved_qc = bool(state.get("contact_sheet_path")) or bool(state.get("keyframes"))
+            if has_preserved_qc and not runtime_failed:
+                return {
+                    "code": code,
+                    "status": "QC_WARN",
+                    "sfx_events": state.get("sfx_events") or [],
+                    "keyframes": state.get("keyframes") or [],
+                    "contact_sheet_path": state.get("contact_sheet_path") or "",
+                    "blind_contact_sheet_path": state.get("blind_contact_sheet_path") or "",
+                    "preview_clip_path": "",
+                    "preview_warning": f"新代码与 6 帧抽查图已安全保留，仅 30fps 预览片编码超时或失败（{exc}）。可点击「0 Token 重渲预览」或「让 AI 精简绘制开销」。",
+                }
             if exc.is_infra_error:
                 raise WorkflowError(
                     f"渲染服务暂时不可用或超时：{exc}",
@@ -780,6 +934,7 @@ def _build_scene_code_graph(
             "contact_sheet_path": res.get("contactSheetPath") or state.get("contact_sheet_path") or "",
             "blind_contact_sheet_path": res.get("blindContactSheetPath") or state.get("blind_contact_sheet_path") or "",
             "preview_clip_path": str(preview_mp4),
+            "preview_warning": "",
         }
 
     def route_after_vlm(state: SceneCodeState) -> str:
@@ -787,7 +942,17 @@ def _build_scene_code_graph(
         vlm_passed = bool((state.get("vlm_report") or {}).get("passed", True))
         if qc_passed and vlm_passed:
             return "finalize_and_preview"
-        if int(state.get("attempt") or 1) < int(state.get("max_retries") or 3):
+        max_ret = int(state.get("max_retries") or 3)
+        total_attempts = int(state.get("attempt") or 1)
+        patch_err = str(state.get("patch_error") or "").strip()
+        if patch_err:
+            # TheoremExplainAgent-inspired decoupling: allow 1 whole-file fallback recovery
+            # without consuming the rendered visual-QC retry budget (bounded to max_retries + 1 total calls).
+            if int(state.get("patch_retries") or 0) <= 1 and total_attempts < max_ret + 1:
+                return "generate_code"
+            return "finalize_and_preview"
+        qc_attempts = int(state.get("qc_attempts") or total_attempts)
+        if qc_attempts < max_ret and total_attempts < max_ret + 1:
             return "generate_code"
         return "finalize_and_preview"
 
@@ -828,6 +993,10 @@ def generate_scene_code_with_qc(
     burn_subtitles: bool = True,
     instruction: str = "",
     existing_code: str = "",
+    prop_library_code: str = "",
+    prop_library_manifest: list[dict[str, Any]] | None = None,
+    edit_memory_positive: list[str] | None = None,
+    edit_memory_negative: list[str] | None = None,
     max_retries: int | None = None,
     work_dir: Path | None = None,
     llm_config: LlmConfig | None = None,
@@ -862,10 +1031,18 @@ def generate_scene_code_with_qc(
             "burn_subtitles": burn_subtitles,
             "instruction": instruction,
             "existing_code": existing_code,
+            "prop_library_code": prop_library_code or "",
+            "prop_library_manifest": list(prop_library_manifest or []),
+            "edit_memory_positive": list(edit_memory_positive or []),
+            "edit_memory_negative": list(edit_memory_negative or []),
             "force_whole_output": False,
             "patch_error": "",
+            "patch_retries": 0,
+            "qc_attempts": 0,
+            "preview_warning": "",
             "max_retries": max(1, min(3, effective_retries)),
             "attempt": 0,
+            "vlm_anchor_sheet_path": "",
             "work_dir": str(resolved_work),
             "llm_config": llm_config,
             "vlm_config": vlm_config,
@@ -877,6 +1054,8 @@ def generate_scene_code_with_qc(
         "status": out["status"],
         "attempts": out["attempt"],
         "qcReport": {
+            "attempts": out["attempt"],
+            "qcAttempts": int(out.get("qc_attempts") or out["attempt"]),
             "level1": out.get("qc_report") or {},
             "level2Vlm": out.get("vlm_report") or {},
         },
@@ -885,5 +1064,181 @@ def generate_scene_code_with_qc(
         "contactSheetPath": out.get("contact_sheet_path") or "",
         "blindContactSheetPath": out.get("blind_contact_sheet_path") or "",
         "previewClipPath": out.get("preview_clip_path") or "",
+        "previewWarning": out.get("preview_warning") or "",
         "usageRecords": out.get("usage_records") or [],
     }
+
+
+def refine_scene_with_vlm_audit(
+    *,
+    scene: dict[str, Any],
+    existing_code: str,
+    scene_index: int = 0,
+    total_scenes: int = 3,
+    aspect_ratio: str = "16:9",
+    world_preset: str = "nocturne",
+    concept_metaphors: list[dict[str, Any]] | None = None,
+    visual_bible: str = "",
+    prev_scene_summary: str = "",
+    style_slug: str = "ordo-swiss-cinema",
+    style_markdown: str | None = None,
+    style_meta: dict[str, Any] | None = None,
+    audio_mode: str = "cinema_sfx",
+    burn_subtitles: bool = True,
+    user_focus: str = "",
+    prop_library_code: str = "",
+    prop_library_manifest: list[dict[str, Any]] | None = None,
+    edit_memory_positive: list[str] | None = None,
+    edit_memory_negative: list[str] | None = None,
+    existing_blind_sheet_path: Path | None = None,
+    work_dir: Path | None = None,
+    llm_config: LlmConfig | None = None,
+    vlm_config: LlmConfig | None = None,
+    render_client: SkiaRenderClient | None = None,
+    vlm_review_fn: VlmReviewFn | None = None,
+) -> dict[str, Any]:
+    """
+    On-demand ManimAgent RITL refinement:
+    1. Inspects the scene's 6-frame blind contact sheet with VLM (re-rendering the sheet at 0 Token if absent).
+    2. Feeds VLM's concrete visual/geometry defects straight into targeted code refinement.
+    """
+    if not str(existing_code or "").strip():
+        raise WorkflowError("当前段落还没有可审片的代码，请先生成预览。", status_code=400, code="SCENE_CODE_REQUIRED")
+    if vlm_config is None and vlm_review_fn is None:
+        raise WorkflowError("请先在右侧「生成设置」中选择一个多模态视觉模型（VLM），再点击「VLM 看图精修」。", status_code=400, code="VLM_NOT_CONFIGURED")
+
+    effective_aspect = aspect_ratio or "16:9"
+    default_slug = "ordo-paper-explainer" if world_preset == "fable" else "ordo-swiss-cinema"
+    builtin = get_builtin_style(style_slug or default_slug)
+    resolved_md = style_markdown if style_markdown is not None else builtin["compiledStyleMarkdown"]
+    resolved_meta = style_meta if (isinstance(style_meta, dict) and style_meta) else builtin["meta"]
+    resolved_work = (work_dir or (get_video_tmp_dir() / f"vlm_refine_{scene_index + 1}")).resolve()
+    resolved_work.mkdir(parents=True, exist_ok=True)
+    client = render_client or SkiaRenderClient()
+
+    sheet_path = existing_blind_sheet_path if (existing_blind_sheet_path and existing_blind_sheet_path.exists()) else None
+    audit_sheet_path: Path | None = None
+    if sheet_path is None:
+        width, height = _resolve_dimensions(effective_aspect)
+        reserve_band = (audio_mode == "narrated")
+        qc_res = client.run_qc(
+            code=existing_code,
+            duration=_safe_float(scene.get("durationSec"), 14.0),
+            beats=list(scene.get("beats") or []),
+            width=width,
+            height=height,
+            style_meta=resolved_meta,
+            reserve_subtitle_band=reserve_band,
+            burn_subtitles=bool(burn_subtitles) and reserve_band,
+            audio_words=list(scene.get("audioWords") or []),
+            sample_times=_resolve_focus_sample_times(scene, user_focus) if effective_aspect == "16:9" else None,
+            subtitles=list(scene.get("subtitles") or []) or None,
+            output_dir=resolved_work / "audit_kf",
+            prop_library_code=prop_library_code or "",
+        )
+        candidate = Path(str(qc_res.get("blindContactSheetPath") or qc_res.get("contactSheetPath") or ""))
+        if candidate.exists():
+            sheet_path = candidate
+        anchor_candidate = Path(str(qc_res.get("vlmAnchorSheetPath") or ""))
+        if effective_aspect == "16:9" and anchor_candidate.exists():
+            audit_sheet_path = anchor_candidate
+
+    if sheet_path is None or not sheet_path.exists():
+        raise WorkflowError("未能生成本段 6 帧抽查图，无法执行 VLM 视觉审片。", status_code=422, code="CONTACT_SHEET_MISSING")
+
+    if audit_sheet_path is None:
+        audit_sheet_path = sheet_path
+        if effective_aspect == "16:9" and hasattr(client, "annotate_vlm_sheet"):
+            try:
+                tmp_src = resolved_work / "audit_src_blind.png"
+                tmp_out = resolved_work / "audit_vlm_anchor.png"
+                shutil.copy2(sheet_path, tmp_src)
+                annotated = client.annotate_vlm_sheet(input_path=tmp_src, output_path=tmp_out)
+                if annotated and annotated.exists():
+                    audit_sheet_path = annotated
+            except Exception:
+                audit_sheet_path = sheet_path
+
+    if vlm_review_fn is not None:
+        audit = vlm_review_fn(audit_sheet_path, resolved_md, scene)
+    else:
+        audit = _default_vlm_review(
+            audit_sheet_path,
+            resolved_md,
+            scene,
+            vlm_config,
+            is_blind_16x9=(effective_aspect == "16:9"),
+        )
+
+    audit_usage: list[dict[str, Any]] = []
+    if isinstance(audit, dict) and isinstance(audit.get("usageRecord"), dict):
+        audit_usage.append(audit["usageRecord"])
+        audit = {k: v for k, v in audit.items() if k != "usageRecord"}
+
+    defects = [d for d in (audit.get("defects") or []) if isinstance(d, dict)]
+    audit_feedback = str(audit.get("feedback") or "").strip()
+    defect_lines = [
+        f"[帧{d.get('frame', '?')}] {d.get('issue', '')} -> {d.get('fixInstruction', '')}"
+        for d in defects[:5]
+    ]
+    focus_clean = str(user_focus or "").strip()
+
+    if audit.get("passed", True) and not defect_lines and not focus_clean:
+        return {
+            "refined": False,
+            "vlmAudit": audit,
+            "code": existing_code,
+            "status": "CODE_READY",
+            "attempts": 0,
+            "qcReport": {"level2Vlm": audit},
+            "sfxEvents": [],
+            "keyframes": [],
+            "contactSheetPath": "",
+            "blindContactSheetPath": str(sheet_path),
+            "previewClipPath": "",
+            "previewWarning": "",
+            "appliedInstruction": "",
+            "usageRecords": audit_usage,
+        }
+
+    parts = ["【VLM 视觉导演看图精修指令（仅针对以下造型/构图毛病精准修正，保留原有正常镜头）】"]
+    if focus_clean:
+        parts.append(f"用户重点关注：{focus_clean}")
+    if audit_feedback:
+        parts.append(f"视觉审片结论：{audit_feedback}")
+    if defect_lines:
+        parts.extend(defect_lines)
+    combined_instruction = "\n".join(parts)[:1800]
+
+    refined_out = generate_scene_code_with_qc(
+        scene=scene,
+        scene_index=scene_index,
+        total_scenes=total_scenes,
+        aspect_ratio=effective_aspect,
+        world_preset=world_preset,
+        concept_metaphors=concept_metaphors,
+        visual_bible=visual_bible,
+        prev_scene_summary=prev_scene_summary,
+        style_slug=style_slug,
+        style_markdown=resolved_md,
+        style_meta=resolved_meta,
+        audio_mode=audio_mode,
+        burn_subtitles=burn_subtitles,
+        instruction=combined_instruction,
+        existing_code=existing_code,
+        prop_library_code=prop_library_code,
+        prop_library_manifest=prop_library_manifest,
+        edit_memory_positive=edit_memory_positive,
+        edit_memory_negative=edit_memory_negative,
+        max_retries=2,
+        work_dir=resolved_work / "refined",
+        llm_config=llm_config,
+        vlm_config=vlm_config,
+        render_client=client,
+        vlm_review_fn=vlm_review_fn,
+    )
+    refined_out["refined"] = True
+    refined_out["vlmAudit"] = audit
+    refined_out["appliedInstruction"] = combined_instruction[:240]
+    refined_out["usageRecords"] = [*audit_usage, *(refined_out.get("usageRecords") or [])]
+    return refined_out

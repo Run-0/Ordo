@@ -49,6 +49,7 @@
 - **工作流与交互参考**：参考 CRAG / RAG（证据分级与早停思想）、Open Canvas（划选局部微调交互）、Ant Design X（思考过程可视化反馈）与公开内容运营工作流分析，均结合本系统业务闭环独立设计实现。
 - **用户级嵌入模型切换与重建交互参考**：调研 Dify（切换确认与后台异步迁移进度/失败单篇重试）、Cherry Studio（`/models` 名称特征筛选嵌入候选 + 强前置验证）与 AnythingLLM（独立 Embedder 偏好区块），未复制第三方源码，结合本系统 `sources` 原文持久与 BM25 混合检索能力独立实现。
 - **代码驱动知识视频视觉与风格体系参考**：调研 `HeyChengC/vibe-knowledge-film`（夜曲/寓言双母版调性、三层视差舞台、80% 纯净画面与底部极简单行电影字幕）、`lemomo-ai/lemo-opuscar`（`DIRECTOR` 镜头语言与长篇 `STYLE.md` 视觉规范解耦）与 `andyhuo520/vibe-knowledge`（知识溯源与渲染期画面质检），未复制第三方源码，结合本系统服务端原生 Skia（`@napi-rs/canvas`）与多租户安全沙箱完全原创实现。
+- **代码视频多轮视觉精修与情景记忆参考**：调研 `showlab/Code2Video`（ICML，Critic 视觉锚点网格辅助 VLM 精确坐标纠偏）、`jwj1342/Paper2Manim`（ManimAgent，EMNLP，正/负双通道情景记忆 $\mathcal{M}^+/\mathcal{M}^-$ 分离用户意图与已验证避坑清单）、`TIGER-AI-Lab/TheoremExplainAgent`（ACL Oral，局部补丁纠错与视觉质检轮次解耦及严重度分级）与 `stackblitz/bolt.new` / `langchain-ai/open-canvas`（默认收起的单行可勾选诊断条与一键续修交互），未复制第三方源码，全部结合 Ordo v2 的 Skia 渲染管线与多租户版本史原创落地实现。
 
 ---
 

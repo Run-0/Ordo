@@ -26,6 +26,10 @@ class StoryboardState(TypedDict, total=False):
     world_preset: str
     concept_metaphors: list[dict[str, Any]]
     skip_concepts: bool
+    direction_hint: str
+    avoid_metaphors: list[str]
+    locked_metaphors: list[dict[str, Any]]
+    regenerate_attempt: int
     one_line_thesis: str
     aha_moment: str
     reference_text: str
@@ -387,21 +391,97 @@ def validate_cinema_storyboard(segments: list[dict[str, Any]]) -> list[str]:
     return errors
 
 
+_CONCEPT_CREATIVE_LENSES: tuple[tuple[str, str], ...] = (
+    ("宏观生活器物与机械机关流", "优先使用日常可见的实体机械、杠杆、钟表齿轮、弹簧轨道、厨房或工坊真实器物，彻底避开微观小圆球/小磁针套路"),
+    ("群体互动与游戏规则类比流", "用多米诺骨牌、拔河绳阵、乐队节拍器、安检通道、弹珠迷宫等“看得见的群体动作与规则”演绎机制"),
+    ("透明实验容器与流体热力剖面流", "用玻璃水槽、沙漏、连通器、气压活塞、色彩扩散分层缸等透明剖面实验装置呈现因果过程"),
+    ("极限尺度反差与建筑电影道具流", "把看不见的机制放大成桥梁承重、铁路道岔、城市管道阀门或剧场聚光灯机关等巨型触感道具"),
+)
+
+
+def _normalize_locked_metaphors(raw_locked: list[dict[str, Any]] | None) -> list[dict[str, Any]]:
+    out: list[dict[str, Any]] = []
+    for item in (raw_locked or [])[:5]:
+        if not isinstance(item, dict):
+            continue
+        concept = str(item.get("concept") or "").strip()[:40]
+        everyday = str(item.get("everydayMetaphor") or "").strip()[:60]
+        anchor = str(item.get("visualAnchor") or "").strip()[:100]
+        why = str(item.get("whyItClicks") or "").strip()[:120]
+        if not concept and not everyday:
+            continue
+        out.append({
+            "concept": concept,
+            "everydayMetaphor": everyday,
+            "visualAnchor": anchor,
+            "whyItClicks": why,
+            "locked": True,
+        })
+    return out
+
+
+def _merge_locked_metaphors(
+    locked: list[dict[str, Any]],
+    generated: list[dict[str, Any]],
+    *,
+    limit: int = 6,
+) -> list[dict[str, Any]]:
+    if not locked:
+        return generated[:limit]
+    merged: list[dict[str, Any]] = [dict(x) for x in locked[:limit]]
+    seen_keys = {
+        (str(x.get("concept") or "").strip().lower(), str(x.get("everydayMetaphor") or "").strip().lower())
+        for x in merged
+    }
+    seen_concepts = {str(x.get("concept") or "").strip().lower() for x in merged if str(x.get("concept") or "").strip()}
+    for item in generated:
+        if len(merged) >= limit:
+            break
+        c_key = str(item.get("concept") or "").strip().lower()
+        m_key = str(item.get("everydayMetaphor") or "").strip().lower()
+        if (c_key, m_key) in seen_keys or (c_key and c_key in seen_concepts):
+            continue
+        merged.append({**item, "locked": False})
+        seen_keys.add((c_key, m_key))
+        if c_key:
+            seen_concepts.add(c_key)
+    return merged
+
+
 def _build_deterministic_concepts(
     *,
     topic: str,
     facts: list[dict[str, Any]],
     style_name: str = "",
     explicit_preset: str = "",
+    regenerate_attempt: int = 0,
+    locked_metaphors: list[dict[str, Any]] | None = None,
+    direction_hint: str = "",
 ) -> dict[str, Any]:
     preset = _infer_world_preset(topic, style_name=style_name, explicit=explicit_preset)
+    locked_norm = _normalize_locked_metaphors(locked_metaphors)
     metaphors: list[dict[str, Any]] = []
-    sample_objects = (
-        ("高尔顿钉板与滚落钢珠", "透明玻璃漏斗、7 层金属菱形钉阵与底部量筒", "单颗钢珠碰钉的偶然性与群体堆积成钟形曲线的必然性一眼可见"),
-        ("精密铜制天平与砝码", "左右悬吊黄铜托盘、指针刻度与逐颗落下的金属砝码", "每次条件变化如何打破平衡并推向新稳态，外行看托盘倾斜瞬间就懂"),
-        ("可折叠白纸与激光刻度尺", "悬浮折叠纸面、发光折痕折线与旁边垂直上升的高度标尺", "纸张每次对折厚度翻倍的视觉冲击比抽象数字直观十倍"),
-        ("透明玻璃水槽与波纹浮标", "横截面水面、匀速下落的石子与扩散叠加的同心波纹", "干扰与共振的叠加规律在水面起伏中自然显现"),
+    object_pools = (
+        (
+            ("高尔顿钉板与滚落钢珠", "透明玻璃漏斗、7 层金属菱形钉阵与底部量筒", "单颗钢珠碰钉的偶然性与群体堆积成钟形曲线的必然性一眼可见"),
+            ("精密铜制天平与砝码", "左右悬吊黄铜托盘、指针刻度与逐颗落下的金属砝码", "每次条件变化如何打破平衡并推向新稳态，外行看托盘倾斜瞬间就懂"),
+            ("可折叠白纸与激光刻度尺", "悬浮折叠纸面、发光折痕折线与旁边垂直上升的高度标尺", "纸张每次对折厚度翻倍的视觉冲击比抽象数字直观十倍"),
+            ("透明玻璃水槽与波纹浮标", "横截面水面、匀速下落的石子与扩散叠加的同心波纹", "干扰与共振的叠加规律在水面起伏中自然显现"),
+        ),
+        (
+            ("钟表铜齿轮与发条摆轮", "咬合渐开线黄铜齿轮、发条卷簧与节拍擒纵叉", "能量如何一级级传递并放大频率，看齿牙啮合与回弹就能秒懂"),
+            ("多米诺木牌与共振节拍器", "环形弧线排列的木牌阵、同频摆动的金属节拍器指针", "微小触发如何引发群体同步连锁反应，视觉节奏一目了然"),
+            ("玻璃连通器与双色液柱", "透明 U 型玻璃管、可调活塞阀门与上升下降的彩液液面", "压力差和能量守恒在液面一升一降间直接可见"),
+            ("木质弹珠轨道与分流闸门", "倾斜木槽、双档翻板道岔与不同颜色的玻璃弹珠流", "筛选机制与反馈回路通过翻板切换直观演出来"),
+        ),
+        (
+            ("透明沙漏与双层筛网", "细颈玻璃沙漏、中层铜丝滤网与粗细分层落下的彩砂", "过滤、累积与阈值突破在砂粒分层堆积中清晰呈现"),
+            ("弹簧振子与共振音叉", "等距悬挂的铜球弹簧列、亮起波纹的金属音叉", "只有频率对上才会剧烈起振，对比静止振子一眼看穿原理"),
+            ("桥梁桁架与滑移重锤", "三角钢梁模型、沿桥面滑动的铸铁重锤与受力变色连杆", "隐藏在内部的结构张力通过连杆明暗变化直观显现"),
+            ("光学三棱镜与可调狭缝", "切面水晶棱镜、黑色遮光狭缝与分束展开的彩色光带", "原本混在一起的成分经过狭缝和棱镜瞬间清晰分离"),
+        ),
     )
+    sample_objects = object_pools[max(0, int(regenerate_attempt or 0)) % len(object_pools)]
     src_facts = facts[:4] if facts else [{"claim": topic}, {"claim": "底层驱动机制"}, {"claim": "边界与收束结论"}]
     for i, f in enumerate(src_facts):
         obj_name, anchor, why = sample_objects[i % len(sample_objects)]
@@ -411,18 +491,21 @@ def _build_deterministic_concepts(
                 "everydayMetaphor": obj_name,
                 "visualAnchor": anchor,
                 "whyItClicks": why,
+                "locked": False,
             }
         )
+    merged_metaphors = _merge_locked_metaphors(locked_norm, metaphors, limit=6)
+    hint_tag = f"（结合方向：{direction_hint.strip()[:28]}）" if direction_hint.strip() else ""
     return {
         "worldPreset": preset,
         "oneLineThesis": f"{topic[:24]}的本质：看得见的日常物理演变",
-        "ahaMoment": f"镜头从{metaphors[0]['everydayMetaphor']}局部特写平滑拉远，全局秩序在无字幕留白中自然浮现",
+        "ahaMoment": f"镜头从{merged_metaphors[0]['everydayMetaphor']}局部特写平滑拉远，全局秩序在无字幕留白中自然浮现",
         "visualBible": (
-            f"采用{'寓言暖纸插画舞台' if preset == 'fable' else '夜曲深邃石板蓝机制空间'}，"
-            f"以「{metaphors[0]['everydayMetaphor']}」为核心物理道具贯穿全片，主体宽占 45%–62%，"
+            f"采用{'寓言暖纸插画舞台' if preset == 'fable' else '夜曲深邃石板蓝机制空间'}{hint_tag}，"
+            f"以「{merged_metaphors[0]['everydayMetaphor']}」为核心物理道具贯穿全片，主体宽占 45%–62%，"
             "通过连续推拉运镜在底部极简单行电影字幕伴随下把规律直接演出来。"
         ),
-        "conceptMetaphors": metaphors,
+        "conceptMetaphors": merged_metaphors,
     }
 
 
@@ -712,6 +795,11 @@ def _run_layer1a_concepts(state: StoryboardState) -> StoryboardState:
     topic = str(state.get("topic") or "未命名选题")
     style_name = str(state.get("style_name") or "").strip()
     explicit_preset = str(state.get("world_preset") or "").strip().lower()
+    direction_hint = str(state.get("direction_hint") or "").strip()[:300]
+    avoid_metaphors = [str(x).strip()[:160] for x in (state.get("avoid_metaphors") or []) if str(x or "").strip()][:16]
+    locked_metaphors = _normalize_locked_metaphors(state.get("locked_metaphors"))
+    regenerate_attempt = max(0, int(state.get("regenerate_attempt") or 0))
+    is_regenerate = regenerate_attempt >= 1 or bool(avoid_metaphors) or bool(direction_hint) or bool(locked_metaphors)
     llm_config = state.get("llm_config")
     usage_records = list(state.get("usage_records") or [])
 
@@ -721,6 +809,9 @@ def _run_layer1a_concepts(state: StoryboardState) -> StoryboardState:
             facts=facts,
             style_name=style_name,
             explicit_preset=explicit_preset,
+            regenerate_attempt=regenerate_attempt,
+            locked_metaphors=locked_metaphors,
+            direction_hint=direction_hint,
         )
         return {
             "world_preset": det["worldPreset"],
@@ -730,6 +821,19 @@ def _run_layer1a_concepts(state: StoryboardState) -> StoryboardState:
             "concept_metaphors": det["conceptMetaphors"],
             "usage_records": usage_records,
         }
+
+    regen_rules = ""
+    creative_lens_block = ""
+    if is_regenerate:
+        lens_name, lens_desc = _CONCEPT_CREATIVE_LENSES[(max(1, regenerate_attempt) - 1) % len(_CONCEPT_CREATIVE_LENSES)]
+        creative_lens_block = f"本轮强制创意视角（第 {max(1, regenerate_attempt)} 次重找）：【{lens_name}】——{lens_desc}。"
+        regen_rules = (
+            "\n\n【重新构思防重复铁律】\n"
+            "- 用户正在点击「重新找形象」寻找全新的视觉表达方案。\n"
+            "- 严禁复述或微调 `avoidMetaphors` 里已否决的核心物体、同义变体或视觉主线（例如已用过磁针/白瓷碗就绝不可换个颜色再给磁针/瓷碗，必须切换完全不同的物理载体与类比世界）。\n"
+            "- 若提供了 `directionHint`，必须将其视为最高优先级创作方向。\n"
+            "- 若提供了 `lockedMetaphors`，必须原样保留这些已锁定卡片（字段内容不变），并围绕它们为其余未锁定概念补全风格统一、绝不重复的新形象，同时重写 `visualBible` 与 `ahaMoment` 使其自然融合。"
+        )
 
     system_prompt = (
         "你是抖音 #Vibe知识大赏（对标《折叠》《运气的形状》）的科普导演兼视觉总策划。\n"
@@ -751,24 +855,41 @@ def _run_layer1a_concepts(state: StoryboardState) -> StoryboardState:
         "}\n\n"
         "选择世界观规则：\n"
         "- nocturne（夜曲）：科学原理、数学概率、底层机制、工程系统（深午夜石板蓝空间 + 连续大幅缩放镜头 + 发光几何与物理模拟）\n"
-        "- fable（寓言）：心理、行为实验、认知偏差、社会故事（暖米白纸感舞台 + 色块插画道具把实验直接演出来）\n\n"
+        "- fable（寓言）：心理、行为实验、认知偏差、社会故事（暖米白纸感舞台 + 色块插画道具把实验直接演出来）\n"
+        "- 若用户输入中指定了 `requiredWorldPreset`，则 `worldPreset` 必须严格遵从该值，不得擅自改回另一套画风。\n\n"
         "硬性门槛：\n"
-        "1. 至少 3-6 个核心概念，每个概念的 everydayMetaphor 必须是叫得出日常名字的具体物体（如钢珠与钉板、氨基酸珠链、鸟巢与假蛋、天平与砝码）。\n"
+        "1. 至少 3-6 个核心概念，每个概念的 everydayMetaphor 必须是叫得出日常名字的具体物理对象（按当前选题自然发明最贴切的机械装置、生活器物、流体容器、乐器/器械或场景道具，绝不套用固定陈词滥调）。\n"
         "2. 严禁出现“卡片”“对比框”“柱状图卡片”“流程图节点”等 PPT 词汇。\n"
+        "3. 矢量造型友好原则：优先挑选几何轮廓清晰、结构辨识度高的实体器物作为核心道具；尽量避免用抽象悬空人手/复杂人体局部充当主角，优先用物理装置本身的运动把原理演出来。\n"
+        f"{regen_rules}\n"
         "仅输出合法 JSON，不要任何解释文字。"
     )
-    user_payload = {
+    user_payload: dict[str, Any] = {
         "topic": topic,
         "preferredStyle": style_name or "无（由导演自动推荐世界观）",
         "facts": facts[:8],
     }
-    concepts_msgs = _fit_messages_to_byte_budget(system_prompt, user_payload, max_bytes=11_200)
+    if explicit_preset in ("nocturne", "fable"):
+        user_payload["requiredWorldPreset"] = explicit_preset
+    if creative_lens_block:
+        user_payload["creativeLens"] = creative_lens_block
+    if direction_hint:
+        user_payload["directionHint"] = direction_hint
+    if avoid_metaphors:
+        user_payload["avoidMetaphors"] = avoid_metaphors
+    if locked_metaphors:
+        user_payload["lockedMetaphors"] = [
+            {k: v for k, v in item.items() if k != "locked"} for item in locked_metaphors
+        ]
+
+    concepts_msgs = _fit_messages_to_byte_budget(system_prompt, user_payload, max_bytes=22_000)
     client = AsyncLlmClient(llm_config)
     try:
         res = asyncio.run(
             client.chat(
                 concepts_msgs,
                 task_label="video_concepts",
+                temperature=0.9 if is_regenerate else None,
             )
         )
     except WorkflowError as exc:
@@ -788,7 +909,10 @@ def _run_layer1a_concepts(state: StoryboardState) -> StoryboardState:
         ) from exc
 
     raw_preset = str(parsed.get("worldPreset") or "").strip().lower()
-    world_preset = raw_preset if raw_preset in ("nocturne", "fable") else _infer_world_preset(topic, style_name, explicit_preset)
+    if explicit_preset in ("nocturne", "fable"):
+        world_preset = explicit_preset
+    else:
+        world_preset = raw_preset if raw_preset in ("nocturne", "fable") else _infer_world_preset(topic, style_name, explicit_preset)
     metaphors_raw = parsed.get("conceptMetaphors") if isinstance(parsed, dict) else []
     metaphors: list[dict[str, Any]] = []
     if isinstance(metaphors_raw, list):
@@ -801,10 +925,21 @@ def _run_layer1a_concepts(state: StoryboardState) -> StoryboardState:
                     "everydayMetaphor": str(m.get("everydayMetaphor") or "")[:60],
                     "visualAnchor": str(m.get("visualAnchor") or "")[:100],
                     "whyItClicks": str(m.get("whyItClicks") or "")[:120],
+                    "locked": False,
                 }
             )
     if not metaphors:
-        metaphors = _build_deterministic_concepts(topic=topic, facts=facts, style_name=style_name)["conceptMetaphors"]
+        metaphors = _build_deterministic_concepts(
+            topic=topic,
+            facts=facts,
+            style_name=style_name,
+            explicit_preset=explicit_preset,
+            regenerate_attempt=regenerate_attempt,
+            locked_metaphors=locked_metaphors,
+            direction_hint=direction_hint,
+        )["conceptMetaphors"]
+    else:
+        metaphors = _merge_locked_metaphors(locked_metaphors, metaphors, limit=6)
 
     return {
         "world_preset": world_preset,
@@ -981,6 +1116,7 @@ def _build_storyboard_graph(rag_retriever: RagRetrieverFn | None = None):
                 "1. \"blank\"（提问、命名、结论故意不画）约占全片句数的 15%-25%。\n"
                 "2. 每一句非 blank 字幕里的核心名词，在 subject 里都能找到对应实体。\n"
                 "3. 严禁出现顶部标题盒、STEP 角标、灰卡片、左右文字对比框。\n"
+                "4. 矢量画面软约束：优先用本片核心物理道具演动作；若剧情需要“互搓双手/人物动作”等生活比喻，请在 subject/verb 中注明“干净平面剪影矢量插画（清晰五指与轮廓）”，避免复杂 3D 透视解剖特写。\n"
                 "仅输出合法 JSON，不要任何解释文字；JSON 字符串值内部严禁使用英文双引号 \"，如需引用请统一用中文「」，严禁出现尾逗号。"
             )
             user_payload = {
@@ -1000,7 +1136,7 @@ def _build_storyboard_graph(rag_retriever: RagRetrieverFn | None = None):
                 messages = _fit_messages_to_byte_budget(
                     system_prompt,
                     user_payload,
-                    max_bytes=11_200,
+                    max_bytes=22_000,
                     extra_suffix=suffix,
                 )
                 try:
@@ -1101,7 +1237,7 @@ def _build_storyboard_graph(rag_retriever: RagRetrieverFn | None = None):
             v2_messages = _fit_messages_to_byte_budget(
                 system_prompt,
                 {"topic": state.get("topic"), "sceneCount": scene_count, "facts": facts},
-                max_bytes=11_200,
+                max_bytes=22_000,
             )
             client = AsyncLlmClient(llm_config)
             try:
@@ -1387,6 +1523,10 @@ def run_concepts_pipeline(
     kb_sources: list[dict[str, Any]] | None = None,
     style_name: str = "",
     world_preset: str = "",
+    direction_hint: str = "",
+    avoid_metaphors: list[str] | None = None,
+    locked_metaphors: list[dict[str, Any]] | None = None,
+    regenerate_attempt: int = 0,
     llm_config: LlmConfig | None = None,
     rag_retriever: RagRetrieverFn | None = None,
 ) -> dict[str, Any]:
@@ -1399,6 +1539,10 @@ def run_concepts_pipeline(
         "kb_sources": kb_sources,
         "style_name": style_name,
         "world_preset": world_preset,
+        "direction_hint": direction_hint,
+        "avoid_metaphors": list(avoid_metaphors or []),
+        "locked_metaphors": list(locked_metaphors or []),
+        "regenerate_attempt": max(0, int(regenerate_attempt or 0)),
         "llm_config": llm_config,
         "usage_records": [],
     }

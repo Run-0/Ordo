@@ -253,6 +253,17 @@ public class AiStreamingService {
             }
         };
 
+        lockService.registerCancelHook(session.lockHandle, () -> {
+            if (terminalHandled.compareAndSet(false, true)) {
+                sendSseErrorAndComplete(emitter, Map.of(
+                        "error", "已停止生成，原稿已保留。",
+                        "code", "USER_CANCELLED",
+                        "status", 499
+                ));
+            }
+            abortCleanup.run();
+        });
+
         emitter.onCompletion(abortCleanup);
         emitter.onTimeout(() -> {
             if (terminalHandled.compareAndSet(false, true)) {

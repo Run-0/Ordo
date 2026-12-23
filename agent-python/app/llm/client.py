@@ -19,7 +19,8 @@ from app.config import settings
 logger = logging.getLogger("ordo.llm")
 
 MAX_REQUEST_BYTES = 12_000
-MAX_VIDEO_CODE_REQUEST_BYTES = 32_000
+MAX_VIDEO_PLAN_REQUEST_BYTES = 24_000
+MAX_VIDEO_CODE_REQUEST_BYTES = 64_000
 MAX_VLM_IMAGE_BYTES = 1_500_000
 MAX_OUTPUT_TOKENS = 1_600
 MAX_VIDEO_PLAN_OUTPUT_TOKENS = 4_096
@@ -29,8 +30,10 @@ MIN_ACCOUNT_BALANCE_CNY = 1.0
 
 def _resolve_max_request_bytes(task_label: str) -> int:
     label = str(task_label or "").strip().lower()
-    if label.startswith("video_scene_code"):
+    if label.startswith(("video_scene_code", "video_prop_library")):
         return MAX_VIDEO_CODE_REQUEST_BYTES
+    if label.startswith(("video_storyboard", "video_concepts", "video_style_compile")):
+        return MAX_VIDEO_PLAN_REQUEST_BYTES
     return MAX_REQUEST_BYTES
 
 _REASONER_RE = re.compile(r"reasoner|r1|qwq|^o[134]", re.IGNORECASE)
@@ -427,6 +430,7 @@ class AsyncLlmClient:
         response_format: dict[str, Any] | None = None,
         task_label: str = "AI 调用",
         max_output_tokens: int | None = None,
+        temperature: float | None = None,
     ) -> LlmChatResult:
         effective_model = (self.config.model or "").strip() or "deepseek-chat"
         is_reasoner = bool(_REASONER_RE.search(effective_model))
@@ -458,6 +462,8 @@ class AsyncLlmClient:
             is_reasoner=is_reasoner,
             base_url=self.clean_base_url,
         )
+        if temperature is not None and not is_reasoner and not thinking_enabled:
+            payload["temperature"] = round(max(0.0, min(1.5, float(temperature))), 2)
 
         # Guardrail verification: immutable caps
         if (effective_max_tokens is not None and payload.get("max_tokens") != effective_max_tokens) or payload["stream"] is not False:

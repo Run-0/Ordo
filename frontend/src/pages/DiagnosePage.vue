@@ -118,6 +118,8 @@
       :elapsed-sec="wb.aiTask.elapsedSec"
       :recovered="wb.aiTask.recovered"
       :model-label="wb.activeModelLabel.value"
+      :cancelling="wb.aiTask.cancelling"
+      @cancel="wb.cancelActiveAiTask()"
     />
 
     <!-- 诊断结果展示区（极简 3 段式：结论 → 行动落地 → 下篇选题） -->

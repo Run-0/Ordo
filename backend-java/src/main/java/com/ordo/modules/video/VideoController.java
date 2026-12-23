@@ -153,6 +153,24 @@ public class VideoController {
         return videoService.generateStoryboard(principal.userId(), projectId, body);
     }
 
+    @PostMapping("/api/video/projects/{id}/props/regenerate")
+    public Map<String, Object> regenerateProjectProps(
+            @AuthenticationPrincipal AuthPrincipal principal,
+            @PathVariable("id") String projectId,
+            @RequestBody(required = false) Map<String, Object> body
+    ) {
+        return videoService.regenerateProjectProps(principal.userId(), projectId, body);
+    }
+
+    @PostMapping("/api/video/projects/{id}/props/sync-scenes")
+    public Map<String, Object> syncPropsToScenes(
+            @AuthenticationPrincipal AuthPrincipal principal,
+            @PathVariable("id") String projectId,
+            @RequestBody(required = false) Map<String, Object> body
+    ) {
+        return videoService.syncPropsToScenes(principal.userId(), projectId, body);
+    }
+
     @PostMapping("/api/video/projects/{id}/sample-approve")
     public Map<String, Object> approveSample(
             @AuthenticationPrincipal AuthPrincipal principal,
@@ -208,9 +226,45 @@ public class VideoController {
     @PostMapping("/api/video/scenes/{sceneId}/rollback")
     public Map<String, Object> rollbackSceneCode(
             @AuthenticationPrincipal AuthPrincipal principal,
+            @PathVariable("sceneId") String sceneId,
+            @RequestBody(required = false) Map<String, Object> body
+    ) {
+        return videoService.rollbackSceneCode(principal.userId(), sceneId, body);
+    }
+
+    @PostMapping("/api/video/scenes/{sceneId}/versions/delete")
+    public Map<String, Object> deleteSceneVersion(
+            @AuthenticationPrincipal AuthPrincipal principal,
+            @PathVariable("sceneId") String sceneId,
+            @RequestBody(required = false) Map<String, Object> body
+    ) {
+        return videoService.deleteSceneVersion(principal.userId(), sceneId, body);
+    }
+
+    @PostMapping("/api/video/scenes/{sceneId}/preview-only")
+    public Map<String, Object> previewSceneOnly(
+            @AuthenticationPrincipal AuthPrincipal principal,
+            @PathVariable("sceneId") String sceneId,
+            @RequestBody(required = false) Map<String, Object> body
+    ) {
+        return videoService.previewSceneOnly(principal.userId(), sceneId, body);
+    }
+
+    @PostMapping("/api/video/scenes/{sceneId}/vlm-refine")
+    public Map<String, Object> vlmRefineScene(
+            @AuthenticationPrincipal AuthPrincipal principal,
+            @PathVariable("sceneId") String sceneId,
+            @RequestBody(required = false) Map<String, Object> body
+    ) {
+        return videoService.vlmRefineScene(principal.userId(), sceneId, body);
+    }
+
+    @PostMapping("/api/video/scenes/{sceneId}/dismiss-qc")
+    public Map<String, Object> dismissSceneQc(
+            @AuthenticationPrincipal AuthPrincipal principal,
             @PathVariable("sceneId") String sceneId
     ) {
-        return videoService.rollbackSceneCode(principal.userId(), sceneId);
+        return videoService.dismissSceneQcWarning(principal.userId(), sceneId);
     }
 
     @PostMapping("/api/video/projects/{id}/render")
@@ -228,6 +282,14 @@ public class VideoController {
             @PathVariable("jobId") String jobId
     ) {
         return Map.of("ok", true, "job", videoService.getJobSnapshot(principal.userId(), jobId));
+    }
+
+    @PostMapping("/api/video/jobs/{jobId}/cancel")
+    public Map<String, Object> cancelJob(
+            @AuthenticationPrincipal AuthPrincipal principal,
+            @PathVariable("jobId") String jobId
+    ) {
+        return videoService.cancelJob(principal.userId(), jobId);
     }
 
     @GetMapping(value = "/api/video/jobs/{jobId}/stream", produces = MediaType.TEXT_EVENT_STREAM_VALUE)

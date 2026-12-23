@@ -2,9 +2,9 @@
   <section id="page-video" class="vp-page" aria-labelledby="video-title">
     <h1 id="video-title" class="sr-only" tabindex="-1">{{ wb.l('视频制作', 'Video Studio') }}</h1>
 
-    <!-- 顶栏：项目管理 + 主模型 / 审片视觉模型 / 风格 / 导出 -->
+    <!-- 顶栏：极简单行（项目管理 + 设置抽屉 + 导出） -->
     <header class="vp-topbar ios-card">
-      <div class="vp-topbar-group">
+      <div class="vp-topbar-group vp-topbar-left">
         <n-select
           id="video-project-select"
           :value="activeProjectId"
@@ -19,49 +19,18 @@
         <n-button id="video-new-project-btn" size="small" secondary :disabled="busy" @click="startNewProject">
           {{ wb.l('新建', 'New') }}
         </n-button>
-        <n-button
-          v-if="activeProject"
-          size="small"
-          quaternary
-          type="error"
-          :disabled="busy"
-          @click="runDeleteActiveProject"
-        >
-          删除
-        </n-button>
       </div>
 
-      <div class="vp-topbar-group">
-        <ModelSelector id="video-model-selector" :wb="wb" />
-        <n-select
-          id="video-vlm-selector"
-          v-model:value="selectedVlmKey"
-          size="small"
-          class="vp-select-vlm"
-          :options="vlmSelectOptions"
-          :consistent-menu-width="false"
-          :disabled="busy"
-          placeholder="审片模型(可选)"
-        />
-        <n-select
-          v-if="activeProject"
-          :value="activeProject.styleId || ''"
-          size="small"
-          class="vp-select-style-top"
-          :options="styleSelectOptions"
-          :disabled="busy"
-          @update:value="runSwitchProjectStyle"
-        />
+      <div class="vp-topbar-group vp-topbar-right">
         <n-button
-          v-if="activeProject"
-          id="video-local-storyboard-btn"
+          id="video-settings-drawer-btn"
           size="small"
           secondary
-          :loading="busyAction === 'storyboard'"
           :disabled="busy"
-          @click="handleStoryboardAction"
+          @click="settingsDrawerOpen = true"
         >
-          {{ wb.l('重新分镜', 'Re-split') }}
+          <span>生成设置</span>
+          <span v-if="activeStyleName" class="vp-btn-meta">{{ activeStyleName }}</span>
         </n-button>
         <n-button-group size="small">
           <n-button
@@ -95,19 +64,51 @@
       </div>
     </header>
 
-    <p v-if="errorMsg" id="video-error" class="vp-error-bar" role="alert">
-      <span>{{ errorMsg }}</span>
-      <button type="button" class="vp-icon-close" @click="errorMsg = ''">×</button>
-    </p>
+    <div v-if="errorMsg" id="video-error" class="vp-error-bar" role="alert">
+      <div class="vp-error-main">
+        <span class="vp-error-text">{{ errorMsg }}</span>
+        <div v-if="errorRecoveryActions.length" class="vp-recovery-actions">
+          <n-button
+            v-for="act in errorRecoveryActions"
+            :key="act.key"
+            size="tiny"
+            :type="act.primary ? 'primary' : 'default'"
+            secondary
+            :disabled="busy"
+            @click="runRecoveryAction(act.key)"
+          >
+            {{ act.label }}
+          </n-button>
+        </div>
+      </div>
+      <button type="button" class="vp-icon-close" @click="clearErrorState">×</button>
+    </div>
 
-    <!-- 实时异步任务进度条（SSE 推送） -->
+    <!-- 实时任务进度条（覆盖异步 SSE 与同步 LLM 请求，统一支持停止生成） -->
     <div v-if="jobProgress.active" id="video-progress-bar" class="vp-progress-bar ios-card" role="status" aria-live="polite">
       <div class="vp-progress-top">
         <span class="vp-progress-msg">{{ jobProgress.message }}</span>
-        <strong class="vp-progress-pct">{{ jobProgress.percent }}%</strong>
+        <div class="vp-progress-right">
+          <strong v-if="!jobProgress.indeterminate" class="vp-progress-pct">{{ jobProgress.percent }}%</strong>
+          <n-button
+            id="video-stop-btn"
+            size="tiny"
+            type="error"
+            secondary
+            :loading="jobProgress.cancelling"
+            :disabled="jobProgress.cancelling"
+            @click="stopActiveVideoTask"
+          >
+            {{ jobProgress.cancelling ? '停止中…' : '停止生成' }}
+          </n-button>
+        </div>
       </div>
       <div class="vp-progress-track">
-        <div class="vp-progress-fill" :style="{ width: `${jobProgress.percent}%` }" />
+        <div
+          class="vp-progress-fill"
+          :class="{ indeterminate: jobProgress.indeterminate }"
+          :style="jobProgress.indeterminate ? undefined : { width: `${jobProgress.percent}%` }"
+        />
       </div>
     </div>
 
@@ -284,52 +285,51 @@
       </div>
     </div>
 
-    <!-- 已有项目：4 步导演条 + 动态工作台 -->
+    <!-- 已有项目：轻量 4 步导演条 + 动态工作台 -->
     <template v-else>
-      <nav v-if="isLandscapeCinema" class="vp-stepper ios-card" aria-label="四步导演流">
-        <button
-          type="button"
-          class="vp-step-item"
-          :class="{ active: studioStep === 'concepts', done: conceptMetaphorsDraft.length > 0 }"
-          @click="studioStep = 'concepts'"
-        >
-          <span class="vp-step-num">1</span>
-          <span>找具象形象</span>
-        </button>
-        <span class="vp-step-sep">→</span>
-        <button
-          type="button"
-          class="vp-step-item"
-          :class="{ active: studioStep === 'storyboard', done: scenes.length > 0 && studioStep !== 'storyboard' }"
-          :disabled="scenes.length === 0"
-          @click="focusStoryboardStep"
-        >
-          <span class="vp-step-num">2</span>
-          <span>段落分镜 ({{ scenes.length }})</span>
-        </button>
-        <span class="vp-step-sep">→</span>
-        <button
-          type="button"
-          class="vp-step-item"
-          :class="{ active: studioStep === 'sample', done: activeProject.sampleApproved }"
-          :disabled="scenes.length === 0"
-          @click="focusFirstSample"
-        >
-          <span class="vp-step-num">3</span>
-          <span>30s 样片验收</span>
-        </button>
-        <span class="vp-step-sep">→</span>
-        <button
-          type="button"
-          class="vp-step-item"
-          :class="{ active: studioStep === 'export', done: Boolean(activeProject.outputVideoUrl) }"
-          :disabled="scenes.length === 0"
-          @click="openFullPreviewTab"
-        >
-          <span class="vp-step-num">4</span>
-          <span>全片与导出</span>
-        </button>
-      </nav>
+      <div v-if="isLandscapeCinema" class="vp-stepper-wrap">
+        <nav class="vp-stepper" aria-label="制作流程">
+          <button
+            type="button"
+            class="vp-step-item"
+            :class="{ active: studioStep === 'concepts', done: conceptMetaphorsDraft.length > 0 }"
+            @click="studioStep = 'concepts'"
+          >
+            <span v-if="conceptMetaphorsDraft.length > 0 && studioStep !== 'concepts'" class="vp-step-dot" aria-hidden="true" />
+            <span>找具象形象</span>
+          </button>
+          <button
+            type="button"
+            class="vp-step-item"
+            :class="{ active: studioStep === 'storyboard', done: scenes.length > 0 && studioStep !== 'storyboard' }"
+            :disabled="scenes.length === 0"
+            @click="focusStoryboardStep"
+          >
+            <span v-if="scenes.length > 0 && studioStep !== 'storyboard'" class="vp-step-dot" aria-hidden="true" />
+            <span>段落分镜 ({{ scenes.length }})</span>
+          </button>
+          <button
+            type="button"
+            class="vp-step-item"
+            :class="{ active: studioStep === 'sample', done: activeProject.sampleApproved }"
+            :disabled="scenes.length === 0"
+            @click="focusFirstSample"
+          >
+            <span v-if="activeProject.sampleApproved && studioStep !== 'sample'" class="vp-step-dot" aria-hidden="true" />
+            <span>30s 样片验收</span>
+          </button>
+          <button
+            type="button"
+            class="vp-step-item"
+            :class="{ active: studioStep === 'export', done: Boolean(activeProject.outputVideoUrl) }"
+            :disabled="scenes.length === 0"
+            @click="openFullPreviewTab"
+          >
+            <span v-if="activeProject.outputVideoUrl && studioStep !== 'export'" class="vp-step-dot" aria-hidden="true" />
+            <span>全片与导出</span>
+          </button>
+        </nav>
+      </div>
 
       <!-- Step 1 视图：概念与日常具象形象确认/编辑 -->
       <div v-if="isLandscapeCinema && (studioStep === 'concepts' || scenes.length === 0)" class="vp-concepts-panel ios-card">
@@ -346,7 +346,7 @@
               :options="worldPresetOptions"
               :disabled="busy"
             />
-            <n-button size="small" secondary :loading="busyAction === 'concepts'" :disabled="busy" @click="runGenerateConcepts">
+            <n-button id="video-regen-concepts-btn" size="small" secondary :loading="busyAction === 'concepts'" :disabled="busy" @click="runGenerateConcepts">
               重新找形象
             </n-button>
             <n-button size="small" secondary :loading="busyAction === 'save_concepts'" :disabled="busy" @click="runSaveConcepts">
@@ -365,6 +365,40 @@
           </div>
         </div>
 
+        <div class="vp-concepts-regen-bar">
+          <n-input
+            id="video-concepts-direction-input"
+            v-model:value="conceptsDirectionHint"
+            size="small"
+            clearable
+            :disabled="busy"
+            placeholder="可选：告诉 AI 想要什么新脑洞（如「不要磁针，换成厨房/机械/日常排队类比」）；留空点「重新找形象」也会自动避开前几版"
+            @keyup.enter="runGenerateConcepts"
+          />
+          <span v-if="lockedConceptCount > 0" class="vp-concepts-lock-pill">
+            已锁定 {{ lockedConceptCount }} 张卡片（重找时保留）
+          </span>
+        </div>
+
+        <div v-if="conceptHistoryList.length > 0" id="video-concepts-history-bar" class="vp-concepts-history-bar">
+          <span class="vp-concepts-history-label">形象方案版本：</span>
+          <span class="vp-concepts-ver-pill active">当前 v{{ currentConceptVersion }}</span>
+          <button
+            v-for="(hist, hIdx) in conceptHistoryList"
+            :key="`${hist.version}-${hIdx}`"
+            type="button"
+            class="vp-concepts-ver-pill"
+            :disabled="busy"
+            :title="hist.visualBible || '点击切回此版方案'"
+            @click="restoreConceptHistory(hIdx)"
+          >
+            切回 v{{ hist.version || (hIdx + 1) }}
+            <span v-if="hist.conceptMetaphors?.[0]?.everydayMetaphor" class="vp-concepts-ver-preview">
+              · {{ String(hist.conceptMetaphors[0].everydayMetaphor).slice(0, 12) }}
+            </span>
+          </button>
+        </div>
+
         <div class="vp-concepts-bible-row">
           <div class="vp-field">
             <label>视觉圣经（贯通全片的核心道具与演进主线）</label>
@@ -376,10 +410,26 @@
         </div>
 
         <div class="vp-metaphor-grid">
-          <article v-for="(item, idx) in conceptMetaphorsDraft" :key="idx" class="vp-metaphor-card">
+          <article
+            v-for="(item, idx) in conceptMetaphorsDraft"
+            :key="idx"
+            class="vp-metaphor-card"
+            :class="{ locked: Boolean(item.locked) }"
+          >
             <div class="vp-metaphor-head">
               <span class="vp-scene-idx">#{{ idx + 1 }}</span>
-              <n-button text size="tiny" type="error" :disabled="busy" @click="removeMetaphor(idx)">删除</n-button>
+              <div class="vp-metaphor-head-ops">
+                <button
+                  type="button"
+                  class="vp-metaphor-lock-btn"
+                  :class="{ active: Boolean(item.locked) }"
+                  :disabled="busy"
+                  @click="item.locked = !item.locked"
+                >
+                  {{ item.locked ? '已锁定' : '锁定保留' }}
+                </button>
+                <n-button text size="tiny" type="error" :disabled="busy" @click="removeMetaphor(idx)">删除</n-button>
+              </div>
             </div>
             <div class="vp-field">
               <label>抽象概念</label>
@@ -402,389 +452,1146 @@
         </div>
       </div>
 
-      <!-- Steps 2–4 主工作台：三栏结构 -->
-      <div v-else class="vp-studio-grid" :class="{ 'vp-studio-wide': isLandscapeCinema }">
-        <!-- 左栏：连续段落分镜列表 -->
-        <aside class="vp-pane ios-card">
-          <div class="vp-pane-head">
-            <strong>{{ isLandscapeCinema ? `段落 (${scenes.length})` : `分镜 (${scenes.length})` }}</strong>
-            <div class="vp-pane-head-ops">
-              <n-button
-                v-if="isLandscapeCinema && !activeProject.sampleApproved && scenes.length > 1 && !firstSceneHasPreview"
-                id="video-gen-sample-btn"
-                size="tiny"
-                type="primary"
-                :loading="busyAction === 'gen_sample'"
-                :disabled="busy"
-                @click="runGenerateFirstSample"
-              >
-                先出第 1 段样片
-              </n-button>
-              <n-button
-                v-else-if="isLandscapeCinema && !activeProject.sampleApproved && scenes.length > 1 && firstSceneHasPreview"
-                id="video-approve-sample-btn"
-                size="tiny"
-                type="primary"
-                :loading="busyAction === 'gen_all'"
-                :disabled="busy"
-                @click="approveAndGenerateAll"
-              >
-                放行生成全片
-              </n-button>
-              <n-button
-                v-else
-                id="video-gen-all-scenes-btn"
-                size="tiny"
-                type="primary"
-                secondary
-                :loading="busyAction === 'gen_all'"
-                :disabled="busy || !scenes.length"
-                @click="runGenerateAllScenes"
-              >
-                生成全部画面
-              </n-button>
-            </div>
-          </div>
-
-          <div v-if="activeVisualBible" class="vp-visual-bible">
-            <strong>{{ activeProject.worldPreset === 'fable' ? '寓言暖纸' : '夜曲深空' }} · 视觉主线：</strong>{{ activeVisualBible }}
-          </div>
-
-          <div id="video-scenes-list" class="vp-scenes-scroll">
-            <article
+      <!-- Steps 2–4 主工作台：顶部段落切换条 + 左右双宽栏 -->
+      <div v-else class="vp-studio-shell">
+        <!-- 顶部横向段落切换条（替代原左栏） -->
+        <div class="vp-scene-bar ios-card">
+          <div id="video-scenes-list" class="vp-scene-strip" role="tablist" aria-label="视频段落列表">
+            <button
               v-for="scene in scenes"
               :key="scene.id"
-              class="vp-scene-card"
+              type="button"
+              role="tab"
+              :aria-selected="activeSceneId === scene.id"
+              class="vp-scene-pill"
               :class="{ active: activeSceneId === scene.id, warn: scene.status === 'QC_WARN' }"
               @click="activeSceneId = scene.id"
             >
-              <div class="vp-scene-head">
-                <span class="vp-scene-idx">#{{ scene.sceneOrder }}</span>
-                <span v-if="isLandscapeCinema && scene.sceneOrder === 1" class="vp-shot-pill">30s 样片</span>
-                <span v-else-if="scene.shotType" class="vp-shot-pill">{{ formatShotType(scene.shotType) }}</span>
-                <span class="vp-status-pill" :class="'st-' + (scene.status || 'DRAFT').toLowerCase()">
-                  {{ formatSceneStatus(scene.status) }}
-                </span>
-                <span class="vp-scene-dur">{{ Number(scene.durationSec || 4).toFixed(1) }}s</span>
-              </div>
-              <div class="vp-scene-kw">{{ scene.keyword || scene.badge }}</div>
-              <p class="vp-scene-nar">{{ scene.narration }}</p>
-              <div class="vp-scene-tags">
-                <span v-if="Array.isArray(scene.subtitles) && scene.subtitles.length" class="vp-mini-tag">
-                  {{ scene.subtitles.length }} 句字幕
-                </span>
-                <span v-if="scene.factVerificationTag" class="vp-mini-tag">{{ scene.factVerificationTag }}</span>
-                <span v-if="scene.citation && scene.citation !== scene.factVerificationTag" class="vp-mini-tag">{{ scene.citation }}</span>
-              </div>
-            </article>
-          </div>
-        </aside>
-
-        <!-- 中栏：16:9 宽屏 / 9:16 竖屏预览舞台 + 6 帧双接触表 + 样片门禁条 -->
-        <section class="vp-pane ios-card">
-          <div class="vp-pane-head">
-            <strong>
-              {{
-                previewTab === 'full'
-                  ? (activeProject.outputVideoUrl ? '整片成片 (1080p)' : '整片预览 (30fps)')
-                  : (activeScene ? `第 ${activeScene.sceneOrder} ${isLandscapeCinema ? '段' : '幕'}` : '预览')
-              }}
-            </strong>
-            <div class="vp-pane-head-ops">
-              <n-button
-                v-if="previewTab === 'full' && allScenesHavePreview"
-                size="tiny"
-                secondary
-                :loading="busyAction === 'preview_full'"
-                :disabled="busy"
-                @click="runBuildFullPreview"
-              >
-                刷新整片
-              </n-button>
-              <n-select
-                v-model:value="previewTab"
-                size="tiny"
-                style="width: 112px;"
-                :options="previewTabOptions"
+              <span class="vp-scene-pill-idx">#{{ scene.sceneOrder }}</span>
+              <span class="vp-scene-pill-title">{{ scene.keyword || scene.badge || `第 ${scene.sceneOrder} 段` }}</span>
+              <span class="vp-scene-pill-dur">{{ Number(scene.durationSec || 4).toFixed(1) }}s</span>
+              <span
+                class="vp-status-dot"
+                :class="'st-' + (scene.status || 'DRAFT').toLowerCase()"
+                :title="formatSceneStatus(scene.status)"
               />
-            </div>
+              <span v-if="isLandscapeCinema && scene.sceneOrder === 1 && !activeProject.sampleApproved" class="vp-shot-pill">
+                样片
+              </span>
+            </button>
           </div>
 
-          <div class="vp-stage-wrap">
-            <div :class="isLandscapeCinema ? 'vp-cinema-frame' : 'vp-phone-frame'">
-              <video
-                v-if="previewTab === 'full' && fullPreviewVideoUrl"
-                :key="fullPreviewVideoUrl"
-                :src="fullPreviewVideoUrl"
-                controls
-                playsinline
-                class="vp-video-el"
-              />
-              <div v-else-if="previewTab === 'full'" class="vp-stage-empty">
+          <div class="vp-scene-bar-ops">
+            <n-button
+              v-if="activeVisualBible"
+              size="tiny"
+              quaternary
+              @click="visualBibleExpanded = !visualBibleExpanded"
+            >
+              视觉主线 {{ visualBibleExpanded ? '▴' : '▾' }}
+            </n-button>
+            <n-button
+              v-if="isLandscapeCinema && !activeProject.sampleApproved && scenes.length > 1 && !firstSceneHasPreview"
+              id="video-gen-sample-btn"
+              size="small"
+              type="primary"
+              :loading="busyAction === 'gen_sample'"
+              :disabled="busy"
+              @click="runGenerateFirstSample"
+            >
+              先出第 1 段样片
+            </n-button>
+            <n-button
+              v-else-if="isLandscapeCinema && !activeProject.sampleApproved && scenes.length > 1 && firstSceneHasPreview"
+              id="video-approve-sample-btn"
+              size="small"
+              type="primary"
+              :loading="busyAction === 'gen_all'"
+              :disabled="busy"
+              @click="approveAndGenerateAll"
+            >
+              画风满意，生成全片
+            </n-button>
+            <n-button
+              v-else
+              id="video-gen-all-scenes-btn"
+              size="small"
+              type="primary"
+              secondary
+              :loading="busyAction === 'gen_all'"
+              :disabled="busy || !scenes.length"
+              @click="runGenerateAllScenes"
+            >
+              生成全部画面
+            </n-button>
+          </div>
+        </div>
+
+        <!-- 可折叠视觉主线说明 -->
+        <div v-if="activeVisualBible && visualBibleExpanded" class="vp-visual-bible-drawer ios-card">
+          <div class="vp-visual-bible-text">
+            <strong>{{ activeProject.worldPreset === 'fable' ? '寓言暖纸' : '夜曲深空' }} · 视觉主线：</strong>
+            <span>{{ activeVisualBible }}</span>
+          </div>
+          <button type="button" class="vp-icon-close" aria-label="收起视觉主线" @click="visualBibleExpanded = false">×</button>
+        </div>
+
+        <!-- 道具重绘后的旧段落智能同步提示条 -->
+        <div v-if="propSyncUnlinkedScenes.length" id="video-props-sync-bar" class="vp-props-sync-bar ios-card">
+          <div class="vp-props-sync-text">
+            <strong>新道具已就绪：</strong>
+            <span>
+              有 {{ propSyncUnlinkedScenes.length }} 个旧段落（{{ propSyncUnlinkedScenes.map((s) => `第 ${s.sceneOrder} 段`).join('、') }}）尚未接入 <code>lib.props</code>，重绘道具不会自动改动旧画法。
+            </span>
+          </div>
+          <div class="vp-props-sync-ops">
+            <n-button
+              id="video-sync-props-scenes-btn"
+              size="tiny"
+              type="primary"
+              :loading="busyAction === 'sync_props'"
+              :disabled="busy"
+              @click="runSyncPropsToScenes()"
+            >
+              用新道具接入并重绘旧段落 ({{ propSyncUnlinkedScenes.length }} 段)
+            </n-button>
+            <button type="button" class="vp-icon-close" aria-label="关闭同步提示" @click="propSyncUnlinkedScenes = []">×</button>
+          </div>
+        </div>
+
+        <!-- 左右双宽栏主体 -->
+        <div class="vp-studio-dual">
+          <!-- 左宽栏：大预览舞台（单段视频 / 6 帧抽查 / 整片预览） -->
+          <section class="vp-pane vp-stage-pane ios-card">
+            <div class="vp-pane-head">
+              <div class="vp-stage-title-group">
+                <strong>
+                  {{
+                    previewTab === 'full'
+                      ? (activeProject.outputVideoUrl ? '整片成片 (1080p)' : '整片预览 (30fps)')
+                      : (activeScene
+                        ? `第 ${activeScene.sceneOrder} ${isLandscapeCinema ? '段' : '幕'} · ${activeScene.keyword || activeScene.badge || ''}`
+                        : '预览')
+                  }}
+                </strong>
+                <span v-if="previewTab !== 'full' && activeScene" class="vp-status-pill" :class="'st-' + (activeScene.status || 'DRAFT').toLowerCase()">
+                  {{ formatSceneStatus(activeScene.status) }}
+                </span>
+                <span v-if="previewTab !== 'full' && activePreviewSnapshot" class="vp-mini-tag vp-tag-hist-view">
+                  浏览历史 v{{ activePreviewSnapshot.codeVersion ?? ((previewingHistoryIndex ?? 0) + 1) }}
+                </span>
+                <span v-else-if="previewTab !== 'full' && activeScene?.codeVersion > 1" class="vp-mini-tag">
+                  v{{ activeScene.codeVersion }}
+                </span>
+              </div>
+
+              <div class="vp-pane-head-ops">
                 <n-button
-                  v-if="allScenesHavePreview"
-                  id="video-build-full-preview-btn"
-                  size="small"
-                  type="primary"
+                  v-if="previewTab === 'full' && allScenesHavePreview"
+                  size="tiny"
+                  secondary
                   :loading="busyAction === 'preview_full'"
                   :disabled="busy"
                   @click="runBuildFullPreview"
                 >
-                  拼接整片预览
+                  刷新整片
                 </n-button>
                 <n-button
-                  v-else-if="isLandscapeCinema && !activeProject.sampleApproved && scenes.length > 1"
-                  size="small"
+                  v-if="activeScene?.codeContent && previewTab !== 'full'"
+                  id="video-vlm-refine-btn"
+                  size="tiny"
+                  secondary
                   type="primary"
-                  :loading="busyAction === 'gen_sample'"
+                  :loading="busyAction === 'vlm_refine'"
                   :disabled="busy"
-                  @click="runGenerateFirstSample"
+                  @click="openVlmRefineModal"
                 >
-                  先生成第 1 段样片验收
+                  VLM 看图精修
                 </n-button>
-                <n-button
-                  v-else
-                  size="small"
-                  type="primary"
-                  :loading="busyAction === 'gen_all'"
-                  :disabled="busy || !scenes.length"
-                  @click="runGenerateAllScenes"
-                >
-                  生成全部并预览整片
-                </n-button>
-              </div>
-              <video
-                v-else-if="activeScene?.previewClipUrl"
-                ref="sceneVideoRef"
-                :key="activeScene.previewClipUrl + '_' + activeScene.codeVersion + '_' + (activeScene.updatedAt || '')"
-                :src="activeScene.previewClipUrl"
-                controls
-                playsinline
-                class="vp-video-el"
-                @loadedmetadata="onSceneVideoLoaded"
-              />
-              <div v-else class="vp-stage-empty">
-                <n-button
-                  size="small"
-                  type="primary"
-                  :loading="busyAction === 'scene_code' || busyAction === 'gen_sample'"
-                  :disabled="!activeScene || busy"
-                  @click="runRegenerateSceneCode(false)"
-                >
-                  {{ isLandscapeCinema && activeScene?.sceneOrder === 1 ? '生成第 1 段 30 秒样片' : '生成本段预览' }}
-                </n-button>
-              </div>
-            </div>
-
-            <!-- 30 秒样片门禁确认条 -->
-            <div
-              v-if="previewTab === 'scene' && isLandscapeCinema && !activeProject.sampleApproved && scenes.length > 1 && firstSceneHasPreview"
-              class="vp-sample-gate-bar"
-            >
-              <span>第 1 段样片已出，满意后放行生成剩余 {{ scenes.length - 1 }} 段（不满意可在右侧输入修改指令重绘）</span>
-              <n-button
-                type="primary"
-                size="small"
-                :loading="busyAction === 'gen_all'"
-                :disabled="busy"
-                @click="approveAndGenerateAll"
-              >
-                画风满意，生成全片
-              </n-button>
-            </div>
-
-            <!-- 6 帧 3x2 接触表预览（含字幕 / 无字幕盲测切换） -->
-            <div
-              v-if="previewTab === 'scene' && (activeScene?.contactSheetUrl || activeScene?.blindContactSheetUrl)"
-              class="vp-sheet-box"
-            >
-              <div class="vp-sheet-head">
-                <strong>6 帧关键帧抽查（3×2）</strong>
-                <div class="vp-sheet-tabs">
+                <div class="vp-seg-tabs" role="tablist" aria-label="预览模式切换">
                   <button
                     type="button"
-                    class="vp-sheet-tab"
-                    :class="{ active: sheetViewMode === 'subtitled' }"
-                    @click="sheetViewMode = 'subtitled'"
+                    role="tab"
+                    :aria-selected="previewTab === 'scene'"
+                    class="vp-seg-tab"
+                    :class="{ active: previewTab === 'scene' }"
+                    @click="previewTab = 'scene'"
                   >
-                    含字幕版
+                    {{ isLandscapeCinema ? '单段视频' : '单幕视频' }}
                   </button>
                   <button
-                    v-if="activeScene?.blindContactSheetUrl"
+                    v-if="hasContactSheet"
                     type="button"
-                    class="vp-sheet-tab"
-                    :class="{ active: sheetViewMode === 'blind' }"
-                    @click="sheetViewMode = 'blind'"
+                    role="tab"
+                    :aria-selected="previewTab === 'sheet'"
+                    class="vp-seg-tab"
+                    :class="{ active: previewTab === 'sheet' }"
+                    @click="previewTab = 'sheet'"
                   >
-                    无字幕盲测版
+                    6 帧抽查
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    :aria-selected="previewTab === 'full'"
+                    class="vp-seg-tab"
+                    :class="{ active: previewTab === 'full' }"
+                    @click="previewTab = 'full'"
+                  >
+                    整片预览
                   </button>
                 </div>
               </div>
-              <a
-                :href="sheetViewMode === 'blind' && activeScene?.blindContactSheetUrl ? activeScene.blindContactSheetUrl : activeScene.contactSheetUrl"
-                target="_blank"
-                rel="noopener"
-              >
-                <img
-                  :src="sheetViewMode === 'blind' && activeScene?.blindContactSheetUrl ? activeScene.blindContactSheetUrl : activeScene.contactSheetUrl"
-                  alt="6 帧关键帧拼图"
-                  class="vp-sheet-img"
-                />
-              </a>
             </div>
 
-            <!-- 兼容旧 V2 9:16 项目的 3 帧缩略图 -->
-            <div
-              v-else-if="previewTab === 'scene' && activeScene?.previewFrames?.length"
-              class="vp-kf-strip"
-            >
-              <img
-                v-for="(url, kidx) in activeScene.previewFrames"
-                :key="url"
-                :src="url"
-                :alt="'关键帧 ' + (kidx + 1)"
-                class="vp-kf-thumb"
-              />
+            <div class="vp-stage-wrap">
+              <!-- 历史版本只读预览提示条（点击版本线中任意历史版本即可直接看视频，不覆盖当前生效版） -->
+              <div v-if="previewTab !== 'full' && activePreviewSnapshot" id="video-history-preview-banner" class="vp-history-preview-banner">
+                <div class="vp-history-preview-text">
+                  <strong>正在只读浏览历史版本 v{{ activePreviewSnapshot.codeVersion ?? ((previewingHistoryIndex ?? 0) + 1) }}</strong>
+                  <span>（未覆盖当前生效版 v{{ activeScene?.codeVersion || 1 }}）· {{ activePreviewSnapshot.instruction || '初版生成' }}</span>
+                </div>
+                <div class="vp-history-preview-ops">
+                  <n-button id="video-exit-history-preview-btn" size="tiny" secondary @click="previewingHistoryIndex = null">
+                    回到当前版 v{{ activeScene?.codeVersion || 1 }}
+                  </n-button>
+                  <n-button
+                    id="video-apply-history-preview-btn"
+                    size="tiny"
+                    type="primary"
+                    :loading="busyAction === 'rollback'"
+                    :disabled="busy"
+                    @click="runRollbackSceneCode(activePreviewSnapshot.historyIndex ?? previewingHistoryIndex)"
+                  >
+                    设为当前生效版
+                  </n-button>
+                </div>
+              </div>
+
+              <!-- Tab: 单段视频 / 整片预览 -->
+              <template v-if="previewTab === 'scene' || previewTab === 'full'">
+                <div :class="isLandscapeCinema ? 'vp-cinema-frame' : 'vp-phone-frame'">
+                  <video
+                    v-if="previewTab === 'full' && fullPreviewVideoUrl"
+                    :key="fullPreviewVideoUrl"
+                    :src="fullPreviewVideoUrl"
+                    controls
+                    playsinline
+                    class="vp-video-el"
+                  />
+                  <div v-else-if="previewTab === 'full'" class="vp-stage-empty">
+                    <n-button
+                      v-if="allScenesHavePreview"
+                      id="video-build-full-preview-btn"
+                      size="small"
+                      type="primary"
+                      :loading="busyAction === 'preview_full'"
+                      :disabled="busy"
+                      @click="runBuildFullPreview"
+                    >
+                      拼接整片预览
+                    </n-button>
+                    <n-button
+                      v-else-if="isLandscapeCinema && !activeProject.sampleApproved && scenes.length > 1"
+                      size="small"
+                      type="primary"
+                      :loading="busyAction === 'gen_sample'"
+                      :disabled="busy"
+                      @click="runGenerateFirstSample"
+                    >
+                      先生成第 1 段样片验收
+                    </n-button>
+                    <n-button
+                      v-else
+                      size="small"
+                      type="primary"
+                      :loading="busyAction === 'gen_all'"
+                      :disabled="busy || !scenes.length"
+                      @click="runGenerateAllScenes"
+                    >
+                      生成全部并预览整片
+                    </n-button>
+                  </div>
+                  <video
+                    v-else-if="displayedPreviewClipUrl"
+                    ref="sceneVideoRef"
+                    :key="displayedPreviewClipUrl + '_' + (activePreviewSnapshot ? ('hist_' + previewingHistoryIndex) : ('cur_' + (activeScene?.codeVersion || 1) + '_' + (activeScene?.updatedAt || '')))"
+                    :src="displayedPreviewClipUrl"
+                    controls
+                    playsinline
+                    class="vp-video-el"
+                    @loadedmetadata="onSceneVideoLoaded"
+                    @timeupdate="onSceneVideoTimeUpdate"
+                    @seeked="onSceneVideoTimeUpdate"
+                  />
+                  <div v-else-if="activePreviewSnapshot" class="vp-stage-empty">
+                    <div class="vp-stage-empty-ops">
+                      <span class="vp-budget-note">该历史版本未保留视频文件，可切到「6 帧抽查」或直接设为当前生效版后 0 Token 重渲。</span>
+                      <n-button size="small" secondary @click="previewingHistoryIndex = null">回到当前版</n-button>
+                    </div>
+                  </div>
+                  <div v-else class="vp-stage-empty">
+                    <div class="vp-stage-empty-ops">
+                      <n-button
+                        v-if="activeScene?.codeContent"
+                        id="video-rerender-preview-btn"
+                        size="small"
+                        type="primary"
+                        :loading="busyAction === 'preview_only'"
+                        :disabled="busy"
+                        @click="runPreviewSceneOnly(30)"
+                      >
+                        0 Token 重渲 30fps 预览
+                      </n-button>
+                      <n-button
+                        v-if="activeScene?.codeContent"
+                        size="small"
+                        secondary
+                        :loading="busyAction === 'preview_only'"
+                        :disabled="busy"
+                        @click="runPreviewSceneOnly(15)"
+                      >
+                        极速 15fps 预览
+                      </n-button>
+                      <n-button
+                        size="small"
+                        :type="activeScene?.codeContent ? 'default' : 'primary'"
+                        :secondary="Boolean(activeScene?.codeContent)"
+                        :loading="busyAction === 'scene_code' || busyAction === 'gen_sample'"
+                        :disabled="!activeScene || busy"
+                        @click="runRegenerateSceneCode(false)"
+                      >
+                        {{
+                          activeScene?.codeContent
+                            ? '重新生成本段代码'
+                            : (isLandscapeCinema && activeScene?.sceneOrder === 1 ? '生成第 1 段 30 秒样片' : '生成本段预览')
+                        }}
+                      </n-button>
+                    </div>
+                  </div>
+                </div>
+
+                <!-- 当前播放字幕实时提示条（轻量化，不挤占高度） -->
+                <div v-if="previewTab === 'scene' && activePlayingCue" class="vp-live-cue-bar">
+                  <span class="vp-live-cue-time">{{ formatCueRange(activePlayingCue) }}</span>
+                  <span class="vp-live-cue-text">{{ activePlayingCue.text }}</span>
+                </div>
+
+                <!-- 紧凑单行质检诊断条（借鉴 Bolt.new / Open Canvas：默认折叠不占屏，支持勾选修复或一键忽略） -->
+                <div v-if="previewTab !== 'full' && activeScenePreviewWarning" id="video-preview-warning-box" class="vp-qc-warn-box vp-warn-recoverable">
+                  <div>
+                    <strong>成果已保留（预览片待补渲）：</strong>
+                    <span>{{ activeScenePreviewWarning }}</span>
+                  </div>
+                  <div class="vp-recovery-actions">
+                    <n-button id="video-warn-rerender-30-btn" size="tiny" type="primary" secondary :loading="busyAction === 'preview_only'" :disabled="busy" @click="runPreviewSceneOnly(30)">
+                      0 Token 重渲 30fps
+                    </n-button>
+                    <n-button size="tiny" secondary :loading="busyAction === 'preview_only'" :disabled="busy" @click="runPreviewSceneOnly(15)">
+                      极速 15fps 预览
+                    </n-button>
+                    <n-button size="tiny" secondary :loading="busyAction === 'scene_code'" :disabled="busy" @click="runOptimizeScenePerformance">
+                      让 AI 精简绘制
+                    </n-button>
+                    <n-button v-if="previewTab === 'scene' && hasContactSheet" size="tiny" tertiary @click="previewTab = 'sheet'">
+                      看 6 帧抽查
+                    </n-button>
+                  </div>
+                </div>
+                <div
+                  v-else-if="previewTab === 'scene' && showCompactQcDiagBar"
+                  id="video-qc-diag-bar"
+                  class="vp-qc-diag-card"
+                >
+                  <div class="vp-qc-diag-head">
+                    <div class="vp-qc-diag-summary">
+                      <span class="vp-qc-diag-dot" aria-hidden="true" />
+                      <span>{{ qcDiagHeadline }}</span>
+                    </div>
+                    <div class="vp-qc-diag-ops">
+                      <button
+                        v-if="activeQcDiagItems.length > 0"
+                        id="video-qc-toggle-btn"
+                        type="button"
+                        class="vp-qc-diag-link"
+                        @click="qcDiagExpanded = !qcDiagExpanded"
+                      >
+                        {{ qcDiagExpanded ? '收起清单 ▴' : `查看清单 (${activeQcDiagItems.length}) ▾` }}
+                      </button>
+                      <n-button
+                        id="video-qc-fix-btn"
+                        size="tiny"
+                        type="warning"
+                        secondary
+                        :loading="busyAction === 'scene_code'"
+                        :disabled="busy || (activeQcDiagItems.length > 0 && selectedQcDiagIds.length === 0)"
+                        @click="runFixSelectedQcIssues"
+                      >
+                        {{ selectedQcDiagIds.length > 0 && selectedQcDiagIds.length < activeQcDiagItems.length
+                          ? `修复已选 (${selectedQcDiagIds.length})`
+                          : '一键按清单修复' }}
+                      </n-button>
+                      <n-button
+                        id="video-qc-dismiss-btn"
+                        size="tiny"
+                        quaternary
+                        :disabled="busy"
+                        @click="dismissActiveSceneQc"
+                      >
+                        忽略
+                      </n-button>
+                    </div>
+                  </div>
+                  <div v-if="qcDiagExpanded && activeQcDiagItems.length > 0" id="video-qc-diag-list" class="vp-qc-diag-list">
+                    <label
+                      v-for="item in activeQcDiagItems"
+                      :key="item.id"
+                      class="vp-qc-diag-item"
+                      :class="{ unchecked: !selectedQcDiagIds.includes(item.id) }"
+                    >
+                      <input
+                        type="checkbox"
+                        class="vp-qc-diag-check"
+                        :checked="selectedQcDiagIds.includes(item.id)"
+                        @change="toggleQcDiagItem(item.id)"
+                      />
+                      <span class="vp-qc-diag-tag" :class="item.kind">{{ item.badge }}</span>
+                      <span class="vp-qc-diag-text">{{ item.text }}</span>
+                    </label>
+                  </div>
+                </div>
+              </template>
+
+              <!-- Tab: 6 帧抽查 -->
+              <template v-else-if="previewTab === 'sheet'">
+                <div v-if="displayedContactSheetUrl || displayedBlindContactSheetUrl" class="vp-sheet-box">
+                  <div class="vp-sheet-head">
+                    <div class="vp-sheet-tabs">
+                      <button
+                        type="button"
+                        class="vp-sheet-tab"
+                        :class="{ active: sheetViewMode === 'subtitled' }"
+                        @click="sheetViewMode = 'subtitled'"
+                      >
+                        含字幕版
+                      </button>
+                      <button
+                        v-if="displayedBlindContactSheetUrl"
+                        type="button"
+                        class="vp-sheet-tab"
+                        :class="{ active: sheetViewMode === 'blind' }"
+                        @click="sheetViewMode = 'blind'"
+                      >
+                        无字幕盲测版
+                      </button>
+                    </div>
+                    <a
+                      :href="sheetViewMode === 'blind' && displayedBlindContactSheetUrl ? displayedBlindContactSheetUrl : displayedContactSheetUrl"
+                      target="_blank"
+                      rel="noopener"
+                      class="vp-sheet-ext-link"
+                    >
+                      新标签查看大图 ↗
+                    </a>
+                  </div>
+                  <a
+                    :href="sheetViewMode === 'blind' && displayedBlindContactSheetUrl ? displayedBlindContactSheetUrl : displayedContactSheetUrl"
+                    target="_blank"
+                    rel="noopener"
+                  >
+                    <img
+                      :src="sheetViewMode === 'blind' && displayedBlindContactSheetUrl ? displayedBlindContactSheetUrl : displayedContactSheetUrl"
+                      alt="6 帧关键帧拼图"
+                      class="vp-sheet-img"
+                    />
+                  </a>
+                </div>
+                <div v-else-if="displayedPreviewFrames.length" class="vp-kf-strip">
+                  <img
+                    v-for="(url, kidx) in displayedPreviewFrames"
+                    :key="url"
+                    :src="url"
+                    :alt="'关键帧 ' + (kidx + 1)"
+                    class="vp-kf-thumb"
+                  />
+                </div>
+                <div
+                  v-if="showCompactQcDiagBar"
+                  id="video-qc-diag-bar-sheet"
+                  class="vp-qc-diag-card"
+                >
+                  <div class="vp-qc-diag-head">
+                    <div class="vp-qc-diag-summary">
+                      <span class="vp-qc-diag-dot" aria-hidden="true" />
+                      <span>{{ qcDiagHeadline }}</span>
+                    </div>
+                    <div class="vp-qc-diag-ops">
+                      <button
+                        v-if="activeQcDiagItems.length > 0"
+                        type="button"
+                        class="vp-qc-diag-link"
+                        @click="qcDiagExpanded = !qcDiagExpanded"
+                      >
+                        {{ qcDiagExpanded ? '收起清单 ▴' : `查看清单 (${activeQcDiagItems.length}) ▾` }}
+                      </button>
+                      <n-button
+                        size="tiny"
+                        type="warning"
+                        secondary
+                        :loading="busyAction === 'scene_code'"
+                        :disabled="busy || (activeQcDiagItems.length > 0 && selectedQcDiagIds.length === 0)"
+                        @click="runFixSelectedQcIssues"
+                      >
+                        {{ selectedQcDiagIds.length > 0 && selectedQcDiagIds.length < activeQcDiagItems.length
+                          ? `修复已选 (${selectedQcDiagIds.length})`
+                          : '一键按清单修复' }}
+                      </n-button>
+                      <n-button size="tiny" quaternary :disabled="busy" @click="dismissActiveSceneQc">
+                        忽略
+                      </n-button>
+                    </div>
+                  </div>
+                  <div v-if="qcDiagExpanded && activeQcDiagItems.length > 0" class="vp-qc-diag-list">
+                    <label
+                      v-for="item in activeQcDiagItems"
+                      :key="item.id"
+                      class="vp-qc-diag-item"
+                      :class="{ unchecked: !selectedQcDiagIds.includes(item.id) }"
+                    >
+                      <input
+                        type="checkbox"
+                        class="vp-qc-diag-check"
+                        :checked="selectedQcDiagIds.includes(item.id)"
+                        @change="toggleQcDiagItem(item.id)"
+                      />
+                      <span class="vp-qc-diag-tag" :class="item.kind">{{ item.badge }}</span>
+                      <span class="vp-qc-diag-text">{{ item.text }}</span>
+                    </label>
+                  </div>
+                </div>
+                <div v-if="activeScenePreviewWarning" id="video-preview-warning-box-sheet" class="vp-qc-warn-box vp-warn-recoverable">
+                  <div>
+                    <strong>成果已保留（预览片待补渲）：</strong>
+                    <span>{{ activeScenePreviewWarning }}</span>
+                  </div>
+                  <div class="vp-recovery-actions">
+                    <n-button id="video-warn-rerender-30-btn" size="tiny" type="primary" secondary :loading="busyAction === 'preview_only'" :disabled="busy" @click="runPreviewSceneOnly(30)">
+                      0 Token 重渲 30fps
+                    </n-button>
+                    <n-button size="tiny" secondary :loading="busyAction === 'preview_only'" :disabled="busy" @click="runPreviewSceneOnly(15)">
+                      极速 15fps 预览
+                    </n-button>
+                    <n-button size="tiny" secondary :loading="busyAction === 'scene_code'" :disabled="busy" @click="runOptimizeScenePerformance">
+                      让 AI 精简绘制
+                    </n-button>
+                  </div>
+                </div>
+              </template>
+            </div>
+          </section>
+
+          <!-- 右宽栏：双标签面板（画面微调 / 分镜剧本） -->
+          <aside class="vp-pane vp-inspector-pane ios-card">
+            <div class="vp-pane-head">
+              <div class="vp-seg-tabs" role="tablist" aria-label="右侧工作模式">
+                <button
+                  type="button"
+                  role="tab"
+                  :aria-selected="inspectorTab === 'tweak'"
+                  class="vp-seg-tab"
+                  :class="{ active: inspectorTab === 'tweak' }"
+                  @click="inspectorTab = 'tweak'"
+                >
+                  画面微调
+                  <span v-if="selectedCueItems.length" class="vp-tab-count">{{ selectedCueItems.length }}</span>
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  :aria-selected="inspectorTab === 'script'"
+                  class="vp-seg-tab"
+                  :class="{ active: inspectorTab === 'script' }"
+                  @click="inspectorTab = 'script'"
+                >
+                  分镜剧本
+                </button>
+              </div>
+              <div class="vp-pane-head-ops">
+                <n-button
+                  v-if="activeScene?.codeContent"
+                  id="video-version-history-btn"
+                  text
+                  size="tiny"
+                  :type="versionHistoryOpen ? 'primary' : 'default'"
+                  :disabled="busy"
+                  @click="versionHistoryOpen = !versionHistoryOpen"
+                >
+                  版本 v{{ activeScene.codeVersion || 1 }}<template v-if="activeScene.codeHistory?.length"> ({{ activeScene.codeHistory.length }})</template> {{ versionHistoryOpen ? '▴' : '▾' }}
+                </n-button>
+                <n-button text size="tiny" type="primary" :disabled="busy" @click="openStyleModal">导入风格</n-button>
+              </div>
             </div>
 
-            <!-- VLM 审片意见 / 质检告警 -->
-            <div v-if="previewTab === 'scene' && activeVlmSummary" class="vp-vlm-box" :class="{ warn: activeVlmSummary.warn }">
-              <strong>{{ activeVlmSummary.title }}：</strong>{{ activeVlmSummary.text }}
-            </div>
-
-            <div v-if="previewTab === 'scene' && activeScene?.status === 'QC_WARN'" class="vp-qc-warn-box">
-              <strong>质检告警：</strong>
-              <span v-if="activeQcWarnings.length">{{ activeQcWarnings.join('；') }}</span>
-              <span v-else>建议右侧输入微调指令重写本段。</span>
-            </div>
-          </div>
-        </section>
-
-        <!-- 右栏：单段字幕时间轴与画面微调 -->
-        <aside class="vp-pane ios-card">
-          <div class="vp-pane-head">
-            <strong>{{ isLandscapeCinema ? '单段字幕与微调' : '单幕微调' }}</strong>
-            <n-button text size="tiny" type="primary" :disabled="busy" @click="openStyleModal">导入风格</n-button>
-          </div>
-
-          <div v-if="activeScene" class="vp-inspector">
-            <div class="vp-field">
-              <label>{{ isLandscapeCinema ? '段落标题' : '标题关键词' }}</label>
-              <n-input v-model:value="sceneEdit.keyword" size="small" />
-            </div>
-
-            <div class="vp-field">
-              <label>{{ isLandscapeCinema ? '统一舞台与道具意图' : '画面意图' }}</label>
-              <n-input v-model:value="sceneEdit.visualIntent" type="textarea" :autosize="{ minRows: 2, maxRows: 4 }" size="small" />
-            </div>
-
-            <!-- V3 多句电影字幕时间轴 -->
-            <div v-if="sceneEdit.subtitles.length" class="vp-sub-list">
-              <label>逐句字幕时间轴 ({{ sceneEdit.subtitles.length }} 句)</label>
-              <div v-for="(sub, sidx) in sceneEdit.subtitles" :key="sidx" class="vp-sub-row">
-                <div class="vp-sub-meta">
-                  <span class="vp-sub-time">{{ Number(sub.startSec || 0).toFixed(1) }}s–{{ Number(sub.endSec || 0).toFixed(1) }}s</span>
-                  <div class="vp-sub-meta-right">
-                    <span class="vp-mini-tag" :class="{ 'vp-tag-blank': sub.drawMode === 'blank' || sub.mode === 'center_blank' }">
-                      {{ sub.drawMode === 'blank' || sub.mode === 'center_blank' ? '留白不画' : (sub.drawMode || '动作') }}
+            <!-- Git 式可视化版本历史（支持点击直接预览视频、无损设为当前版、删除不需要的版本） -->
+            <div v-if="activeScene?.codeContent && versionHistoryOpen" id="video-version-history-panel" class="vp-version-panel">
+              <div class="vp-version-panel-head">
+                <strong>本段版本线与微调记忆</strong>
+                <span class="vp-version-mem-hint">点击任意版本即可在左侧直接预览视频</span>
+              </div>
+              <div class="vp-version-list">
+                <div
+                  class="vp-version-item current"
+                  :class="{ viewing: previewingHistoryIndex === null }"
+                  role="button"
+                  tabindex="0"
+                  @click="selectVersionForPreview(null)"
+                  @keydown.enter="selectVersionForPreview(null)"
+                >
+                  <div class="vp-version-meta">
+                    <span class="vp-version-tag">当前 v{{ activeScene.codeVersion || 1 }}</span>
+                    <span class="vp-status-pill" :class="'st-' + (activeScene.status || 'DRAFT').toLowerCase()">
+                      {{ formatSceneStatus(activeScene.status) }}
                     </span>
+                    <span v-if="previewingHistoryIndex === null" class="vp-ver-viewing-pill">正在观看</span>
+                    <div class="vp-version-ops" @click.stop>
+                      <n-button
+                        v-if="activeScene.codeHistory?.length"
+                        id="video-delete-current-version-btn"
+                        size="tiny"
+                        quaternary
+                        type="error"
+                        :loading="busyAction === 'delete_version'"
+                        :disabled="busy"
+                        @click="runDeleteSceneVersion('current', -1)"
+                      >
+                        删除当前版
+                      </n-button>
+                    </div>
+                  </div>
+                  <div class="vp-version-desc">{{ activeScene.currentInstruction || '当前生效版本' }}</div>
+                </div>
+                <div
+                  v-for="(ver, vidx) in (activeScene.codeHistory || [])"
+                  :key="`${ver.codeVersion}_${ver.savedAt}_${vidx}`"
+                  class="vp-version-item"
+                  :class="{ viewing: previewingHistoryIndex === vidx }"
+                  role="button"
+                  tabindex="0"
+                  @click="selectVersionForPreview(vidx)"
+                  @keydown.enter="selectVersionForPreview(vidx)"
+                >
+                  <div class="vp-version-meta">
+                    <span class="vp-version-tag">v{{ ver.codeVersion ?? (vidx + 1) }}</span>
+                    <span class="vp-version-time">{{ formatShortTime(ver.savedAt) }}</span>
+                    <span v-if="previewingHistoryIndex === vidx" class="vp-ver-viewing-pill">正在预览</span>
+                    <div class="vp-version-ops" @click.stop>
+                      <n-button
+                        size="tiny"
+                        secondary
+                        type="primary"
+                        :loading="busyAction === 'rollback'"
+                        :disabled="busy"
+                        @click="runRollbackSceneCode(ver.historyIndex ?? vidx)"
+                      >
+                        设为当前版
+                      </n-button>
+                      <n-button
+                        size="tiny"
+                        quaternary
+                        type="error"
+                        class="vp-ver-del-btn"
+                        :loading="busyAction === 'delete_version'"
+                        :disabled="busy"
+                        @click="runDeleteSceneVersion('history', ver.historyIndex ?? vidx)"
+                      >
+                        删除
+                      </n-button>
+                    </div>
+                  </div>
+                  <div class="vp-version-desc">{{ ver.instruction || '初版生成' }}</div>
+                </div>
+                <div v-if="!(activeScene.codeHistory?.length)" class="vp-version-empty">
+                  暂无历史版本，下次微调后将自动归档当前版本（最多保留 8 版）。
+                </div>
+              </div>
+            </div>
+
+            <!-- 右栏 Tab 1：画面微调（勾选片段原地展开 + 吸底公共指令与提交栏） -->
+            <div v-if="activeScene && inspectorTab === 'tweak'" class="vp-tweak-pane">
+              <div class="vp-tweak-scroll">
+                <template v-if="sceneEdit.subtitles.length">
+                  <div class="vp-tweak-bar">
+                    <span class="vp-tweak-hint">勾选要修改的时段（可多选，点时间可跳转预览）</span>
                     <n-button
                       v-if="activeScene?.codeContent"
                       text
                       size="tiny"
                       type="primary"
                       :disabled="busy"
-                      @click="prefillIntervalEdit(sub)"
+                      @click="toggleSelectAllCues"
                     >
-                      微调此段
+                      {{ selectedCueIndices.length === sceneEdit.subtitles.length ? '取消全选' : '全选' }}
                     </n-button>
                   </div>
+
+                  <div class="vp-cue-list">
+                    <div
+                      v-for="(sub, sidx) in sceneEdit.subtitles"
+                      :key="sidx"
+                      class="vp-cue-card"
+                      :class="{
+                        selected: isCueSelected(sidx),
+                        playing: activePlayingCueIndex === sidx,
+                      }"
+                      @click="activeScene?.codeContent ? toggleCueSelect(sidx) : seekToCue(sub)"
+                    >
+                      <div class="vp-cue-head">
+                        <div class="vp-cue-head-left">
+                          <n-checkbox
+                            v-if="activeScene?.codeContent"
+                            :checked="isCueSelected(sidx)"
+                            :disabled="busy"
+                            @click.stop
+                            @update:checked="toggleCueSelect(sidx)"
+                          />
+                          <button
+                            type="button"
+                            class="vp-cue-time-btn"
+                            :title="'点击跳转到 ' + Number(sub.startSec || 0).toFixed(1) + 's 预览'"
+                            @click.stop="seekToCue(sub)"
+                          >
+                            ▶ {{ formatCueRange(sub) }}
+                          </button>
+                          <span
+                            class="vp-mini-tag"
+                            :class="{ 'vp-tag-blank': sub.drawMode === 'blank' || sub.mode === 'center_blank' }"
+                          >
+                            {{ formatDrawMode(sub) }}
+                          </span>
+                        </div>
+                        <span v-if="isCueSelected(sidx)" class="vp-cue-selected-badge">已选微调</span>
+                      </div>
+
+                      <div class="vp-cue-text">{{ sub.text || '（无字幕空档期）' }}</div>
+
+                      <div
+                        v-if="sub.verb || sub.subject"
+                        class="vp-cue-desc"
+                      >
+                        {{ sub.subject ? `${sub.subject} · ` : '' }}{{ sub.verb }}
+                      </div>
+
+                      <!-- 选中后原地展开该片段专属微调输入框 -->
+                      <div v-if="isCueSelected(sidx)" class="vp-cue-inline-edit" @click.stop>
+                        <n-input
+                          v-model:value="cueInstructions[sidx]"
+                          type="textarea"
+                          :autosize="{ minRows: 1, maxRows: 3 }"
+                          size="small"
+                          :disabled="busy"
+                          :placeholder="`针对 ${formatCueRange(sub)} 怎么改？（留空则使用底部公共指令）`"
+                        />
+                      </div>
+                    </div>
+                  </div>
+                </template>
+
+                <!-- 兼容无多句字幕的 9:16 旧项目 -->
+                <div v-else class="vp-legacy-narration">
+                  <div class="vp-tweak-hint">当前片段文案（切到「分镜剧本」可编辑）</div>
+                  <p class="vp-legacy-narration-text">{{ sceneEdit.narration || '暂无文案' }}</p>
                 </div>
-                <n-input v-model:value="sub.text" size="tiny" placeholder="底部单行字幕" />
-                <div v-if="sub.verb" class="vp-sub-verb">{{ sub.subject ? `${sub.subject} · ` : '' }}{{ sub.verb }}</div>
               </div>
-            </div>
 
-            <div v-else class="vp-field">
-              <label>文案</label>
-              <n-input v-model:value="sceneEdit.narration" type="textarea" :autosize="{ minRows: 3, maxRows: 5 }" size="small" />
-            </div>
+              <!-- 吸底固定微调操作区 -->
+              <div class="vp-tweak-footer">
+                <template v-if="activeScene?.codeContent">
+                  <div v-if="selectedCueItems.length" class="vp-selected-chips-bar">
+                    <span class="vp-chips-label">已选 {{ selectedCueItems.length }} 段</span>
+                    <div class="vp-chips-list">
+                      <span v-for="item in selectedCueItems" :key="item.idx" class="vp-range-chip">
+                        <span>{{ item.displayRange }}</span>
+                        <button
+                          type="button"
+                          class="vp-chip-x"
+                          :aria-label="'取消选中 ' + item.displayRange"
+                          @click="removeSelectedCue(item.idx)"
+                        >
+                          ×
+                        </button>
+                      </span>
+                    </div>
+                    <button type="button" class="vp-chips-clear" @click="clearSelectedCues">清空</button>
+                  </div>
 
-            <div v-if="activeProject?.audioMode === 'beat_sync'" class="vp-field">
-              <label>节拍时长</label>
-              <n-select v-model:value="sceneEdit.beatCount" size="small" :options="beatCountOptions" />
-            </div>
+                  <n-input
+                    ref="rewriteInputRef"
+                    v-model:value="rewriteInstruction"
+                    type="textarea"
+                    :autosize="{ minRows: 2, maxRows: 3 }"
+                    size="small"
+                    :disabled="busy"
+                    :placeholder="commonInstructionPlaceholder"
+                  />
 
-            <n-button size="small" secondary block :loading="busyAction === 'save_scene'" :disabled="busy" @click="saveActiveScene">
-              保存分镜修改
-            </n-button>
-
-            <hr class="vp-divider" />
-
-            <div class="vp-field">
-              <label>画面微调指令</label>
-              <n-input
-                ref="rewriteInputRef"
-                v-model:value="rewriteInstruction"
-                type="textarea"
-                :autosize="{ minRows: 2, maxRows: 3 }"
-                size="small"
-                placeholder="如：[3.5s-7.0s] 把钢珠放大 1.5 倍、拉远镜头放慢一点，其余画面不变"
-              />
-            </div>
-            <div v-if="activeScene?.codeContent" class="vp-scene-edit-actions">
-              <n-button
-                id="video-partial-edit-scene-btn"
-                type="primary"
-                size="small"
-                block
-                :loading="busyAction === 'scene_code'"
-                :disabled="busy || !rewriteInstruction.trim()"
-                @click="runRegenerateSceneCode(true)"
-              >
-                局部微调并预览
-              </n-button>
-              <div class="vp-scene-edit-sub-row">
+                  <div class="vp-scene-edit-actions">
+                    <n-button
+                      id="video-partial-edit-scene-btn"
+                      type="primary"
+                      size="small"
+                      block
+                      :loading="busyAction === 'scene_code'"
+                      :disabled="busy || !canSubmitPartialEdit"
+                      @click="runRegenerateSceneCode(true)"
+                    >
+                      {{
+                        selectedCueItems.length
+                          ? `局部微调并预览（已选 ${selectedCueItems.length} 段）`
+                          : '局部微调并预览'
+                      }}
+                    </n-button>
+                    <div class="vp-scene-edit-sub-row">
+                      <n-button
+                        id="video-regen-scene-btn"
+                        size="small"
+                        secondary
+                        style="flex: 1;"
+                        :loading="busyAction === 'scene_code'"
+                        :disabled="busy"
+                        @click="runRegenerateSceneCode(false)"
+                      >
+                        {{ isLandscapeCinema ? '整段重新生成' : '单幕重新生成' }}
+                      </n-button>
+                      <n-button
+                        v-if="activeScene?.codeHistory?.length"
+                        id="video-rollback-scene-btn"
+                        size="small"
+                        tertiary
+                        :loading="busyAction === 'rollback'"
+                        :disabled="busy"
+                        @click="runRollbackSceneCode(0)"
+                      >
+                        撤销 ({{ activeScene.codeHistory.length }})
+                      </n-button>
+                    </div>
+                  </div>
+                </template>
                 <n-button
+                  v-else
                   id="video-regen-scene-btn"
+                  type="primary"
                   size="small"
-                  secondary
-                  style="flex: 1;"
+                  block
                   :loading="busyAction === 'scene_code'"
                   :disabled="busy"
                   @click="runRegenerateSceneCode(false)"
                 >
-                  {{ isLandscapeCinema ? '整段重新生成' : '单幕重新生成' }}
-                </n-button>
-                <n-button
-                  v-if="activeScene?.codeHistory?.length"
-                  id="video-rollback-scene-btn"
-                  size="small"
-                  tertiary
-                  :loading="busyAction === 'rollback'"
-                  :disabled="busy"
-                  @click="runRollbackSceneCode"
-                >
-                  撤销 ({{ activeScene.codeHistory.length }})
+                  {{ isLandscapeCinema ? '生成本段并预览' : '生成本幕并预览' }}
                 </n-button>
               </div>
             </div>
-            <n-button
-              v-else
-              id="video-regen-scene-btn"
-              type="primary"
-              size="small"
-              block
-              :loading="busyAction === 'scene_code'"
-              :disabled="busy"
-              @click="runRegenerateSceneCode(false)"
-            >
-              {{ isLandscapeCinema ? '生成本段并预览' : '生成本幕并预览' }}
-            </n-button>
-          </div>
-        </aside>
+
+            <!-- 右栏 Tab 2：分镜剧本（集中编辑标题、舞台意图、逐句字幕文本与节拍） -->
+            <div v-else-if="activeScene && inspectorTab === 'script'" class="vp-inspector">
+              <div class="vp-field">
+                <label>{{ isLandscapeCinema ? '段落标题' : '标题关键词' }}</label>
+                <n-input v-model:value="sceneEdit.keyword" size="small" />
+              </div>
+
+              <div class="vp-field">
+                <label>{{ isLandscapeCinema ? '统一舞台与道具意图' : '画面意图' }}</label>
+                <n-input v-model:value="sceneEdit.visualIntent" type="textarea" :autosize="{ minRows: 2, maxRows: 4 }" size="small" />
+              </div>
+
+              <div v-if="sceneEdit.subtitles.length" class="vp-sub-list">
+                <label>逐句字幕文案 ({{ sceneEdit.subtitles.length }} 句)</label>
+                <div v-for="(sub, sidx) in sceneEdit.subtitles" :key="sidx" class="vp-sub-row">
+                  <div class="vp-sub-meta">
+                    <span class="vp-sub-time">{{ formatCueRange(sub) }}</span>
+                    <span class="vp-mini-tag" :class="{ 'vp-tag-blank': sub.drawMode === 'blank' || sub.mode === 'center_blank' }">
+                      {{ formatDrawMode(sub) }}
+                    </span>
+                  </div>
+                  <n-input v-model:value="sub.text" size="tiny" placeholder="底部单行字幕" />
+                  <div v-if="sub.verb || sub.subject" class="vp-sub-verb">
+                    {{ sub.subject ? `${sub.subject} · ` : '' }}{{ sub.verb }}
+                  </div>
+                </div>
+              </div>
+
+              <div v-else class="vp-field">
+                <label>文案</label>
+                <n-input v-model:value="sceneEdit.narration" type="textarea" :autosize="{ minRows: 3, maxRows: 5 }" size="small" />
+              </div>
+
+              <div v-if="activeProject?.audioMode === 'beat_sync'" class="vp-field">
+                <label>节拍时长</label>
+                <n-select v-model:value="sceneEdit.beatCount" size="small" :options="beatCountOptions" />
+              </div>
+
+              <n-button size="small" type="primary" secondary block :loading="busyAction === 'save_scene'" :disabled="busy" @click="saveActiveScene">
+                保存分镜修改
+              </n-button>
+            </div>
+          </aside>
+        </div>
       </div>
     </template>
+
+    <!-- 生成与项目设置居中双栏弹窗（n-modal 内层根元素不加 v-if） -->
+    <n-modal :show="settingsDrawerOpen" :mask-closable="true" :close-on-esc="true" @update:show="v => { settingsDrawerOpen = v; }">
+      <div id="video-settings-modal" class="vp-modal-card vp-settings-modal">
+        <div class="vp-modal-head">
+          <h3>生成与项目设置</h3>
+          <button type="button" class="vp-icon-close" aria-label="关闭设置弹窗" @click="settingsDrawerOpen = false">×</button>
+        </div>
+        <div v-if="errorMsg" class="vp-modal-inline-error" role="alert">
+          <span>{{ errorMsg }}</span>
+          <button type="button" class="vp-icon-close" aria-label="关闭错误提示" @click="clearErrorState">×</button>
+        </div>
+        <div class="vp-settings-grid" :class="{ 'single-col': !(activeProject && isLandscapeCinema) }">
+          <!-- 左栏：模型、VLM、画风与项目维护 -->
+          <div class="vp-settings-col">
+            <div class="vp-field">
+              <label>主生成模型（分镜与代码）</label>
+              <ModelSelector id="video-model-selector" :wb="wb" />
+            </div>
+
+            <div class="vp-field">
+              <label>审片视觉模型 VLM（可选）</label>
+              <n-select
+                id="video-vlm-selector"
+                v-model:value="selectedVlmKey"
+                size="small"
+                :options="vlmSelectOptions"
+                :consistent-menu-width="false"
+                :disabled="busy"
+                placeholder="审片模型(可选)"
+              />
+            </div>
+
+            <div v-if="activeProject" class="vp-field">
+              <div class="vp-field-head">
+                <label>当前画风</label>
+                <n-button text size="tiny" type="primary" :disabled="busy" @click="settingsDrawerOpen = false; openStyleModal()">
+                  + 导入自定义风格
+                </n-button>
+              </div>
+              <n-select
+                :value="activeProject.styleId || ''"
+                size="small"
+                :options="styleSelectOptions"
+                :disabled="busy"
+                @update:value="runSwitchProjectStyle"
+              />
+            </div>
+
+            <template v-if="activeProject">
+              <hr class="vp-divider" />
+              <div class="vp-field">
+                <label>项目维护</label>
+                <div class="vp-drawer-ops-row">
+                  <n-button
+                    id="video-local-storyboard-btn"
+                    size="small"
+                    secondary
+                    style="flex: 1;"
+                    :loading="busyAction === 'storyboard'"
+                    :disabled="busy"
+                    @click="settingsDrawerOpen = false; handleStoryboardAction()"
+                  >
+                    {{ wb.l('重新分镜', 'Re-split') }}
+                  </n-button>
+                  <n-button
+                    size="small"
+                    quaternary
+                    type="error"
+                    :disabled="busy"
+                    @click="settingsDrawerOpen = false; runDeleteActiveProject()"
+                  >
+                    删除项目
+                  </n-button>
+                </div>
+              </div>
+            </template>
+          </div>
+
+          <!-- 右栏：本片专属可动道具库 -->
+          <div v-if="activeProject && isLandscapeCinema" id="video-props-card" class="vp-settings-col vp-props-col">
+            <div class="vp-budget-row">
+              <div>
+                <div class="vp-budget-title">本片专属可动道具库</div>
+                <div class="vp-budget-sub">
+                  {{
+                    activePropLibrary.ready
+                      ? `已精绘 ${activePropLibrary.propCount || activePropLibrary.manifest.length} 个全片共享矢量道具`
+                      : '首次出样片时自动按选题动态生成'
+                  }}
+                </div>
+              </div>
+              <n-button
+                v-if="activePropLibrary.sheetUrl"
+                id="video-open-props-modal-btn"
+                size="tiny"
+                secondary
+                type="primary"
+                @click="propSheetModalOpen = true"
+              >
+                看高清定妆图
+              </n-button>
+            </div>
+
+            <div v-if="activePropLibrary.sheetUrl" class="vp-prop-mini-thumb" @click="propSheetModalOpen = true">
+              <img :src="activePropLibrary.sheetUrl" alt="本片道具 2×2 定妆缩略图" />
+            </div>
+
+            <div v-if="activePropLibrary.manifest.length" class="vp-prop-chips">
+              <span v-for="p in activePropLibrary.manifest" :key="p.name" class="vp-prop-chip" :title="p.params">
+                {{ p.label || p.name }}
+              </span>
+            </div>
+
+            <n-input
+              id="video-props-instruction-input"
+              v-model:value="propInstruction"
+              type="textarea"
+              :autosize="{ minRows: 2, maxRows: 3 }"
+              size="small"
+              placeholder="可选：输入道具精修意见，如「微波炉画正视角、手掌补齐五指」"
+              :disabled="busy"
+            />
+            <div class="vp-prop-ops">
+              <n-button
+                id="video-regen-props-btn"
+                size="small"
+                type="primary"
+                secondary
+                block
+                :loading="busyAction === 'regen_props'"
+                :disabled="busy"
+                @click="runRegenerateProjectProps"
+              >
+                {{ activePropLibrary.ready ? '重新精绘并同步到视频' : '立即生成本片道具' }}
+              </n-button>
+            </div>
+
+            <div v-if="propSyncUnlinkedScenes.length" class="vp-prop-unlinked-box">
+              <div class="vp-budget-note">
+                已自动 0 Token 刷新已接入段落；以下 {{ propSyncUnlinkedScenes.length }} 个旧段落尚未调用 <code>lib.props</code>：
+                {{ propSyncUnlinkedScenes.map((s) => `第 ${s.sceneOrder} 段`).join('、') }}
+              </div>
+              <n-button
+                size="tiny"
+                type="primary"
+                block
+                :loading="busyAction === 'sync_props'"
+                :disabled="busy"
+                @click="settingsDrawerOpen = false; runSyncPropsToScenes()"
+              >
+                一键接入新道具并重绘这些旧段落
+              </n-button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </n-modal>
+
+    <!-- VLM 看图精修弹窗（每次点击均稳定弹出，可预览 6 帧审片图、切换 VLM 并填写精修重点；n-modal 内层根元素不加 v-if） -->
+    <n-modal :show="vlmRefineModalOpen" :mask-closable="true" :close-on-esc="true" @update:show="v => { vlmRefineModalOpen = v; }">
+      <div id="video-vlm-refine-modal" class="vp-modal-card vp-vlm-modal">
+        <div class="vp-modal-head">
+          <h3>VLM 看图精修{{ activeScene ? ` · 第 ${activeScene.sceneOrder} 段` : '' }}</h3>
+          <button type="button" class="vp-icon-close" aria-label="关闭看图精修弹窗" @click="vlmRefineModalOpen = false">×</button>
+        </div>
+        <div class="vp-modal-body">
+          <div v-if="activeScene?.blindContactSheetUrl || activeScene?.contactSheetUrl" class="vp-vlm-sheet-preview">
+            <img
+              :src="activeScene.blindContactSheetUrl || activeScene.contactSheetUrl"
+              alt="当前段落 6 帧审片抽查图"
+            />
+          </div>
+          <div class="vp-field">
+            <label>审片视觉模型 VLM</label>
+            <n-select
+              id="video-vlm-modal-selector"
+              v-model:value="selectedVlmKey"
+              size="small"
+              :options="vlmSelectOptions"
+              :consistent-menu-width="false"
+              :disabled="busy"
+              placeholder="请选择多模态视觉模型（VLM）"
+            />
+            <span v-if="!selectedVlmKey" class="vp-budget-note">请先选择一个支持看图的多模态视觉模型，再开始看图精修。</span>
+          </div>
+          <div class="vp-field">
+            <label>重点精修意见（可选）</label>
+            <n-input
+              id="video-vlm-focus-input"
+              v-model:value="vlmRefineFocusInput"
+              type="textarea"
+              :autosize="{ minRows: 2, maxRows: 4 }"
+              size="small"
+              :disabled="busy"
+              placeholder="可选：告诉视觉模型重点修哪里（如「磁针颜色更深、碗体居中不要压底部字幕」）；留空则由 VLM 自动看图全面诊断并精修。"
+            />
+          </div>
+          <div class="vp-vlm-modal-footer">
+            <n-button size="small" quaternary @click="vlmRefineModalOpen = false">取消</n-button>
+            <n-button
+              id="video-vlm-start-btn"
+              size="small"
+              type="primary"
+              :loading="busyAction === 'vlm_refine'"
+              :disabled="busy || !selectedVlmKey"
+              @click="submitVlmRefineFromModal"
+            >
+              开始 VLM 看图精修
+            </n-button>
+          </div>
+        </div>
+      </div>
+    </n-modal>
+
+    <!-- 本片专属道具 2×2 定妆照弹窗（n-modal 内层根元素不加 v-if） -->
+    <n-modal :show="propSheetModalOpen" :mask-closable="true" :close-on-esc="true" @update:show="v => { propSheetModalOpen = v; }">
+      <div id="video-props-modal" class="vp-modal-card vp-modal-wide">
+        <div class="vp-modal-head">
+          <h3>本片专属可动道具 · 定妆抽查</h3>
+          <n-button size="tiny" quaternary @click="propSheetModalOpen = false">关闭</n-button>
+        </div>
+        <div class="vp-modal-body">
+          <div v-if="activePropLibrary.sheetUrl" class="vp-prop-sheet-wrap">
+            <img :src="activePropLibrary.sheetUrl" alt="本片专属道具 2×2 定妆图" class="vp-prop-sheet-img" />
+          </div>
+          <div v-else class="vp-version-empty">暂未生成道具定妆图，可点击下方按钮立即生成。</div>
+          <div v-if="activePropLibrary.manifest.length" class="vp-prop-manifest-list">
+            <div v-for="p in activePropLibrary.manifest" :key="p.name" class="vp-prop-manifest-item">
+              <strong>{{ p.label || p.name }}</strong>
+              <code>lib.props.{{ p.name }}</code>
+              <span>参数：{{ p.params || 'progress, active' }}</span>
+            </div>
+          </div>
+          <n-input
+            v-model:value="propInstruction"
+            size="small"
+            placeholder="对某个道具不满意？输入精修要求，如「把双手改成清晰五指轮廓、微波炉居中放正」"
+            :disabled="busy"
+          />
+          <div class="vp-btn-row">
+            <n-button
+              size="small"
+              type="primary"
+              :loading="busyAction === 'regen_props'"
+              :disabled="busy"
+              @click="runRegenerateProjectProps"
+            >
+              按意见重新精绘道具库
+            </n-button>
+            <span class="vp-budget-note">重绘后将自动 0 Token 刷新已接入道具的段落视频，未接入的旧段落支持一键同步。</span>
+          </div>
+        </div>
+      </div>
+    </n-modal>
 
     <!-- 风格导入与 5 秒试妆弹窗（n-modal 内层根元素不加 v-if） -->
     <n-modal :show="styleModalOpen" :mask-closable="true" :close-on-esc="true" @update:show="v => { styleModalOpen = v; }">
@@ -872,8 +1679,8 @@
 </template>
 
 <script setup>
-import { computed, nextTick, onMounted, reactive, ref, watch } from 'vue';
-import { NButton, NButtonGroup, NDropdown, NInput, NModal, NSelect, NSwitch } from 'naive-ui';
+import { computed, onMounted, reactive, ref, watch } from 'vue';
+import { NButton, NButtonGroup, NCheckbox, NDropdown, NInput, NModal, NSelect, NSwitch } from 'naive-ui';
 import ModelSelector from '../components/ModelSelector.vue';
 
 const props = defineProps({
@@ -883,11 +1690,19 @@ const props = defineProps({
 const busyAction = ref('');
 const busy = computed(() => Boolean(busyAction.value));
 const errorMsg = ref('');
+const lastFailedAction = ref(''); // 'partial_edit' | 'scene_regen' | 'gen_all' | 'gen_sample' | 'render' | 'preview_only' | ''
+const versionHistoryOpen = ref(false);
+const previewingHistoryIndex = ref(null); // null = live active version, number = read-only preview of codeHistory[idx]
+const propSyncUnlinkedScenes = ref([]);
 const jobProgress = reactive({
   active: false,
   percent: 0,
   message: '',
+  jobId: '',
+  indeterminate: false,
+  cancelling: false,
 });
+let videoAbortController = null;
 
 const styles = ref([]);
 const bgmTracks = ref([]);
@@ -903,8 +1718,14 @@ const activeProject = ref(null);
 const scenes = ref([]);
 const activeSceneId = ref('');
 const studioStep = ref('concepts'); // 'concepts' | 'storyboard' | 'sample' | 'export'
-const previewTab = ref('scene');
+const previewTab = ref('scene'); // 'scene' | 'sheet' | 'full'
 const sheetViewMode = ref('subtitled'); // 'subtitled' | 'blind'
+const inspectorTab = ref('tweak'); // 'tweak' | 'script'
+const settingsDrawerOpen = ref(false);
+const visualBibleExpanded = ref(false);
+const selectedCueIndices = ref([]);
+const cueInstructions = reactive({});
+const videoCurrentTime = ref(-1);
 const exportFps = ref(60);
 const importItemId = ref(null);
 const selectedVlmKey = ref(''); // '' = disabled, or 'providerId::model'
@@ -929,7 +1750,12 @@ const createForm = reactive({
 const conceptsWorldPreset = ref('nocturne');
 const conceptsVisualBible = ref('');
 const conceptMetaphorsDraft = ref([]);
-const conceptsMeta = reactive({ oneLineThesis: '', ahaMoment: '' });
+const conceptsDirectionHint = ref('');
+const conceptsMeta = reactive({ oneLineThesis: '', ahaMoment: '', version: 1, history: [] });
+
+const lockedConceptCount = computed(() => conceptMetaphorsDraft.value.filter((m) => Boolean(m?.locked)).length);
+const currentConceptVersion = computed(() => Math.max(1, Number(conceptsMeta.version || 1)));
+const conceptHistoryList = computed(() => (Array.isArray(conceptsMeta.history) ? conceptsMeta.history : []));
 
 const sceneEdit = reactive({
   badge: '',
@@ -942,6 +1768,12 @@ const sceneEdit = reactive({
 const rewriteInstruction = ref('');
 
 const styleModalOpen = ref(false);
+const propSheetModalOpen = ref(false);
+const vlmRefineModalOpen = ref(false);
+const vlmRefineFocusInput = ref('');
+const qcDiagExpanded = ref(false);
+const selectedQcDiagIds = ref([]);
+const propInstruction = ref('');
 const styleImportForm = reactive({ name: '', rawInput: '' });
 const importedStyle = ref(null);
 const importedAdaptNotes = ref([]);
@@ -968,7 +1800,57 @@ const isLandscapeCinema = computed(() => (activeProject.value?.aspectRatio || '1
 const activeScene = computed(() => scenes.value.find((s) => s.id === activeSceneId.value) || scenes.value[0] || null);
 const firstSceneHasPreview = computed(() => Boolean(scenes.value[0]?.previewClipUrl));
 const activeVisualBible = computed(() => String(activeProject.value?.factBundle?.visualBible || '').trim());
+const activePropLibrary = computed(() => {
+  const pl = activeProject.value?.propLibrary;
+  if (!pl || typeof pl !== 'object') {
+    return { ready: false, propCount: 0, manifest: [], sheetUrl: '' };
+  }
+  return {
+    ready: Boolean(pl.ready),
+    propCount: Number(pl.propCount || (Array.isArray(pl.manifest) ? pl.manifest.length : 0)),
+    manifest: Array.isArray(pl.manifest) ? pl.manifest : [],
+    sheetUrl: String(pl.sheetUrl || ''),
+  };
+});
 const customStyles = computed(() => styles.value.filter((s) => s.userId != null));
+const activeStyleName = computed(() => {
+  const sid = activeProject.value?.styleId;
+  if (!sid) return '';
+  const found = styles.value.find((s) => s.id === sid);
+  return found?.name || '';
+});
+const activePreviewSnapshot = computed(() => {
+  const idx = previewingHistoryIndex.value;
+  if (idx == null || !Array.isArray(activeScene.value?.codeHistory)) return null;
+  return activeScene.value.codeHistory[idx] || null;
+});
+const displayedPreviewClipUrl = computed(() => (
+  activePreviewSnapshot.value
+    ? String(activePreviewSnapshot.value.previewClipUrl || '')
+    : String(activeScene.value?.previewClipUrl || '')
+));
+const displayedContactSheetUrl = computed(() => (
+  activePreviewSnapshot.value
+    ? String(activePreviewSnapshot.value.contactSheetUrl || '')
+    : String(activeScene.value?.contactSheetUrl || '')
+));
+const displayedBlindContactSheetUrl = computed(() => (
+  activePreviewSnapshot.value
+    ? String(activePreviewSnapshot.value.blindContactSheetUrl || '')
+    : String(activeScene.value?.blindContactSheetUrl || '')
+));
+const displayedPreviewFrames = computed(() => (
+  activePreviewSnapshot.value
+    ? (Array.isArray(activePreviewSnapshot.value.previewFrames) ? activePreviewSnapshot.value.previewFrames : [])
+    : (Array.isArray(activeScene.value?.previewFrames) ? activeScene.value.previewFrames : [])
+));
+const hasContactSheet = computed(() =>
+  Boolean(
+    displayedContactSheetUrl.value
+    || displayedBlindContactSheetUrl.value
+    || displayedPreviewFrames.value.length
+  )
+);
 
 const vlmSelectOptions = computed(() => {
   const base = [{ label: '审片 VLM：关闭（人工看拼图）', value: '' }];
@@ -1004,40 +1886,214 @@ function buildVlmBodyFields() {
   };
 }
 
-const activeQcWarnings = computed(() => {
-  const qc = activeScene.value?.qcReport;
-  if (!qc || typeof qc !== 'object') return [];
-  const list = [];
-  const l1 = qc.level1 || qc;
-  if (Array.isArray(l1?.issues)) {
-    l1.issues.forEach((it) => { if (it?.message) list.push(String(it.message)); });
+const activeScenePreviewWarning = computed(() =>
+  String(activeScene.value?.previewWarning || activeScene.value?.qcReport?.previewWarning || '').trim()
+);
+
+const errorRecoveryActions = computed(() => {
+  const msg = String(errorMsg.value || '');
+  if (!msg) return [];
+  const actions = [];
+  const hasCode = Boolean(activeScene.value?.codeContent);
+  const isRenderTimeout = /渲染超时|熔断|SLOW_FRAME_PERF|单帧绘制耗时|渲染服务暂时不可用/i.test(msg);
+  const isCodeOrPatchFail = /补丁|运行期错误|JS 执行失败|上下文超出|64KB/i.test(msg);
+  const isBudgetCap = /每日防刷上限|DAILY_LIMIT_REACHED/i.test(msg);
+
+  if (isBudgetCap) {
+    actions.push({ key: 'open_ai_settings', label: '去系统设置调整预算', primary: true });
   }
-  if (Array.isArray(l1?.warnings)) {
-    l1.warnings.forEach((it) => { if (it?.message) list.push(String(it.message)); });
+  if (isRenderTimeout && hasCode) {
+    actions.push({ key: 'optimize_perf', label: '让 AI 精简绘制开销', primary: true });
+    actions.push({ key: 'preview_15fps', label: '0 Token 极速 15fps 预览', primary: false });
   }
-  if (qc.level2Vlm?.feedback) list.push(String(qc.level2Vlm.feedback));
-  return list.slice(0, 4);
+  if (isCodeOrPatchFail && activeScene.value) {
+    actions.push({ key: 'full_rewrite', label: '改用整段重写', primary: true });
+  }
+  if (lastFailedAction.value === 'gen_all' && activeProject.value) {
+    actions.push({ key: 'resume_all', label: '从失败段断点续跑', primary: true });
+  } else if (lastFailedAction.value === 'partial_edit' && canSubmitPartialEdit.value && !isRenderTimeout && !isBudgetCap) {
+    actions.push({ key: 'retry_partial', label: '重试本次微调', primary: !isCodeOrPatchFail });
+  } else if (lastFailedAction.value === 'scene_regen' && activeScene.value && !isCodeOrPatchFail && !isBudgetCap) {
+    actions.push({ key: 'full_rewrite', label: '重试生成本段', primary: true });
+  }
+  if (activeScene.value?.codeHistory?.length) {
+    actions.push({ key: 'rollback_prev', label: '回退上一版', primary: false });
+  }
+  return actions.slice(0, 4);
 });
 
-const activeVlmSummary = computed(() => {
-  const vlm = activeScene.value?.qcReport?.level2Vlm;
-  if (!vlm || typeof vlm !== 'object' || vlm.skipped) return null;
-  if (!vlm.enabled) {
-    return {
-      title: '视觉审片提示',
-      text: '未配置视觉审片模型，建议抽查上方 6 帧无字幕拼图后决定是否微调重写。',
-      warn: false,
-    };
+function clearErrorState() {
+  errorMsg.value = '';
+  lastFailedAction.value = '';
+}
+
+function formatShortTime(iso) {
+  if (!iso) return '';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '';
+  const hh = String(d.getHours()).padStart(2, '0');
+  const mm = String(d.getMinutes()).padStart(2, '0');
+  return `${hh}:${mm}`;
+}
+
+function isCancelledError(err) {
+  return Boolean(err?.cancelled || err?.code === 'USER_CANCELLED');
+}
+
+function beginSyncVideoProgress(message) {
+  videoAbortController = new AbortController();
+  jobProgress.active = true;
+  jobProgress.percent = 0;
+  jobProgress.message = message || '正在调用大模型处理中…';
+  jobProgress.jobId = '';
+  jobProgress.indeterminate = true;
+  jobProgress.cancelling = false;
+  return videoAbortController.signal;
+}
+
+function endVideoProgress() {
+  jobProgress.active = false;
+  jobProgress.percent = 0;
+  jobProgress.message = '';
+  jobProgress.jobId = '';
+  jobProgress.indeterminate = false;
+  jobProgress.cancelling = false;
+  videoAbortController = null;
+}
+
+async function stopActiveVideoTask() {
+  if (!jobProgress.active && !busy.value) return;
+  jobProgress.cancelling = true;
+  const activeJobId = jobProgress.jobId;
+  const ctrl = videoAbortController;
+  videoAbortController = null;
+  if (ctrl) {
+    try { ctrl.abort('USER_CANCELLED'); } catch { /* ignore */ }
   }
-  const defects = Array.isArray(vlm.defects) && vlm.defects.length
-    ? vlm.defects.map((d) => `[帧${d.frame || '?'}] ${d.issue || ''}`).join('；')
-    : '';
-  return {
-    title: vlm.passed ? 'VLM 盲测通过' : 'VLM 盲测建议修改',
-    text: [vlm.feedback, defects].filter(Boolean).join(' · ') || '已完成 6 帧无字幕盲测审片',
-    warn: !vlm.passed,
+  try {
+    if (activeJobId) {
+      await props.wb.request(`/api/video/jobs/${activeJobId}/cancel`, {
+        method: 'POST',
+        body: {},
+        timeoutMs: 8000,
+      });
+    } else {
+      await props.wb.request('/api/ai/cancel', {
+        method: 'POST',
+        body: {},
+        timeoutMs: 8000,
+      });
+    }
+  } catch {
+    // Best-effort backend cancel
+  }
+}
+
+function selectVersionForPreview(idx) {
+  previewingHistoryIndex.value = idx;
+  if (idx != null) {
+    const snap = activeScene.value?.codeHistory?.[idx];
+    if (snap && !snap.previewClipUrl && (snap.contactSheetUrl || snap.blindContactSheetUrl || snap.previewFrames?.length)) {
+      previewTab.value = 'sheet';
+    } else {
+      previewTab.value = 'scene';
+    }
+  } else {
+    previewTab.value = 'scene';
+  }
+}
+
+const activeQcDiagItems = computed(() => {
+  const qc = activeScene.value?.qcReport;
+  if (!qc || typeof qc !== 'object') return [];
+  const items = [];
+  const seen = new Set();
+  const pushUnique = (id, badge, kind, text, fixInstruction = '') => {
+    const clean = String(text || '').trim();
+    if (!clean || seen.has(clean)) return;
+    seen.add(clean);
+    items.push({ id, badge, kind, text: clean, fixInstruction: String(fixInstruction || '').trim() });
   };
+  const l1 = qc.level1 || qc;
+  if (Array.isArray(l1?.issues)) {
+    l1.issues.forEach((it, idx) => {
+      if (it?.message) pushUnique(`l1-${idx}`, '画面质检', 'l1', it.message, it.message);
+    });
+  }
+  const vlm = qc.level2Vlm;
+  if (vlm && typeof vlm === 'object' && !vlm.skipped && vlm.passed === false) {
+    const defects = Array.isArray(vlm.defects) ? vlm.defects.filter((d) => d && (d.issue || d.fixInstruction)) : [];
+    if (defects.length > 0) {
+      defects.slice(0, 5).forEach((d, idx) => {
+        const frameTag = d.frame ? `帧${String(d.frame).replace(/^帧/, '')}` : `建议${idx + 1}`;
+        const summary = String(d.issue || d.fixInstruction || '').trim();
+        const fix = String(d.fixInstruction || d.issue || '').trim();
+        pushUnique(`vlm-${idx}`, frameTag, 'vlm', summary, `[${frameTag}] ${summary}${fix && fix !== summary ? ` -> ${fix}` : ''}`);
+      });
+    } else if (vlm.feedback) {
+      pushUnique('vlm-fb', '视觉审片', 'vlm', vlm.feedback, vlm.feedback);
+    }
+  }
+  return items;
 });
+
+const showCompactQcDiagBar = computed(() => {
+  if (!activeScene.value || activeScenePreviewWarning.value) return false;
+  if (activeScene.value.qcReport?.qcDismissed) return false;
+  return activeScene.value.status === 'QC_WARN' || activeQcDiagItems.value.length > 0;
+});
+
+const qcDiagHeadline = computed(() => {
+  const qc = activeScene.value?.qcReport || {};
+  const attempts = Number(qc.attempts || qc.qcAttempts || 0);
+  const count = activeQcDiagItems.value.length;
+  if (attempts >= 2 && count > 0) {
+    return `后台已自动修复 ${attempts} 轮，仍有 ${count} 项建议优化`;
+  }
+  if (count > 0) {
+    return `质检发现 ${count} 项待优化，可直接按清单一键修复`;
+  }
+  return '本段存在质检提示，可一键自动修复或忽略放行';
+});
+
+watch(activeQcDiagItems, (items) => {
+  selectedQcDiagIds.value = items.map((it) => it.id);
+  qcDiagExpanded.value = false;
+}, { immediate: true });
+
+function toggleQcDiagItem(id) {
+  if (selectedQcDiagIds.value.includes(id)) {
+    selectedQcDiagIds.value = selectedQcDiagIds.value.filter((x) => x !== id);
+  } else {
+    selectedQcDiagIds.value = [...selectedQcDiagIds.value, id];
+  }
+}
+
+async function runFixSelectedQcIssues() {
+  if (!activeScene.value || busy.value) return;
+  const chosen = activeQcDiagItems.value.filter((it) => selectedQcDiagIds.value.includes(it.id));
+  const lines = chosen.map((it, i) => `${i + 1}. ${it.fixInstruction || it.text}`);
+  const instruction = lines.length > 0
+    ? `请仅针对以下质检清单精准修复，保留其余正常镜头与道具造型：\n${lines.join('\n')}`
+    : '请根据上一轮质检反馈修复本段构图、居中与动作问题，保留原有正常镜头。';
+  await runRegenerateSceneCode(true, instruction);
+}
+
+async function dismissActiveSceneQc() {
+  if (!activeScene.value || busy.value) return;
+  const sceneId = activeScene.value.id;
+  try {
+    const res = await props.wb.request(`/api/video/scenes/${sceneId}/dismiss-qc`, { method: 'POST' });
+    if (res?.scene) {
+      const idx = scenes.value.findIndex((s) => s.id === sceneId);
+      if (idx >= 0) scenes.value[idx] = res.scene;
+    }
+    qcDiagExpanded.value = false;
+    props.wb.notify?.({ type: 'success', title: '已忽略告警，本段按通过放行' });
+  } catch (err) {
+    errorMsg.value = err.message;
+  }
+}
 
 const kbBlocked = computed(() => useKnowledgeBase.value && knowledgeSourceCount.value === 0);
 const canCreateProject = computed(() => !kbBlocked.value && createForm.topic.trim().length > 0);
@@ -1059,10 +2115,6 @@ const bgmSelectOptions = computed(() => [
 const voiceSelectOptions = computed(() =>
   voices.value.map((v) => ({ label: v.label || v.id, value: v.id }))
 );
-const previewTabOptions = computed(() => [
-  { label: isLandscapeCinema.value ? '单段预览' : '单幕预览', value: 'scene' },
-  { label: '整片预览', value: 'full' },
-]);
 const fullPreviewVideoUrl = computed(() =>
   activeProject.value?.outputVideoUrl || activeProject.value?.previewVideoUrl || ''
 );
@@ -1088,18 +2140,143 @@ function formatShotType(st) {
   return map[st] || '';
 }
 
+function formatDrawMode(sub) {
+  if (!sub) return '动作';
+  if (sub.drawMode === 'blank' || sub.mode === 'center_blank') return '留白';
+  const map = {
+    concrete_action: '动作',
+    camera_zoom: '运镜',
+    mass_simulation: '群聚',
+    diagram: '示意',
+    schematic: '示意',
+    transition: '转场',
+    hero_reveal: '揭示',
+    compare: '对照',
+  };
+  return map[sub.drawMode] || '动作';
+}
+
+function formatCueRange(sub) {
+  const s = Number(sub?.startSec || 0).toFixed(1);
+  const e = Number(sub?.endSec || 0).toFixed(1);
+  return `${s}s–${e}s`;
+}
+
+function formatCueTag(sub) {
+  const s = Number(sub?.startSec || 0).toFixed(1);
+  const e = Number(sub?.endSec || 0).toFixed(1);
+  return `[${s}s-${e}s]`;
+}
+
+const selectedCueItems = computed(() => {
+  const subs = sceneEdit.subtitles || [];
+  return selectedCueIndices.value
+    .filter((idx) => idx >= 0 && idx < subs.length)
+    .map((idx) => {
+      const sub = subs[idx];
+      return {
+        idx,
+        sub,
+        startSec: Number(sub?.startSec || 0),
+        endSec: Number(sub?.endSec || 0),
+        displayRange: formatCueRange(sub),
+        tagRange: formatCueTag(sub),
+        note: String(cueInstructions[idx] || '').trim(),
+      };
+    })
+    .sort((a, b) => (a.startSec - b.startSec) || (a.idx - b.idx));
+});
+
+const activePlayingCueIndex = computed(() => {
+  const t = videoCurrentTime.value;
+  if (t < 0 || !sceneEdit.subtitles.length) return -1;
+  return sceneEdit.subtitles.findIndex((sub, idx) => {
+    const start = Number(sub?.startSec || 0);
+    const end = Number(sub?.endSec || 0);
+    const isLast = idx === sceneEdit.subtitles.length - 1;
+    return t >= start && (isLast ? t <= end + 0.2 : t < end);
+  });
+});
+
+const activePlayingCue = computed(() =>
+  activePlayingCueIndex.value >= 0 ? sceneEdit.subtitles[activePlayingCueIndex.value] : null
+);
+
+const commonInstructionPlaceholder = computed(() =>
+  selectedCueItems.value.length > 0
+    ? '公共微调指令（可选）：如「选中的这几段镜头都放慢一点、主体放大 1.3 倍」'
+    : '整段通用微调指令：如「整体色调更暖一点、镜头推近更柔和」'
+);
+
+const composedEditInstruction = computed(() => {
+  const common = rewriteInstruction.value.trim();
+  const items = selectedCueItems.value;
+  if (!items.length) return common;
+
+  const hasPerCueNotes = items.some((it) => it.note.length > 0);
+  if (!hasPerCueNotes) {
+    if (!common) return '';
+    const ranges = items.map((it) => it.tagRange).join('、');
+    return `请针对以下时间区间统一进行局部微调，未提及区间保持不变：\n${ranges}\n修改要求：${common}`;
+  }
+
+  const lines = ['请按以下时间区间进行局部微调，未提及区间保持不变：'];
+  for (const it of items) {
+    lines.push(`- ${it.tagRange} ${it.note || '（按下方公共要求调整）'}`);
+  }
+  if (common) {
+    lines.push(`公共修改要求：${common}`);
+  }
+  return lines.join('\n');
+});
+
+const canSubmitPartialEdit = computed(() => Boolean(composedEditInstruction.value.trim()));
+
+function isCueSelected(idx) {
+  return selectedCueIndices.value.includes(idx);
+}
+
+function toggleCueSelect(idx) {
+  const pos = selectedCueIndices.value.indexOf(idx);
+  if (pos >= 0) {
+    selectedCueIndices.value = selectedCueIndices.value.filter((i) => i !== idx);
+  } else {
+    selectedCueIndices.value = [...selectedCueIndices.value, idx];
+  }
+}
+
+function removeSelectedCue(idx) {
+  selectedCueIndices.value = selectedCueIndices.value.filter((i) => i !== idx);
+}
+
+function clearSelectedCues() {
+  selectedCueIndices.value = [];
+  Object.keys(cueInstructions).forEach((k) => { delete cueInstructions[k]; });
+}
+
+function toggleSelectAllCues() {
+  if (selectedCueIndices.value.length === sceneEdit.subtitles.length) {
+    selectedCueIndices.value = [];
+  } else {
+    selectedCueIndices.value = sceneEdit.subtitles.map((_, idx) => idx);
+  }
+}
+
 function syncConceptsFromProject(proj) {
   if (!proj) return;
   conceptsWorldPreset.value = proj.worldPreset || 'nocturne';
   conceptsVisualBible.value = String(proj.factBundle?.visualBible || '');
   conceptsMeta.oneLineThesis = String(proj.factBundle?.oneLineThesis || '');
   conceptsMeta.ahaMoment = String(proj.factBundle?.ahaMoment || '');
+  conceptsMeta.version = Number(proj.factBundle?.conceptVersion || 1);
+  conceptsMeta.history = Array.isArray(proj.factBundle?.conceptHistory) ? proj.factBundle.conceptHistory : [];
   const list = Array.isArray(proj.conceptMetaphors) ? proj.conceptMetaphors : [];
   conceptMetaphorsDraft.value = list.map((m) => ({
     concept: m.concept || '',
     everydayMetaphor: m.everydayMetaphor || '',
     visualAnchor: m.visualAnchor || '',
     whyItClicks: m.whyItClicks || '',
+    locked: Boolean(m.locked),
   }));
 }
 
@@ -1118,10 +2295,14 @@ watch(vlmSelectOptions, (opts) => {
   }
 });
 
-watch(activeScene, (sc) => {
+watch(activeScene, (sc, prevSc) => {
   if (!sc) return;
+  const switchedScene = !prevSc || prevSc.id !== sc.id;
   if (!sc.blindContactSheetUrl && sheetViewMode.value === 'blind') {
     sheetViewMode.value = 'subtitled';
+  }
+  if (previewTab.value === 'sheet' && !sc.contactSheetUrl && !sc.blindContactSheetUrl && !(sc.previewFrames?.length)) {
+    previewTab.value = 'scene';
   }
   sceneEdit.badge = sc.badge || '';
   sceneEdit.keyword = sc.keyword || '';
@@ -1131,6 +2312,21 @@ watch(activeScene, (sc) => {
   sceneEdit.subtitles = Array.isArray(sc.subtitles)
     ? sc.subtitles.map((s) => ({ ...s }))
     : [];
+  if (switchedScene) {
+    clearSelectedCues();
+    rewriteInstruction.value = '';
+    videoCurrentTime.value = -1;
+    versionHistoryOpen.value = false;
+    previewingHistoryIndex.value = null;
+    inspectorTab.value = sc.codeContent ? 'tweak' : 'script';
+  } else if (previewingHistoryIndex.value != null && (!Array.isArray(sc.codeHistory) || previewingHistoryIndex.value >= sc.codeHistory.length)) {
+    previewingHistoryIndex.value = null;
+  }
+});
+
+watch(activeProjectId, () => {
+  propSyncUnlinkedScenes.value = [];
+  previewingHistoryIndex.value = null;
 });
 
 watch(
@@ -1251,6 +2447,11 @@ function startNewProject() {
   studioStep.value = 'concepts';
   previewTab.value = 'scene';
   sheetViewMode.value = 'subtitled';
+  inspectorTab.value = 'tweak';
+  visualBibleExpanded.value = false;
+  clearSelectedCues();
+  rewriteInstruction.value = '';
+  videoCurrentTime.value = -1;
   exportFps.value = 60;
   conceptsWorldPreset.value = 'nocturne';
   conceptsVisualBible.value = '';
@@ -1277,7 +2478,7 @@ function openFullPreviewTab() {
 }
 
 function addMetaphor() {
-  conceptMetaphorsDraft.value.push({ concept: '', everydayMetaphor: '', visualAnchor: '', whyItClicks: '' });
+  conceptMetaphorsDraft.value.push({ concept: '', everydayMetaphor: '', visualAnchor: '', whyItClicks: '', locked: false });
 }
 
 function removeMetaphor(idx) {
@@ -1349,9 +2550,11 @@ async function createAndFindConcepts() {
     scenes.value = [];
     studioStep.value = 'concepts';
 
+    const signal = beginSyncVideoProgress('正在调用模型寻找日常具象形象…');
     const res = await props.wb.request(`/api/video/projects/${proj.id}/concepts`, {
       method: 'POST',
       body: { knowledgeMode: proj.knowledgeMode },
+      signal,
     });
     const updated = res.project || proj;
     projects.value = [updated, ...projects.value.filter((p) => p.id !== proj.id)];
@@ -1362,8 +2565,13 @@ async function createAndFindConcepts() {
     studioStep.value = 'concepts';
     props.wb.notify?.({ type: 'success', title: `已找到 ${conceptMetaphorsDraft.value.length} 个日常具象形象，确认后生成分镜` });
   } catch (err) {
-    errorMsg.value = err.message;
+    if (isCancelledError(err)) {
+      props.wb.notify?.({ type: 'info', title: '已停止生成，项目已保留' });
+    } else {
+      errorMsg.value = err.message;
+    }
   } finally {
+    endVideoProgress();
     busyAction.value = '';
   }
 }
@@ -1373,15 +2581,62 @@ async function runGenerateConcepts() {
   errorMsg.value = '';
   busyAction.value = 'concepts';
   try {
+    const lockedCards = conceptMetaphorsDraft.value
+      .filter((m) => Boolean(m?.locked) && (String(m.concept || '').trim() || String(m.everydayMetaphor || '').trim()))
+      .map((m) => ({
+        concept: String(m.concept || '').trim(),
+        everydayMetaphor: String(m.everydayMetaphor || '').trim(),
+        visualAnchor: String(m.visualAnchor || '').trim(),
+        whyItClicks: String(m.whyItClicks || '').trim(),
+      }));
+    const hint = conceptsDirectionHint.value.trim();
+    const signal = beginSyncVideoProgress(
+      lockedCards.length > 0
+        ? `正在保留 ${lockedCards.length} 张锁定卡片，为其换一套全新具象形象…`
+        : '正在避开历史方案，重新构思全新日常具象形象…'
+    );
     const res = await props.wb.request(`/api/video/projects/${activeProject.value.id}/concepts`, {
       method: 'POST',
-      body: { knowledgeMode: activeProject.value.knowledgeMode, worldPreset: conceptsWorldPreset.value },
+      body: {
+        knowledgeMode: activeProject.value.knowledgeMode,
+        worldPreset: conceptsWorldPreset.value,
+        directionHint: hint,
+        lockedMetaphors: lockedCards,
+      },
+      signal,
     });
     if (res.project) {
       activeProject.value = res.project;
       syncConceptsFromProject(res.project);
     }
-    props.wb.notify?.({ type: 'success', title: '具象形象已重新生成' });
+    conceptsDirectionHint.value = '';
+    props.wb.notify?.({ type: 'success', title: `已生成新方案 v${currentConceptVersion.value}（可随时切回旧版对比）` });
+  } catch (err) {
+    if (isCancelledError(err)) {
+      props.wb.notify?.({ type: 'info', title: '已停止生成，原有形象已保留' });
+    } else {
+      errorMsg.value = err.message;
+    }
+  } finally {
+    endVideoProgress();
+    busyAction.value = '';
+  }
+}
+
+async function restoreConceptHistory(historyIndex) {
+  if (!activeProject.value || busy.value) return;
+  errorMsg.value = '';
+  busyAction.value = 'save_concepts';
+  try {
+    const res = await props.wb.request(`/api/video/projects/${activeProject.value.id}/concepts`, {
+      method: 'PUT',
+      body: { restoreHistoryIndex: historyIndex },
+    });
+    if (res.project) {
+      activeProject.value = res.project;
+      syncConceptsFromProject(res.project);
+    }
+    props.wb.notify?.({ type: 'success', title: `已切回形象方案 v${currentConceptVersion.value}` });
   } catch (err) {
     errorMsg.value = err.message;
   } finally {
@@ -1427,6 +2682,7 @@ async function confirmConceptsAndStoryboard() {
         conceptMetaphors: conceptMetaphorsDraft.value,
       },
     });
+    const signal = beginSyncVideoProgress('正在调用模型策划连续段落分镜…');
     const sb = await props.wb.request(`/api/video/projects/${activeProject.value.id}/storyboard`, {
       method: 'POST',
       body: {
@@ -1436,6 +2692,7 @@ async function confirmConceptsAndStoryboard() {
         sceneCount: 3,
         synthesizeTts: activeProject.value.audioMode === 'narrated',
       },
+      signal,
     });
     if (sb.project) {
       activeProject.value = sb.project;
@@ -1453,8 +2710,13 @@ async function confirmConceptsAndStoryboard() {
         : `连续段落分镜已生成（${scenes.value.length} 段），请先生成第 1 段样片验收`,
     });
   } catch (err) {
-    errorMsg.value = err.message;
+    if (isCancelledError(err)) {
+      props.wb.notify?.({ type: 'info', title: '已停止生成分镜，原有内容已保留' });
+    } else {
+      errorMsg.value = err.message;
+    }
   } finally {
+    endVideoProgress();
     busyAction.value = '';
   }
 }
@@ -1473,6 +2735,7 @@ async function createAndGenerateStoryboard() {
     scenes.value = [];
     studioStep.value = 'concepts';
 
+    const signal = beginSyncVideoProgress('正在调用模型策划分镜剧本…');
     const sb = await props.wb.request(`/api/video/projects/${proj.id}/storyboard`, {
       method: 'POST',
       body: {
@@ -1481,6 +2744,7 @@ async function createAndGenerateStoryboard() {
         sceneCount: 3,
         synthesizeTts: proj.audioMode === 'narrated',
       },
+      signal,
     });
     const enrichedProj = sb.project || {
       ...proj,
@@ -1503,8 +2767,13 @@ async function createAndGenerateStoryboard() {
         : `分镜已生成（${scenes.value.length} 段）`,
     });
   } catch (err) {
-    errorMsg.value = err.message;
+    if (isCancelledError(err)) {
+      props.wb.notify?.({ type: 'info', title: '已停止生成分镜，项目已保留' });
+    } else {
+      errorMsg.value = err.message;
+    }
   } finally {
+    endVideoProgress();
     busyAction.value = '';
   }
 }
@@ -1517,6 +2786,7 @@ async function handleStoryboardAction() {
   errorMsg.value = '';
   busyAction.value = 'storyboard';
   try {
+    const signal = beginSyncVideoProgress('正在重新策划分镜剧本…');
     const sb = await props.wb.request(`/api/video/projects/${activeProject.value.id}/storyboard`, {
       method: 'POST',
       body: {
@@ -1526,6 +2796,7 @@ async function handleStoryboardAction() {
         sceneCount: isLandscapeCinema.value ? 3 : Math.max(3, scenes.value.length || 4),
         synthesizeTts: activeProject.value.audioMode === 'narrated',
       },
+      signal,
     });
     if (sb.project) {
       activeProject.value = sb.project;
@@ -1541,8 +2812,13 @@ async function handleStoryboardAction() {
       title: warnCount > 0 ? `分镜已重新生成（含 ${warnCount} 条告警）` : '分镜已重新生成',
     });
   } catch (err) {
-    errorMsg.value = err.message;
+    if (isCancelledError(err)) {
+      props.wb.notify?.({ type: 'info', title: '已停止重分镜，原分镜已保留' });
+    } else {
+      errorMsg.value = err.message;
+    }
   } finally {
+    endVideoProgress();
     busyAction.value = '';
   }
 }
@@ -1589,32 +2865,49 @@ function extractStartSecFromInstruction(text) {
   return Number.isFinite(start) && start >= 0 ? start : null;
 }
 
-function prefillIntervalEdit(sub) {
-  const s = Number(sub.startSec || 0).toFixed(1);
-  const e = Number(sub.endSec || 0).toFixed(1);
-  const tag = `[${s}s-${e}s] `;
-  if (!rewriteInstruction.value.trim().startsWith(tag.trim())) {
-    rewriteInstruction.value = `${tag}${rewriteInstruction.value.trim()}`;
+function seekToCue(sub) {
+  const target = Math.max(0, Number(sub?.startSec || 0) + 0.08);
+  previewTab.value = 'scene';
+  videoCurrentTime.value = target;
+  if (sceneVideoRef.value && Number.isFinite(sceneVideoRef.value.duration) && sceneVideoRef.value.duration > 0.1) {
+    const maxSeek = Math.max(0, sceneVideoRef.value.duration - 0.1);
+    sceneVideoRef.value.currentTime = Math.min(target, maxSeek);
+  } else {
+    pendingSeekSec.value = target;
   }
-  nextTick(() => rewriteInputRef.value?.focus?.());
+}
+
+function onSceneVideoTimeUpdate(event) {
+  const el = event?.target || sceneVideoRef.value;
+  if (!el) return;
+  const t = Number(el.currentTime);
+  if (Number.isFinite(t)) {
+    videoCurrentTime.value = t;
+  }
 }
 
 function onSceneVideoLoaded() {
   if (pendingSeekSec.value == null || !sceneVideoRef.value) return;
   const rawDur = Number(sceneVideoRef.value.duration);
   const maxSeek = Number.isFinite(rawDur) && rawDur > 0.1 ? rawDur - 0.1 : pendingSeekSec.value;
-  sceneVideoRef.value.currentTime = Math.min(Math.max(0, pendingSeekSec.value), maxSeek);
+  const target = Math.min(Math.max(0, pendingSeekSec.value), maxSeek);
+  sceneVideoRef.value.currentTime = target;
+  videoCurrentTime.value = target;
   pendingSeekSec.value = null;
 }
 
-async function runRegenerateSceneCode(preserveExistingCode = true) {
+async function runRegenerateSceneCode(preserveExistingCode = true, instructionOverride = null) {
   if (!activeScene.value || !activeProject.value) return;
   const projectId = activeProject.value.id;
   const sceneId = activeScene.value.id;
-  errorMsg.value = '';
+  clearErrorState();
   busyAction.value = 'scene_code';
-  const ins = rewriteInstruction.value.trim();
-  const focusSec = preserveExistingCode ? extractStartSecFromInstruction(ins) : null;
+  const ins = instructionOverride !== null
+    ? String(instructionOverride).trim()
+    : (preserveExistingCode ? composedEditInstruction.value.trim() : rewriteInstruction.value.trim());
+  const focusSec = preserveExistingCode
+    ? (selectedCueItems.value.length ? selectedCueItems.value[0].startSec : extractStartSecFromInstruction(ins))
+    : null;
   let succeeded = false;
   try {
     const res = await props.wb.request(`/api/video/scenes/${sceneId}/regenerate-code`, {
@@ -1640,18 +2933,31 @@ async function runRegenerateSceneCode(preserveExistingCode = true) {
       if (idx >= 0) scenes.value[idx] = res.scene;
     }
     succeeded = true;
+    previewingHistoryIndex.value = null;
     pendingSeekSec.value = focusSec;
-    previewTab.value = 'scene';
-    rewriteInstruction.value = '';
     const latestScene = scenes.value.find((s) => s.id === sceneId);
+    const hasPreviewWarn = Boolean(latestScene?.previewWarning || latestScene?.qcReport?.previewWarning);
+    previewTab.value = (hasPreviewWarn && !latestScene?.previewClipUrl && hasContactSheet.value) ? 'sheet' : 'scene';
+    inspectorTab.value = 'tweak';
+    if (instructionOverride === null) {
+      clearSelectedCues();
+      rewriteInstruction.value = '';
+    }
     props.wb.notify?.({
-      type: latestScene?.status === 'QC_WARN' ? 'warning' : 'success',
-      title: latestScene?.status === 'QC_WARN' ? '预览已生成（含质检告警）' : '本段预览与 6 帧拼图已生成',
+      type: (latestScene?.status === 'QC_WARN' || hasPreviewWarn) ? 'warning' : 'success',
+      title: hasPreviewWarn
+        ? '代码与 6 帧抽查图已保留（预览片可点 0 Token 重渲）'
+        : (latestScene?.status === 'QC_WARN' ? '预览已生成（含质检告警）' : '本段预览与 6 帧拼图已生成'),
     });
   } catch (err) {
-    errorMsg.value = err.message;
+    if (isCancelledError(err)) {
+      props.wb.notify?.({ type: 'info', title: '已停止生成，原有画面已保留' });
+    } else {
+      lastFailedAction.value = preserveExistingCode ? 'partial_edit' : 'scene_regen';
+      errorMsg.value = err.message;
+    }
   } finally {
-    jobProgress.active = false;
+    endVideoProgress();
     busyAction.value = '';
     if (!succeeded) {
       try {
@@ -1663,18 +2969,302 @@ async function runRegenerateSceneCode(preserveExistingCode = true) {
   }
 }
 
-async function runRollbackSceneCode() {
+async function runPreviewSceneOnly(previewFps = 30) {
   if (!activeScene.value) return;
-  errorMsg.value = '';
+  const sceneId = activeScene.value.id;
+  clearErrorState();
+  busyAction.value = 'preview_only';
+  try {
+    const signal = beginSyncVideoProgress(`正在 0 Token 重渲 ${previewFps}fps 预览片…`);
+    const res = await props.wb.request(`/api/video/scenes/${sceneId}/preview-only`, {
+      method: 'POST',
+      body: { previewFps },
+      signal,
+    });
+    if (res.scene) {
+      const idx = scenes.value.findIndex((s) => s.id === sceneId);
+      if (idx >= 0) scenes.value[idx] = res.scene;
+    }
+    previewingHistoryIndex.value = null;
+    previewTab.value = 'scene';
+    props.wb.notify?.({ type: 'success', title: `已 0 Token 重渲 ${previewFps}fps 预览片` });
+  } catch (err) {
+    if (isCancelledError(err)) {
+      props.wb.notify?.({ type: 'info', title: '已停止重渲染，原有预览已保留' });
+    } else {
+      lastFailedAction.value = 'preview_only';
+      errorMsg.value = err.message;
+    }
+  } finally {
+    endVideoProgress();
+    busyAction.value = '';
+  }
+}
+
+async function runOptimizeScenePerformance() {
+  if (!activeScene.value?.codeContent) return;
+  const perfIns = '请优化本段 Canvas 2D 绘制性能防止渲染超时：把大量静态重复元素（如满碗米粒、点阵、复杂背景）在模块顶层用 lib.createCanvas(lib.W, lib.H) 离屏预渲染一次，在 render(t) 中直接 ctx.drawImage 复用；减少每帧循环内 shadowBlur 与上百个独立渐变，确保单帧耗时 < 60ms，同时完整保留当前视觉构图与微调效果。';
+  await runRegenerateSceneCode(true, perfIns);
+}
+
+async function runRegenerateProjectProps() {
+  if (!activeProject.value) return;
+  const projectId = activeProject.value.id;
+  clearErrorState();
+  busyAction.value = 'regen_props';
+  let succeeded = false;
+  try {
+    const res = await props.wb.request(`/api/video/projects/${projectId}/props/regenerate`, {
+      method: 'POST',
+      body: {
+        instruction: propInstruction.value.trim(),
+        preserveExistingCode: Boolean(activePropLibrary.value.ready),
+        async: true,
+      },
+    });
+    let payload = res;
+    if (res.async && res.jobId) {
+      settingsDrawerOpen.value = false;
+      propSheetModalOpen.value = false;
+      const jobOut = await awaitVideoJob(res.jobId, '正在精绘本片专属矢量道具并智能同步到视频…');
+      payload = jobOut || {};
+    }
+    succeeded = true;
+    await loadProjectDetail(projectId, { preserveError: false });
+    const refreshed = Array.isArray(payload.autoRefreshedSceneIds) ? payload.autoRefreshedSceneIds : [];
+    const unlinked = Array.isArray(payload.unlinkedScenes) ? payload.unlinkedScenes : [];
+    propSyncUnlinkedScenes.value = unlinked;
+    propInstruction.value = '';
+    if (refreshed.length > 0 && unlinked.length === 0) {
+      props.wb.notify?.({ type: 'success', title: `道具精绘完成，已自动 0 Token 刷新 ${refreshed.length} 段预览视频` });
+    } else if (refreshed.length > 0 && unlinked.length > 0) {
+      props.wb.notify?.({ type: 'success', title: `已自动刷新 ${refreshed.length} 段预览，另有 ${unlinked.length} 个旧段落可一键接入新道具` });
+    } else if (unlinked.length > 0) {
+      props.wb.notify?.({ type: 'warning', title: `道具精绘已完成，${unlinked.length} 个旧段落尚未调用 lib.props，请点上方按钮一键接入` });
+    } else {
+      props.wb.notify?.({ type: 'success', title: '本片专属可动道具已精绘并更新定妆图' });
+    }
+    if (activePropLibrary.value.sheetUrl && !refreshed.length) {
+      propSheetModalOpen.value = true;
+    }
+  } catch (err) {
+    if (isCancelledError(err)) {
+      props.wb.notify?.({ type: 'info', title: '已停止道具精绘，原有道具与视频已保留' });
+    } else {
+      errorMsg.value = err.message;
+    }
+  } finally {
+    endVideoProgress();
+    busyAction.value = '';
+    if (!succeeded) {
+      try {
+        await loadProjectDetail(projectId, { preserveError: true });
+      } catch {
+      }
+    }
+  }
+}
+
+async function runSyncPropsToScenes(sceneIdsOverride = null) {
+  if (!activeProject.value) return;
+  const projectId = activeProject.value.id;
+  const targetIds = Array.isArray(sceneIdsOverride) && sceneIdsOverride.length
+    ? sceneIdsOverride
+    : propSyncUnlinkedScenes.value.map((s) => s.sceneId).filter(Boolean);
+  if (!targetIds.length) return;
+  clearErrorState();
+  busyAction.value = 'sync_props';
+  let succeeded = false;
+  try {
+    const res = await props.wb.request(`/api/video/projects/${projectId}/props/sync-scenes`, {
+      method: 'POST',
+      body: {
+        sceneIds: targetIds,
+        async: true,
+        ...buildVlmBodyFields(),
+      },
+    });
+    if (res.async && res.jobId) {
+      await awaitVideoJob(res.jobId, `正在为 ${targetIds.length} 个旧段落接入新道具并重绘预览…`);
+    }
+    succeeded = true;
+    propSyncUnlinkedScenes.value = [];
+    await loadProjectDetail(projectId, { preserveError: false });
+    previewTab.value = 'scene';
+    props.wb.notify?.({ type: 'success', title: `已完成 ${targetIds.length} 个旧段落的新道具接入与视频刷新` });
+  } catch (err) {
+    if (isCancelledError(err)) {
+      props.wb.notify?.({ type: 'info', title: '已停止接入同步，已完成段落已保留' });
+    } else {
+      errorMsg.value = err.message;
+    }
+  } finally {
+    endVideoProgress();
+    busyAction.value = '';
+    if (!succeeded) {
+      try {
+        await loadProjectDetail(projectId, { preserveError: true });
+      } catch {
+      }
+    }
+  }
+}
+
+function openVlmRefineModal() {
+  if (!activeScene.value || !activeProject.value) return;
+  vlmRefineFocusInput.value = composedEditInstruction.value.trim();
+  vlmRefineModalOpen.value = true;
+}
+
+async function submitVlmRefineFromModal() {
+  if (!selectedVlmKey.value) {
+    props.wb.notify?.({
+      type: 'warning',
+      title: '请先选择一个多模态视觉模型（VLM），再开始看图精修',
+    });
+    return;
+  }
+  const focusText = vlmRefineFocusInput.value.trim();
+  vlmRefineModalOpen.value = false;
+  await runVlmRefineScene(focusText);
+}
+
+async function runVlmRefineScene(focusOverride = null) {
+  if (!activeScene.value || !activeProject.value) return;
+  if (!selectedVlmKey.value) {
+    vlmRefineModalOpen.value = true;
+    props.wb.notify?.({
+      type: 'warning',
+      title: '请先选择一个多模态视觉模型（VLM），再点击「开始 VLM 看图精修」',
+    });
+    return;
+  }
+  const projectId = activeProject.value.id;
+  const sceneId = activeScene.value.id;
+  const instructionText = typeof focusOverride === 'string'
+    ? focusOverride.trim()
+    : composedEditInstruction.value.trim();
+  clearErrorState();
+  busyAction.value = 'vlm_refine';
+  let succeeded = false;
+  try {
+    const res = await props.wb.request(`/api/video/scenes/${sceneId}/vlm-refine`, {
+      method: 'POST',
+      body: {
+        instruction: instructionText,
+        async: true,
+        ...buildVlmBodyFields(),
+      },
+    });
+    let finalRes = res;
+    if (res.async && res.jobId) {
+      finalRes = (await awaitVideoJob(res.jobId, 'VLM 正在审阅 6 帧无字幕拼图并定点精修造型与构图…')) || res;
+      await loadProjectDetail(projectId, { preserveError: false });
+      activeSceneId.value = sceneId;
+    } else if (res.scene) {
+      const idx = scenes.value.findIndex((s) => s.id === sceneId);
+      if (idx >= 0) scenes.value[idx] = res.scene;
+    }
+    succeeded = true;
+    previewingHistoryIndex.value = null;
+    previewTab.value = 'scene';
+    props.wb.notify?.({
+      type: 'success',
+      title: finalRes.refined === false
+        ? 'VLM 看图审片已通过，当前画面未发现严重造型或构图缺陷'
+        : 'VLM 看图审片并完成定点精修，新预览已更新',
+    });
+  } catch (err) {
+    if (isCancelledError(err)) {
+      props.wb.notify?.({ type: 'info', title: '已停止 VLM 看图精修，原有画面已保留' });
+    } else {
+      errorMsg.value = err.message;
+    }
+  } finally {
+    endVideoProgress();
+    busyAction.value = '';
+    if (!succeeded) {
+      try {
+        await loadProjectDetail(projectId, { preserveError: true });
+      } catch {
+      }
+    }
+  }
+}
+
+async function runRecoveryAction(actionKey) {
+  if (actionKey === 'open_ai_settings') {
+    props.wb.openSettings?.('ai');
+  } else if (actionKey === 'open_settings') {
+    settingsDrawerOpen.value = true;
+  } else if (actionKey === 'optimize_perf') {
+    await runOptimizeScenePerformance();
+  } else if (actionKey === 'preview_15fps') {
+    await runPreviewSceneOnly(15);
+  } else if (actionKey === 'full_rewrite') {
+    await runRegenerateSceneCode(false);
+  } else if (actionKey === 'resume_all') {
+    await runGenerateAllScenes();
+  } else if (actionKey === 'retry_partial') {
+    await runRegenerateSceneCode(true);
+  } else if (actionKey === 'rollback_prev') {
+    await runRollbackSceneCode(0);
+  }
+}
+
+async function runRollbackSceneCode(historyIndex = 0) {
+  if (!activeScene.value) return;
+  const idxArg = typeof historyIndex === 'number' && Number.isFinite(historyIndex) ? historyIndex : 0;
+  clearErrorState();
   busyAction.value = 'rollback';
   try {
     const res = await props.wb.request(`/api/video/scenes/${activeScene.value.id}/rollback`, {
       method: 'POST',
+      body: { historyIndex: idxArg },
     });
     const idx = scenes.value.findIndex((s) => s.id === activeScene.value.id);
     if (idx >= 0) scenes.value[idx] = res.scene;
+    previewingHistoryIndex.value = null;
     previewTab.value = 'scene';
-    props.wb.notify?.({ type: 'success', title: '已回退到上一版画面' });
+    props.wb.notify?.({ type: 'success', title: '已无损切换为当前生效版（原版本已归档到版本线）' });
+  } catch (err) {
+    errorMsg.value = err.message;
+  } finally {
+    busyAction.value = '';
+  }
+}
+
+async function runDeleteSceneVersion(target = 'history', historyIndex = 0) {
+  if (!activeScene.value) return;
+  if (target === 'current') {
+    const ok = props.wb.confirmAction
+      ? await props.wb.confirmAction({
+          title: '删除当前版本',
+          content: `确认删除当前生效版 v${activeScene.value.codeVersion || 1} 并自动切换到上一版吗？`,
+          positiveText: '确认删除',
+          type: 'error',
+        })
+      : window.confirm('确认删除当前生效版并切到上一版？');
+    if (!ok) return;
+  }
+  clearErrorState();
+  busyAction.value = 'delete_version';
+  try {
+    const res = await props.wb.request(`/api/video/scenes/${activeScene.value.id}/versions/delete`, {
+      method: 'POST',
+      body: { target, historyIndex },
+    });
+    const idx = scenes.value.findIndex((s) => s.id === activeScene.value.id);
+    if (idx >= 0) scenes.value[idx] = res.scene;
+    if (target === 'current' || previewingHistoryIndex.value === historyIndex) {
+      previewingHistoryIndex.value = null;
+    } else if (previewingHistoryIndex.value != null && historyIndex < previewingHistoryIndex.value) {
+      previewingHistoryIndex.value = previewingHistoryIndex.value - 1;
+    }
+    props.wb.notify?.({
+      type: 'success',
+      title: target === 'current' ? '已删除当前版并切换到上一版' : '已清理该历史版本',
+    });
   } catch (err) {
     errorMsg.value = err.message;
   } finally {
@@ -1683,12 +3273,18 @@ async function runRollbackSceneCode() {
 }
 
 async function awaitVideoJob(jobId, fallbackMsg = '任务执行中…') {
+  videoAbortController = new AbortController();
+  const signal = videoAbortController.signal;
   jobProgress.active = true;
   jobProgress.percent = 5;
   jobProgress.message = fallbackMsg;
+  jobProgress.jobId = jobId;
+  jobProgress.indeterminate = false;
+  jobProgress.cancelling = false;
 
   let terminalStatus = '';
   let terminalError = '';
+  let terminalResult = null;
   try {
     if (typeof props.wb.streamSseGet === 'function') {
       await props.wb.streamSseGet(`/api/video/jobs/${jobId}/stream`, (_ev, data) => {
@@ -1699,30 +3295,51 @@ async function awaitVideoJob(jobId, fallbackMsg = '任务执行中…') {
         if (typeof data.message === 'string' && data.message.trim()) {
           jobProgress.message = data.message.trim();
         }
-        if (data.status === 'DONE' || data.status === 'FAILED') {
+        if (data.status === 'DONE' || data.status === 'FAILED' || data.status === 'CANCELLED') {
           terminalStatus = data.status;
           terminalError = String(data.errorMessage || data.message || '');
+          if (data.data && typeof data.data === 'object') terminalResult = data.data;
+          else if (data.result && typeof data.result === 'object') terminalResult = data.result;
         }
-      });
+      }, { signal });
     }
-  } catch {
+  } catch (err) {
+    if (isCancelledError(err) || signal.aborted) {
+      const cancelErr = new Error('已停止生成，原有画面已保留。');
+      cancelErr.code = 'USER_CANCELLED';
+      cancelErr.cancelled = true;
+      throw cancelErr;
+    }
     // Fallback to snapshot polling
   }
 
   let consecutivePollErrors = 0;
   for (let i = 0; i < 360 && !terminalStatus; i++) {
+    if (signal.aborted) {
+      const cancelErr = new Error('已停止生成，原有画面已保留。');
+      cancelErr.code = 'USER_CANCELLED';
+      cancelErr.cancelled = true;
+      throw cancelErr;
+    }
     try {
-      const snap = await props.wb.request(`/api/video/jobs/${jobId}`, { timeoutMs: 25000 });
+      const snap = await props.wb.request(`/api/video/jobs/${jobId}`, { timeoutMs: 25000, signal });
       consecutivePollErrors = 0;
       const job = snap.job || {};
       if (typeof job.progress === 'number') jobProgress.percent = job.progress;
       if (typeof job.message === 'string' && job.message.trim()) jobProgress.message = job.message.trim();
-      if (job.status === 'DONE' || job.status === 'FAILED') {
+      if (job.status === 'DONE' || job.status === 'FAILED' || job.status === 'CANCELLED') {
         terminalStatus = job.status;
         terminalError = String(job.errorMessage || '');
+        if (job.result && typeof job.result === 'object') terminalResult = job.result;
         break;
       }
     } catch (pollErr) {
+      if (isCancelledError(pollErr) || signal.aborted) {
+        const cancelErr = new Error('已停止生成，原有画面已保留。');
+        cancelErr.code = 'USER_CANCELLED';
+        cancelErr.cancelled = true;
+        throw cancelErr;
+      }
       consecutivePollErrors += 1;
       if (consecutivePollErrors >= 5) {
         throw pollErr;
@@ -1731,12 +3348,19 @@ async function awaitVideoJob(jobId, fallbackMsg = '任务执行中…') {
     await new Promise((r) => window.setTimeout(r, 2000));
   }
 
+  if (terminalStatus === 'CANCELLED') {
+    const cancelErr = new Error('已停止生成，原有画面已保留。');
+    cancelErr.code = 'USER_CANCELLED';
+    cancelErr.cancelled = true;
+    throw cancelErr;
+  }
   if (terminalStatus === 'FAILED') {
     throw new Error(terminalError || '后台任务执行失败，请稍后重试。');
   }
   if (!terminalStatus) {
     throw new Error('后台任务等待超时，请刷新项目状态查看最新结果。');
   }
+  return terminalResult;
 }
 
 async function runGenerateFirstSample() {
@@ -1755,9 +3379,13 @@ async function runGenerateFirstSample() {
     }
     succeeded = true;
   } catch (err) {
-    errorMsg.value = err.message;
+    if (isCancelledError(err)) {
+      props.wb.notify?.({ type: 'info', title: '已停止生成第 1 段样片' });
+    } else {
+      errorMsg.value = err.message;
+    }
   } finally {
-    jobProgress.active = false;
+    endVideoProgress();
     busyAction.value = '';
     try {
       await loadProjectDetail(projectId, { preserveError: !succeeded });
@@ -1803,9 +3431,14 @@ async function runGenerateAllScenes() {
     }
     succeeded = true;
   } catch (err) {
-    errorMsg.value = err.message;
+    if (isCancelledError(err)) {
+      props.wb.notify?.({ type: 'info', title: '已停止全片生成，已生成的段落已保留' });
+    } else {
+      lastFailedAction.value = 'gen_all';
+      errorMsg.value = err.message;
+    }
   } finally {
-    jobProgress.active = false;
+    endVideoProgress();
     busyAction.value = '';
     try {
       await loadProjectDetail(projectId, { preserveError: !succeeded });
@@ -1908,9 +3541,13 @@ async function runRenderProject(fpsOverride) {
     }
     props.wb.notify?.({ type: 'success', title: `MP4 成片已导出 (${targetFps}fps)` });
   } catch (err) {
-    errorMsg.value = err.message;
+    if (isCancelledError(err)) {
+      props.wb.notify?.({ type: 'info', title: '已停止 MP4 导出' });
+    } else {
+      errorMsg.value = err.message;
+    }
   } finally {
-    jobProgress.active = false;
+    endVideoProgress();
     busyAction.value = '';
   }
 }
@@ -1999,20 +3636,27 @@ async function runImportStyle() {
   errorMsg.value = '';
   busyAction.value = 'compile_style';
   try {
+    const signal = beginSyncVideoProgress('正在调用模型编译自定义风格…');
     const res = await props.wb.request('/api/video/styles/import', {
       method: 'POST',
       body: {
         name: styleImportForm.name.trim() || '自定义风格',
         rawInput: styleImportForm.rawInput.trim(),
       },
+      signal,
     });
     importedStyle.value = res.style;
     importedAdaptNotes.value = res.adaptNotes || [];
     styles.value = [res.style, ...styles.value.filter((s) => s.id !== res.style.id)];
     props.wb.notify?.({ type: 'success', title: '风格编译完成' });
   } catch (err) {
-    errorMsg.value = err.message;
+    if (isCancelledError(err)) {
+      props.wb.notify?.({ type: 'info', title: '已停止风格编译' });
+    } else {
+      errorMsg.value = err.message;
+    }
   } finally {
+    endVideoProgress();
     busyAction.value = '';
   }
 }
@@ -2082,11 +3726,12 @@ onMounted(() => {
 }
 .vp-topbar {
   display: flex;
+  flex-direction: row;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
+  gap: 12px;
   flex-wrap: wrap;
-  padding: 10px 14px;
+  padding: 9px 14px;
 }
 .vp-topbar-group {
   display: flex;
@@ -2094,53 +3739,75 @@ onMounted(() => {
   gap: 8px;
   flex-wrap: wrap;
 }
-.vp-select-project { width: 220px; }
-.vp-select-vlm { width: 176px; }
-.vp-select-style-top { width: 152px; }
+.vp-select-project { width: 240px; max-width: 54vw; }
+.vp-btn-meta {
+  margin-left: 6px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 11px;
+  background: rgba(148, 163, 184, 0.16);
+  color: var(--text-secondary);
+  max-width: 110px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .vp-split-arrow { padding: 0 8px !important; }
-.vp-stepper {
+.vp-stepper-wrap {
   display: flex;
+  justify-content: center;
+  padding: 4px 0 2px;
+}
+.vp-stepper {
+  display: inline-flex;
   flex-direction: row;
   align-items: center;
   justify-content: center;
-  gap: 10px;
-  padding: 8px 14px;
+  gap: 6px;
+  padding: 5px;
+  border-radius: 14px;
+  background: rgba(15, 23, 42, 0.045);
+  border: 1px solid rgba(15, 23, 42, 0.06);
   flex-wrap: wrap;
 }
 .vp-step-item {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  justify-content: center;
+  gap: 7px;
   border: 1px solid transparent;
   background: transparent;
-  color: var(--text-secondary);
-  font-size: 13px;
-  padding: 4px 10px;
-  border-radius: 999px;
+  color: var(--text-secondary, #475569);
+  font-size: 14.5px;
+  font-weight: 500;
+  padding: 10px 26px;
+  min-height: 42px;
+  border-radius: 10px;
   cursor: pointer;
+  transition: background 0.16s ease, color 0.16s ease, border-color 0.16s ease, box-shadow 0.16s ease;
 }
-.vp-step-item:disabled { opacity: 0.45; cursor: not-allowed; }
+.vp-step-item:hover:not(:disabled):not(.active) {
+  background: rgba(255, 255, 255, 0.7);
+  color: var(--text-primary, #0f172a);
+}
+.vp-step-item:disabled { opacity: 0.42; cursor: not-allowed; }
+.vp-step-item.done:not(.active) {
+  color: var(--text-primary, #1e293b);
+}
 .vp-step-item.active {
-  background: var(--accent-soft, rgba(245, 158, 11, 0.14));
-  color: var(--accent-text, #b45309);
-  font-weight: 600;
+  background: var(--surface-elevated, #ffffff);
+  border-color: rgba(244, 63, 94, 0.22);
+  color: var(--accent, #e11d48);
+  font-weight: 650;
+  box-shadow: 0 2px 8px rgba(15, 23, 42, 0.07);
 }
-.vp-step-item.done .vp-step-num {
+.vp-step-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
   background: #10b981;
-  color: #fff;
+  flex-shrink: 0;
 }
-.vp-step-num {
-  width: 20px;
-  height: 20px;
-  border-radius: 999px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  font-size: 11px;
-  font-weight: 700;
-  background: rgba(148, 163, 184, 0.22);
-}
-.vp-step-sep { color: var(--text-secondary); opacity: 0.5; font-size: 12px; }
 
 .vp-concepts-panel {
   padding: 18px 20px;
@@ -2157,6 +3824,55 @@ onMounted(() => {
 }
 .vp-thesis-line { margin: 4px 0 0; font-size: 13px; color: var(--text-secondary); }
 .vp-concepts-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.vp-concepts-regen-bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.vp-concepts-regen-bar > :first-child { flex: 1 1 360px; }
+.vp-concepts-lock-pill {
+  padding: 4px 10px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--accent, #e11d48);
+  background: var(--accent-soft, rgba(225, 29, 72, 0.10));
+  white-space: nowrap;
+}
+.vp-concepts-history-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 8px 12px;
+  border-radius: 10px;
+  background: var(--surface-muted, rgba(15, 23, 42, 0.04));
+}
+.vp-concepts-history-label { font-size: 12px; font-weight: 600; color: var(--text-secondary); }
+.vp-concepts-ver-pill {
+  border: 1px solid var(--border-subtle, rgba(15, 23, 42, 0.10));
+  background: var(--surface-card, #ffffff);
+  color: var(--text-secondary);
+  border-radius: 8px;
+  padding: 4px 10px;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+.vp-concepts-ver-pill:hover:not(:disabled):not(.active) {
+  border-color: var(--accent, #e11d48);
+  color: var(--text-primary);
+}
+.vp-concepts-ver-pill.active {
+  border-color: var(--accent, #e11d48);
+  background: var(--accent-soft, rgba(225, 29, 72, 0.10));
+  color: var(--accent, #e11d48);
+  font-weight: 600;
+  cursor: default;
+}
+.vp-concepts-ver-preview { opacity: 0.78; font-weight: 400; }
 .vp-concepts-bible-row { display: flex; flex-direction: column; gap: 10px; }
 .vp-aha-box {
   padding: 8px 12px;
@@ -2177,8 +3893,34 @@ onMounted(() => {
   display: flex;
   flex-direction: column;
   gap: 8px;
+  transition: border-color 0.15s ease, background 0.15s ease;
 }
-.vp-metaphor-head { display: flex; align-items: center; justify-content: space-between; }
+.vp-metaphor-card.locked {
+  border-color: var(--accent, #e11d48);
+  background: var(--accent-soft, rgba(225, 29, 72, 0.04));
+}
+.vp-metaphor-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.vp-metaphor-head-ops { display: flex; align-items: center; gap: 8px; }
+.vp-metaphor-lock-btn {
+  border: 1px solid var(--border-subtle, rgba(15, 23, 42, 0.14));
+  background: transparent;
+  color: var(--text-secondary);
+  border-radius: 6px;
+  padding: 2px 8px;
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+.vp-metaphor-lock-btn:hover:not(:disabled) {
+  border-color: var(--accent, #e11d48);
+  color: var(--accent, #e11d48);
+}
+.vp-metaphor-lock-btn.active {
+  border-color: var(--accent, #e11d48);
+  background: var(--accent, #e11d48);
+  color: #ffffff;
+}
 .vp-metaphor-add {
   min-height: 160px;
   border: 1.5px dashed var(--border-subtle, rgba(148, 163, 184, 0.4));
@@ -2254,49 +3996,191 @@ onMounted(() => {
 .vp-inline-switch { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--text-secondary); padding-top: 2px; }
 .vp-side-foot { margin-top: 8px; display: flex; flex-direction: column; gap: 6px; }
 
-.vp-studio-grid {
-  display: grid;
-  grid-template-columns: 280px minmax(360px, 1fr) 320px;
+.vp-studio-shell {
+  display: flex;
+  flex-direction: column;
   gap: 12px;
   flex: 1;
-  min-height: 620px;
+  min-height: 0;
 }
-.vp-studio-grid.vp-studio-wide {
-  grid-template-columns: 265px minmax(460px, 1.45fr) 330px;
+.vp-scene-bar {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 12px;
+  flex-wrap: wrap;
 }
-.vp-pane { display: flex; flex-direction: column; padding: 0; overflow: hidden; }
+.vp-scene-strip {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 1;
+  min-width: 0;
+  overflow-x: auto;
+  padding: 2px 0;
+}
+.vp-scene-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 6px 12px;
+  border-radius: 999px;
+  border: 1px solid var(--border-subtle, rgba(0, 0, 0, 0.09));
+  background: transparent;
+  color: var(--text-primary);
+  font-size: 13px;
+  cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+.vp-scene-pill:hover {
+  border-color: var(--accent, #f59e0b);
+}
+.vp-scene-pill.active {
+  border-color: var(--accent, #f59e0b);
+  background: var(--accent-soft, rgba(245, 158, 11, 0.11));
+  font-weight: 600;
+}
+.vp-scene-pill.warn {
+  border-color: #f59e0b;
+}
+.vp-scene-pill-idx {
+  font-weight: 700;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+.vp-scene-pill.active .vp-scene-pill-idx {
+  color: var(--accent-text, #b45309);
+}
+.vp-scene-pill-title {
+  max-width: 170px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.vp-scene-pill-dur {
+  font-size: 11.5px;
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+.vp-status-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: rgba(148, 163, 184, 0.55);
+  flex-shrink: 0;
+}
+.vp-status-dot.st-code_ready, .vp-status-dot.st-rendered { background: #10b981; }
+.vp-status-dot.st-qc_warn { background: #f59e0b; }
+.vp-status-dot.st-qc_failed { background: #ef4444; }
+.vp-scene-bar-ops {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+.vp-visual-bible-drawer {
+  display: flex;
+  flex-direction: row;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 14px;
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: var(--text-secondary);
+  background: var(--accent-soft, rgba(245, 158, 11, 0.08));
+}
+.vp-visual-bible-text { flex: 1; min-width: 0; }
+.vp-visual-bible-text strong { color: var(--text-primary); }
+
+.vp-studio-dual {
+  display: grid;
+  grid-template-columns: minmax(0, 1.32fr) minmax(380px, 1fr);
+  gap: 16px;
+  flex: 1;
+  min-height: 580px;
+  align-items: stretch;
+}
+.vp-pane {
+  display: flex;
+  flex-direction: column;
+  padding: 0;
+  overflow: hidden;
+  min-width: 0;
+}
+.vp-stage-pane, .vp-inspector-pane {
+  max-height: calc(100vh - 188px);
+  min-height: 560px;
+}
 .vp-pane-head {
   display: flex;
   justify-content: space-between;
   align-items: center;
-  padding: 11px 14px;
+  gap: 10px;
+  padding: 11px 16px;
   border-bottom: 1px solid var(--border-subtle, rgba(0, 0, 0, 0.08));
   font-size: 13.5px;
+  flex-shrink: 0;
+}
+.vp-stage-title-group {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.vp-stage-title-group strong {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.vp-seg-tabs {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px;
+  border-radius: 10px;
+  background: rgba(148, 163, 184, 0.14);
+}
+.vp-seg-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  border: none;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 500;
+  padding: 4px 10px;
+  border-radius: 7px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+.vp-seg-tab.active {
+  background: var(--surface-elevated, #ffffff);
+  color: var(--text-primary);
+  font-weight: 600;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.08);
+}
+.vp-tab-count {
+  min-width: 16px;
+  height: 16px;
+  padding: 0 5px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  line-height: 16px;
+  text-align: center;
+  background: var(--accent, #f59e0b);
+  color: #fff;
 }
 .vp-pill { font-size: 11.5px; padding: 2px 8px; border-radius: 999px; background: var(--accent-soft, rgba(245, 158, 11, 0.14)); color: var(--accent-text, #b45309); }
-.vp-scenes-scroll { padding: 10px; display: flex; flex-direction: column; gap: 8px; overflow-y: auto; flex: 1; }
-.vp-scene-card {
-  padding: 10px 12px;
-  border-radius: 12px;
-  border: 1px solid var(--border-subtle, rgba(0, 0, 0, 0.08));
-  cursor: pointer;
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  transition: border-color 0.15s ease;
-}
-.vp-scene-card.active { border-color: var(--accent, #f59e0b); background: var(--accent-soft, rgba(245, 158, 11, 0.08)); }
-.vp-scene-card.warn { border-color: #f59e0b; }
-.vp-scene-head { display: flex; align-items: center; gap: 6px; font-size: 12px; }
-.vp-scene-idx { font-weight: 700; }
-.vp-scene-dur { margin-left: auto; color: var(--text-secondary); }
-.vp-status-pill { font-size: 11px; padding: 1px 7px; border-radius: 999px; background: rgba(100, 116, 139, 0.14); }
+.vp-status-pill { font-size: 11px; padding: 1px 7px; border-radius: 999px; background: rgba(100, 116, 139, 0.14); white-space: nowrap; }
 .vp-status-pill.st-code_ready, .vp-status-pill.st-rendered { background: rgba(16, 185, 129, 0.16); color: #059669; }
 .vp-status-pill.st-qc_warn { background: rgba(245, 158, 11, 0.2); color: #d97706; font-weight: 700; }
-.vp-scene-kw { font-weight: 650; font-size: 13.5px; }
-.vp-scene-nar { margin: 0; font-size: 12px; color: var(--text-secondary); line-height: 1.45; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
-.vp-scene-tags { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 2px; }
-.vp-mini-tag { font-size: 11px; padding: 1px 6px; border-radius: 6px; background: rgba(148, 163, 184, 0.14); color: var(--text-secondary); }
+.vp-mini-tag { font-size: 11px; padding: 1px 6px; border-radius: 6px; background: rgba(148, 163, 184, 0.14); color: var(--text-secondary); white-space: nowrap; }
 .vp-tag-blank { background: rgba(99, 102, 241, 0.14); color: #4f46e5; }
 
 .vp-stage-wrap {
@@ -2304,13 +4188,13 @@ onMounted(() => {
   display: flex;
   flex-direction: column;
   align-items: center;
-  padding: 14px;
+  justify-content: flex-start;
+  padding: 18px 20px;
   gap: 12px;
   overflow-y: auto;
 }
 .vp-cinema-frame {
   width: 100%;
-  max-width: 720px;
   aspect-ratio: 16 / 9;
   border-radius: 14px;
   overflow: hidden;
@@ -2334,26 +4218,35 @@ onMounted(() => {
 .vp-video-el { width: 100%; height: 100%; object-fit: contain; background: #000; }
 .vp-stage-empty { display: flex; align-items: center; justify-content: center; }
 
-.vp-sample-gate-bar {
+.vp-live-cue-bar {
   width: 100%;
-  max-width: 720px;
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 10px 14px;
-  border-radius: 12px;
-  background: rgba(16, 185, 129, 0.10);
-  border: 1px solid rgba(16, 185, 129, 0.28);
-  font-size: 12.5px;
-  color: var(--text-primary);
+  gap: 10px;
+  padding: 8px 12px;
+  border-radius: 10px;
+  background: rgba(148, 163, 184, 0.10);
+  font-size: 13px;
 }
+.vp-live-cue-time {
+  font-family: monospace;
+  font-size: 12px;
+  color: var(--accent-text, #b45309);
+  font-weight: 600;
+  white-space: nowrap;
+}
+.vp-live-cue-text {
+  color: var(--text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .vp-sheet-box {
   width: 100%;
-  max-width: 720px;
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 10px;
 }
 .vp-sheet-head { display: flex; align-items: center; justify-content: space-between; font-size: 12.5px; }
 .vp-sheet-tabs { display: flex; gap: 6px; }
@@ -2361,8 +4254,8 @@ onMounted(() => {
   border: 1px solid var(--border-subtle, rgba(0, 0, 0, 0.12));
   background: transparent;
   color: var(--text-secondary);
-  font-size: 11.5px;
-  padding: 2px 9px;
+  font-size: 12px;
+  padding: 3px 11px;
   border-radius: 999px;
   cursor: pointer;
 }
@@ -2372,53 +4265,708 @@ onMounted(() => {
   color: var(--accent-text, #b45309);
   font-weight: 600;
 }
+.vp-sheet-ext-link {
+  font-size: 12px;
+  color: var(--text-secondary);
+  text-decoration: none;
+}
+.vp-sheet-ext-link:hover { color: var(--text-primary); }
 .vp-sheet-img {
   width: 100%;
   border-radius: 10px;
   border: 1px solid var(--border-subtle, rgba(0, 0, 0, 0.12));
   display: block;
 }
-.vp-kf-strip { display: flex; gap: 8px; justify-content: center; }
-.vp-kf-thumb { width: 72px; aspect-ratio: 9 / 16; object-fit: cover; border-radius: 8px; border: 1px solid var(--border-subtle); }
+.vp-kf-strip { display: flex; gap: 8px; justify-content: center; flex-wrap: wrap; }
+.vp-kf-thumb { width: 92px; aspect-ratio: 9 / 16; object-fit: cover; border-radius: 8px; border: 1px solid var(--border-subtle); }
 .vp-vlm-box {
   width: 100%;
-  max-width: 720px;
-  padding: 8px 12px;
+  padding: 9px 12px;
   border-radius: 10px;
   background: rgba(59, 130, 246, 0.09);
   color: var(--text-primary);
-  font-size: 12px;
+  font-size: 12.5px;
   line-height: 1.5;
 }
 .vp-vlm-box.warn { background: rgba(245, 158, 11, 0.14); color: #b45309; }
 .vp-qc-warn-box {
   width: 100%;
-  max-width: 720px;
-  padding: 8px 12px;
+  padding: 9px 12px;
   border-radius: 10px;
   background: rgba(245, 158, 11, 0.14);
   color: #b45309;
+  font-size: 12.5px;
+}
+.vp-qc-diag-card {
+  width: 100%;
+  border-radius: 10px;
+  border: 1px solid rgba(245, 158, 11, 0.28);
+  background: rgba(245, 158, 11, 0.08);
+  overflow: hidden;
+}
+.vp-qc-diag-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 12px;
+  flex-wrap: wrap;
+}
+.vp-qc-diag-summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: #92400e;
+  min-width: 0;
+}
+.vp-qc-diag-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #f59e0b;
+  flex-shrink: 0;
+}
+.vp-qc-diag-ops {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+.vp-qc-diag-link {
+  border: none;
+  background: transparent;
+  color: #b45309;
   font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  padding: 2px 4px;
+}
+.vp-qc-diag-link:hover { text-decoration: underline; }
+.vp-qc-diag-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 12px 10px;
+  border-top: 1px solid rgba(245, 158, 11, 0.18);
+  background: rgba(255, 255, 255, 0.55);
+}
+.vp-qc-diag-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  font-size: 12.5px;
+  line-height: 1.48;
+  color: var(--text-primary);
+  cursor: pointer;
+}
+.vp-qc-diag-item.unchecked { opacity: 0.5; }
+.vp-qc-diag-check {
+  margin-top: 3px;
+  accent-color: var(--accent, #e11d48);
+  flex-shrink: 0;
+}
+.vp-qc-diag-tag {
+  flex-shrink: 0;
+  padding: 1px 6px;
+  border-radius: 6px;
+  font-size: 11px;
+  font-weight: 600;
+  background: rgba(245, 158, 11, 0.16);
+  color: #b45309;
+}
+.vp-qc-diag-tag.l1 {
+  background: rgba(239, 68, 68, 0.12);
+  color: #b91c1c;
+}
+.vp-qc-diag-text { flex: 1; min-width: 0; }
+
+/* 右宽栏：画面微调与多段卡片 */
+.vp-tweak-pane {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+}
+.vp-tweak-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 12px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.vp-tweak-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.vp-tweak-hint {
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+.vp-cue-list {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+.vp-cue-card {
+  position: relative;
+  padding: 10px 12px;
+  border-radius: 11px;
+  border: 1px solid var(--border-subtle, rgba(0, 0, 0, 0.09));
+  background: transparent;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  cursor: pointer;
+  transition: border-color 0.15s ease, background 0.15s ease, box-shadow 0.15s ease;
+}
+.vp-cue-card:hover {
+  border-color: rgba(148, 163, 184, 0.45);
+}
+.vp-cue-card.playing {
+  box-shadow: inset 3px 0 0 #10b981;
+}
+.vp-cue-card.selected {
+  border-color: var(--accent, #f59e0b);
+  background: var(--accent-soft, rgba(245, 158, 11, 0.07));
+}
+.vp-cue-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.vp-cue-head-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.vp-cue-time-btn {
+  border: none;
+  background: rgba(148, 163, 184, 0.13);
+  color: var(--text-primary);
+  font-family: monospace;
+  font-size: 11.5px;
+  padding: 2px 7px;
+  border-radius: 6px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.vp-cue-time-btn:hover {
+  background: var(--accent-soft, rgba(245, 158, 11, 0.2));
+  color: var(--accent-text, #b45309);
+}
+.vp-cue-selected-badge {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--accent-text, #b45309);
+  white-space: nowrap;
+}
+.vp-cue-text {
+  font-size: 13.5px;
+  font-weight: 550;
+  color: var(--text-primary);
+  line-height: 1.45;
+}
+.vp-cue-desc {
+  font-size: 12.5px;
+  color: var(--text-secondary);
+  line-height: 1.5;
+  white-space: normal;
+  overflow: visible;
+  word-break: break-word;
+}
+.vp-cue-inline-edit {
+  padding-top: 4px;
+}
+.vp-legacy-narration {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.vp-legacy-narration-text {
+  margin: 0;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: rgba(148, 163, 184, 0.08);
+  font-size: 13px;
+  line-height: 1.55;
+  color: var(--text-primary);
 }
 
-.vp-inspector { padding: 12px 14px; display: flex; flex-direction: column; gap: 11px; overflow-y: auto; }
+/* 吸底微调提交区 */
+.vp-tweak-footer {
+  flex-shrink: 0;
+  padding: 12px 16px 14px;
+  border-top: 1px solid var(--border-subtle, rgba(0, 0, 0, 0.08));
+  background: var(--surface-elevated, rgba(255, 255, 255, 0.72));
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+.vp-selected-chips-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.vp-chips-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+.vp-chips-list {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+  flex: 1;
+  min-width: 0;
+}
+.vp-range-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: var(--accent-soft, rgba(245, 158, 11, 0.16));
+  color: var(--accent-text, #b45309);
+  font-family: monospace;
+  font-size: 11.5px;
+  font-weight: 600;
+}
+.vp-chip-x {
+  border: none;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  font-size: 13px;
+  line-height: 1;
+  padding: 0 1px;
+}
+.vp-chips-clear {
+  border: none;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 12px;
+  cursor: pointer;
+  padding: 2px 4px;
+}
+.vp-chips-clear:hover { color: var(--text-primary); }
+
+.vp-inspector {
+  flex: 1;
+  min-height: 0;
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  overflow-y: auto;
+}
 .vp-sub-list { display: flex; flex-direction: column; gap: 8px; }
 .vp-sub-list > label { font-size: 12.5px; font-weight: 550; color: var(--text-secondary); }
 .vp-sub-row {
-  padding: 8px;
+  padding: 9px 10px;
   border-radius: 9px;
   border: 1px solid var(--border-subtle, rgba(0, 0, 0, 0.08));
   display: flex;
   flex-direction: column;
-  gap: 5px;
+  gap: 6px;
 }
-.vp-sub-meta { display: flex; align-items: center; justify-content: space-between; font-size: 11px; }
-.vp-sub-meta-right { display: flex; align-items: center; gap: 6px; }
+.vp-sub-meta { display: flex; align-items: center; justify-content: space-between; font-size: 11.5px; }
 .vp-scene-edit-actions { display: flex; flex-direction: column; gap: 8px; }
 .vp-scene-edit-sub-row { display: flex; gap: 8px; align-items: center; }
 .vp-sub-time { font-family: monospace; color: var(--text-secondary); }
-.vp-sub-verb { font-size: 11px; color: var(--text-secondary); line-height: 1.4; }
-.vp-divider { border: none; border-top: 1px solid var(--border-subtle, rgba(0, 0, 0, 0.08)); margin: 2px 0; }
+.vp-sub-verb { font-size: 11.5px; color: var(--text-secondary); line-height: 1.45; }
+.vp-divider { border: none; border-top: 1px solid var(--border-subtle, rgba(0, 0, 0, 0.08)); margin: 4px 0; }
+.vp-modal-card.vp-settings-modal {
+  width: min(1180px, 94vw);
+  max-width: 94vw;
+  min-height: min(620px, 84vh);
+  max-height: 92vh;
+  padding: 28px 34px;
+  box-sizing: border-box;
+}
+.vp-modal-card.vp-vlm-modal {
+  width: min(860px, 94vw);
+  max-width: 94vw;
+  max-height: 90vh;
+  padding: 26px 30px;
+  box-sizing: border-box;
+}
+.vp-vlm-sheet-preview {
+  border-radius: 12px;
+  overflow: hidden;
+  border: 1px solid var(--border-subtle, rgba(0, 0, 0, 0.1));
+  background: #f8f5ef;
+}
+.vp-vlm-sheet-preview img {
+  display: block;
+  width: 100%;
+  max-height: 300px;
+  object-fit: contain;
+}
+.vp-vlm-modal-footer {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 10px;
+  padding-top: 6px;
+}
+.vp-modal-inline-error {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 14px;
+  margin-bottom: 14px;
+  border-radius: 10px;
+  border: 1px solid rgba(239, 68, 68, 0.32);
+  background: rgba(239, 68, 68, 0.08);
+  color: #b91c1c;
+  font-size: 13px;
+  line-height: 1.45;
+}
+.vp-settings-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.35fr);
+  gap: 32px;
+  align-items: start;
+}
+.vp-settings-grid.single-col {
+  grid-template-columns: 1fr;
+}
+.vp-settings-col {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  min-width: 0;
+}
+.vp-settings-modal :deep(.workspace-model-select) {
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+  flex: 0 0 auto;
+}
+.vp-props-col {
+  padding: 22px;
+  border-radius: 14px;
+  border: 1px solid var(--border-subtle, rgba(0, 0, 0, 0.08));
+  background: rgba(148, 163, 184, 0.06);
+}
+.vp-prop-mini-thumb {
+  border-radius: 10px;
+  overflow: hidden;
+  border: 1px solid var(--border-subtle, rgba(0, 0, 0, 0.1));
+  background: #f8f5ef;
+  cursor: pointer;
+}
+.vp-prop-mini-thumb img {
+  display: block;
+  width: 100%;
+  max-height: 320px;
+  object-fit: contain;
+}
+.vp-prop-unlinked-box {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px;
+  border-radius: 10px;
+  border: 1px solid rgba(245, 158, 11, 0.35);
+  background: rgba(245, 158, 11, 0.1);
+}
+.vp-drawer-ops-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.vp-progress-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+}
+.vp-progress-fill.indeterminate {
+  width: 38%;
+  animation: vp-progress-slide 1.25s ease-in-out infinite;
+}
+@keyframes vp-progress-slide {
+  0% { transform: translateX(-100%); }
+  100% { transform: translateX(300%); }
+}
+.vp-props-sync-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 14px;
+  border-radius: 12px;
+  border: 1px solid rgba(245, 158, 11, 0.35);
+  background: rgba(245, 158, 11, 0.08);
+  font-size: 12.5px;
+}
+.vp-props-sync-text {
+  line-height: 1.5;
+  color: var(--text-primary);
+}
+.vp-props-sync-ops {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+.vp-history-preview-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 8px 12px;
+  border-radius: 10px;
+  border: 1px solid rgba(59, 130, 246, 0.35);
+  background: rgba(59, 130, 246, 0.08);
+  font-size: 12px;
+  margin-bottom: 10px;
+}
+.vp-history-preview-text {
+  line-height: 1.45;
+  color: var(--text-primary);
+  min-width: 0;
+  flex: 1;
+}
+.vp-history-preview-ops {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+.vp-tag-hist-view {
+  background: rgba(59, 130, 246, 0.14);
+  color: #1d4ed8;
+}
+.vp-version-item {
+  cursor: pointer;
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+.vp-version-item:hover {
+  border-color: rgba(59, 130, 246, 0.45);
+}
+.vp-version-item.viewing {
+  border-color: #3b82f6;
+  box-shadow: 0 0 0 1px rgba(59, 130, 246, 0.25);
+  background: rgba(59, 130, 246, 0.07);
+}
+.vp-ver-viewing-pill {
+  font-size: 10.5px;
+  font-weight: 600;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(59, 130, 246, 0.15);
+  color: #1d4ed8;
+}
+.vp-version-ops {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: auto;
+}
+.vp-settings-drawer-body { display: flex; flex-direction: column; gap: 16px; }
+.vp-drawer-ops { display: flex; flex-direction: column; gap: 8px; }
+.vp-error-main {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  flex: 1;
+  min-width: 0;
+}
+.vp-error-text {
+  line-height: 1.5;
+}
+.vp-recovery-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+}
+.vp-warn-recoverable {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.vp-stage-empty-ops {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  justify-content: center;
+}
+.vp-version-panel {
+  border-bottom: 1px solid var(--border-subtle, rgba(0, 0, 0, 0.08));
+  padding: 10px 16px;
+  background: rgba(148, 163, 184, 0.06);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 230px;
+  overflow-y: auto;
+}
+.vp-version-panel-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+}
+.vp-version-mem-hint {
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+.vp-version-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.vp-version-item {
+  padding: 8px 10px;
+  border-radius: 9px;
+  border: 1px solid var(--border-subtle, rgba(0, 0, 0, 0.08));
+  background: var(--surface-elevated, rgba(255, 255, 255, 0.8));
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.vp-version-item.current {
+  border-color: var(--accent, #f43f5e);
+  background: rgba(244, 63, 94, 0.05);
+}
+.vp-version-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.vp-version-tag {
+  font-family: monospace;
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--text-primary);
+}
+.vp-version-time {
+  font-size: 11px;
+  color: var(--text-secondary);
+  margin-right: auto;
+}
+.vp-version-desc {
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--text-secondary);
+  word-break: break-word;
+}
+.vp-version-empty {
+  font-size: 12px;
+  color: var(--text-secondary);
+  padding: 6px 2px;
+}
+.vp-budget-box {
+  padding: 12px;
+  border-radius: 12px;
+  border: 1px solid var(--border-subtle, rgba(0, 0, 0, 0.08));
+  background: rgba(148, 163, 184, 0.06);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.vp-budget-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.vp-budget-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+.vp-budget-sub {
+  font-size: 12px;
+  color: var(--text-secondary);
+  margin-top: 2px;
+}
+.vp-budget-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 550;
+  color: var(--text-primary);
+  cursor: pointer;
+  white-space: nowrap;
+}
+.vp-budget-note {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--text-secondary);
+}
+.vp-prop-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.vp-prop-chip {
+  font-size: 11.5px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--border-subtle, rgba(0, 0, 0, 0.1));
+  background: var(--surface-elevated, #ffffff);
+  color: var(--text-primary);
+}
+.vp-prop-ops {
+  display: flex;
+  gap: 6px;
+}
+.vp-modal-card.vp-modal-wide {
+  width: min(1120px, 94vw);
+  max-width: 94vw;
+  padding: 26px 32px;
+  box-sizing: border-box;
+}
+.vp-prop-sheet-wrap {
+  border-radius: 12px;
+  overflow: hidden;
+  border: 1px solid var(--border-subtle, rgba(0, 0, 0, 0.1));
+  background: #0b1120;
+}
+.vp-prop-sheet-img {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+.vp-prop-manifest-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.vp-prop-manifest-item {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  background: rgba(148, 163, 184, 0.08);
+}
+.vp-prop-manifest-item code {
+  font-size: 11.5px;
+  color: var(--accent, #f43f5e);
+}
 
 .vp-modal-card {
   width: min(640px, 94vw);
@@ -2440,8 +4988,18 @@ onMounted(() => {
 .vp-tryon-img, .vp-tryon-video { width: 220px; aspect-ratio: 16 / 9; border-radius: 10px; object-fit: cover; background: #0b1120; }
 
 @media (max-width: 1080px) {
-  .vp-create-grid, .vp-studio-grid, .vp-studio-grid.vp-studio-wide {
+  .vp-create-grid, .vp-studio-dual, .vp-settings-grid {
     grid-template-columns: 1fr;
+  }
+  .vp-stage-pane, .vp-inspector-pane {
+    max-height: none;
+    min-height: 0;
+  }
+  .vp-page {
+    padding: 10px 12px 20px;
+  }
+  .vp-select-project {
+    width: 180px;
   }
 }
 </style>

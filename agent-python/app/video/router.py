@@ -15,7 +15,11 @@ from app.video.renderer_client import SkiaRenderClient
 from app.video.storage import get_default_storage, get_video_tmp_dir
 from app.video.styles.builtins import BUILTIN_STYLES, get_builtin_style
 from app.video.styles.style_compiler import compile_style_spec
-from app.video.workflows.scene_code_graph import generate_scene_code_with_qc
+from app.video.workflows.prop_library_graph import generate_prop_library
+from app.video.workflows.scene_code_graph import (
+    generate_scene_code_with_qc,
+    refine_scene_with_vlm_audit,
+)
 from app.video.workflows.scene_templates import (
     generate_deterministic_cinema_16x9_code,
     generate_deterministic_scene_code,
@@ -71,6 +75,10 @@ class ConceptsRequest(BaseModel):
     kbSources: list[dict[str, Any]] | None = None
     styleName: str = ""
     worldPreset: str = ""
+    directionHint: str = ""
+    avoidMetaphors: list[str] = Field(default_factory=list)
+    lockedMetaphors: list[dict[str, Any]] = Field(default_factory=list)
+    regenerateAttempt: int = 0
     llmConfig: dict[str, Any] | None = None
 
 
@@ -97,6 +105,23 @@ class StoryboardRequest(BaseModel):
     llmConfig: dict[str, Any] | None = None
 
 
+class GeneratePropLibraryRequest(BaseModel):
+    userId: int
+    projectId: str
+    topic: str = ""
+    worldPreset: str = "nocturne"
+    visualBible: str = ""
+    conceptMetaphors: list[dict[str, Any]] | None = None
+    scenes: list[dict[str, Any]] | None = None
+    styleSlug: str = "ordo-swiss-cinema"
+    styleMarkdown: str | None = None
+    styleMeta: dict[str, Any] | None = None
+    instruction: str = ""
+    existingCode: str = ""
+    maxRetries: int = 2
+    llmConfig: dict[str, Any] | None = None
+
+
 class GenerateSceneCodeRequest(BaseModel):
     userId: int
     projectId: str
@@ -116,7 +141,39 @@ class GenerateSceneCodeRequest(BaseModel):
     burnSubtitles: bool = True
     instruction: str = ""
     existingCode: str = ""
+    propLibraryCode: str = ""
+    propLibraryManifest: list[dict[str, Any]] = Field(default_factory=list)
+    editMemoryPositive: list[str] = Field(default_factory=list)
+    editMemoryNegative: list[str] = Field(default_factory=list)
     maxRetries: int | None = None
+    llmConfig: dict[str, Any] | None = None
+    vlmConfig: dict[str, Any] | None = None
+
+
+class VlmRefineSceneRequest(BaseModel):
+    userId: int
+    projectId: str
+    sceneId: str
+    sceneIndex: int = 0
+    totalScenes: int = 3
+    aspectRatio: str = "16:9"
+    worldPreset: str = "nocturne"
+    conceptMetaphors: list[dict[str, Any]] | None = None
+    visualBible: str = ""
+    prevSceneSummary: str = ""
+    scene: dict[str, Any]
+    styleSlug: str = "ordo-swiss-cinema"
+    styleMarkdown: str | None = None
+    styleMeta: dict[str, Any] | None = None
+    audioMode: str = "cinema_sfx"
+    burnSubtitles: bool = True
+    existingCode: str
+    existingBlindSheetUrl: str = ""
+    userFocus: str = ""
+    propLibraryCode: str = ""
+    propLibraryManifest: list[dict[str, Any]] = Field(default_factory=list)
+    editMemoryPositive: list[str] = Field(default_factory=list)
+    editMemoryNegative: list[str] = Field(default_factory=list)
     llmConfig: dict[str, Any] | None = None
     vlmConfig: dict[str, Any] | None = None
 
@@ -126,6 +183,7 @@ class RenderSceneRequest(BaseModel):
     projectId: str
     sceneId: str
     code: str
+    propLibraryCode: str = ""
     aspectRatio: str = "16:9"
     durationSec: float = 14.0
     fps: int = 60
@@ -173,6 +231,7 @@ class PreviewSceneOnlyRequest(BaseModel):
     projectId: str
     sceneId: str
     code: str
+    propLibraryCode: str = ""
     aspectRatio: str = "16:9"
     durationSec: float = 14.0
     beats: list[float] = Field(default_factory=list)
@@ -182,6 +241,7 @@ class PreviewSceneOnlyRequest(BaseModel):
     audioMode: str = "cinema_sfx"
     burnSubtitles: bool = True
     audioWords: list[dict[str, Any]] = Field(default_factory=list)
+    previewFps: int = 30
 
 
 @router.get("/styles/builtins")
@@ -289,6 +349,10 @@ def generate_concepts(req: ConceptsRequest):
         kb_sources=req.kbSources,
         style_name=req.styleName,
         world_preset=req.worldPreset,
+        direction_hint=req.directionHint,
+        avoid_metaphors=req.avoidMetaphors,
+        locked_metaphors=req.lockedMetaphors,
+        regenerate_attempt=req.regenerateAttempt,
         llm_config=_parse_llm_config(req.llmConfig),
     )
     return {"ok": True, **result}
@@ -367,6 +431,7 @@ def preview_scene_only(req: PreviewSceneOnlyRequest):
         burn_subtitles = bool(req.burnSubtitles) and reserve_band
         width, height = (1080, 1920) if req.aspectRatio == "9:16" else (1920, 1080)
 
+        safe_preview_fps = max(10, min(30, int(req.previewFps or 30)))
         client = SkiaRenderClient()
         res = client.run_qc(
             code=req.code,
@@ -382,8 +447,9 @@ def preview_scene_only(req: PreviewSceneOnlyRequest):
             subtitles=req.subtitles or None,
             output_dir=work_dir / "kf",
             preview_output_path=preview_mp4,
-            preview_fps=30,
+            preview_fps=safe_preview_fps,
             force_preview=True,
+            prop_library_code=req.propLibraryCode or "",
         )
         frame_urls: list[str] = []
         for idx, kf in enumerate(res.get("keyframes") or []):
@@ -421,6 +487,43 @@ def preview_scene_only(req: PreviewSceneOnlyRequest):
         shutil.rmtree(work_dir, ignore_errors=True)
 
 
+@router.post("/projects/generate-props")
+def generate_project_props(req: GeneratePropLibraryRequest):
+    storage = get_default_storage()
+    work_dir = get_video_tmp_dir() / f"p_{req.projectId}" / f"props_{uuid.uuid4().hex[:6]}"
+    try:
+        res = generate_prop_library(
+            topic=req.topic,
+            visual_bible=req.visualBible,
+            concept_metaphors=req.conceptMetaphors,
+            scenes=req.scenes,
+            world_preset=req.worldPreset,
+            style_slug=req.styleSlug,
+            style_markdown=req.styleMarkdown,
+            style_meta=req.styleMeta,
+            instruction=req.instruction,
+            existing_code=req.existingCode,
+            max_retries=req.maxRetries,
+            work_dir=work_dir,
+            llm_config=_parse_llm_config(req.llmConfig),
+        )
+        sheet_url = ""
+        sheet_p = Path(str(res.get("sheetPath") or ""))
+        if res.get("sheetPath") and sheet_p.exists():
+            tag = uuid.uuid4().hex[:8]
+            sheet_url = storage.save_file(sheet_p, f"u_{req.userId}/projects/{req.projectId}/props/sheet_{tag}.png")
+        return {
+            "ok": True,
+            "code": res["code"],
+            "manifest": res.get("manifest") or [],
+            "sheetUrl": sheet_url,
+            "attempts": res.get("attempts", 1),
+            "usageRecords": res.get("usageRecords") or [],
+        }
+    finally:
+        shutil.rmtree(work_dir, ignore_errors=True)
+
+
 @router.post("/scenes/generate-code")
 def generate_scene_code(req: GenerateSceneCodeRequest):
     storage = get_default_storage()
@@ -442,6 +545,10 @@ def generate_scene_code(req: GenerateSceneCodeRequest):
             burn_subtitles=req.burnSubtitles,
             instruction=req.instruction,
             existing_code=req.existingCode,
+            prop_library_code=req.propLibraryCode,
+            prop_library_manifest=req.propLibraryManifest,
+            edit_memory_positive=req.editMemoryPositive,
+            edit_memory_negative=req.editMemoryNegative,
             max_retries=req.maxRetries,
             work_dir=work_dir,
             llm_config=_parse_llm_config(req.llmConfig),
@@ -492,6 +599,95 @@ def generate_scene_code(req: GenerateSceneCodeRequest):
             "contactSheetUrl": contact_sheet_url,
             "blindContactSheetUrl": blind_contact_sheet_url,
             "previewClipUrl": preview_clip_url,
+            "previewWarning": result.get("previewWarning", ""),
+            "usageRecords": result.get("usageRecords", []),
+        }
+    finally:
+        shutil.rmtree(work_dir, ignore_errors=True)
+
+
+@router.post("/scenes/vlm-refine")
+def vlm_refine_scene(req: VlmRefineSceneRequest):
+    storage = get_default_storage()
+    work_dir = get_video_tmp_dir() / f"p_{req.projectId}" / f"vlm_{req.sceneId}_{uuid.uuid4().hex[:6]}"
+    try:
+        existing_sheet_path = None
+        if req.existingBlindSheetUrl:
+            raw_url = str(req.existingBlindSheetUrl).split("?", 1)[0]
+            key = raw_url.removeprefix("/api/video/media/")
+            found = storage.resolve_local_path(key)
+            if found and found.exists():
+                existing_sheet_path = found
+
+        result = refine_scene_with_vlm_audit(
+            scene=req.scene,
+            existing_code=req.existingCode,
+            scene_index=req.sceneIndex,
+            total_scenes=req.totalScenes,
+            aspect_ratio=req.aspectRatio,
+            world_preset=req.worldPreset,
+            concept_metaphors=req.conceptMetaphors,
+            visual_bible=req.visualBible,
+            prev_scene_summary=req.prevSceneSummary,
+            style_slug=req.styleSlug,
+            style_markdown=req.styleMarkdown,
+            style_meta=req.styleMeta,
+            audio_mode=req.audioMode,
+            burn_subtitles=req.burnSubtitles,
+            user_focus=req.userFocus,
+            prop_library_code=req.propLibraryCode,
+            prop_library_manifest=req.propLibraryManifest,
+            edit_memory_positive=req.editMemoryPositive,
+            edit_memory_negative=req.editMemoryNegative,
+            existing_blind_sheet_path=existing_sheet_path,
+            work_dir=work_dir,
+            llm_config=_parse_llm_config(req.llmConfig),
+            vlm_config=_parse_llm_config(req.vlmConfig),
+        )
+
+        if not result.get("refined"):
+            return {
+                "ok": True,
+                "refined": False,
+                "vlmAudit": result.get("vlmAudit") or {},
+                "usageRecords": result.get("usageRecords", []),
+            }
+
+        ver_tag = uuid.uuid4().hex[:8]
+        ver_prefix = f"u_{req.userId}/projects/{req.projectId}/scenes/{req.sceneId}/v_{ver_tag}"
+        frame_urls = [
+            storage.save_file(Path(kf), f"{ver_prefix}/kf_{idx}.png")
+            for idx, kf in enumerate(result.get("keyframes") or [])
+            if Path(kf).exists()
+        ]
+        contact_sheet_url = ""
+        cs_path = Path(result.get("contactSheetPath") or "")
+        if result.get("contactSheetPath") and cs_path.exists():
+            contact_sheet_url = storage.save_file(cs_path, f"{ver_prefix}/contact_sheet.png")
+        blind_contact_sheet_url = ""
+        bcs_path = Path(result.get("blindContactSheetPath") or "")
+        if result.get("blindContactSheetPath") and bcs_path.exists():
+            blind_contact_sheet_url = storage.save_file(bcs_path, f"{ver_prefix}/blind_contact_sheet.png")
+        preview_clip_url = ""
+        p_clip = Path(result.get("previewClipPath") or "")
+        if result.get("previewClipPath") and p_clip.exists():
+            preview_clip_url = storage.save_file(p_clip, f"{ver_prefix}/preview_30fps.mp4")
+
+        return {
+            "ok": True,
+            "refined": True,
+            "vlmAudit": result.get("vlmAudit") or {},
+            "appliedInstruction": result.get("appliedInstruction", ""),
+            "code": result["code"],
+            "status": result["status"],
+            "attempts": result["attempts"],
+            "qcReport": result["qcReport"],
+            "sfxEvents": result["sfxEvents"],
+            "previewFrames": frame_urls,
+            "contactSheetUrl": contact_sheet_url,
+            "blindContactSheetUrl": blind_contact_sheet_url,
+            "previewClipUrl": preview_clip_url,
+            "previewWarning": result.get("previewWarning", ""),
             "usageRecords": result.get("usageRecords", []),
         }
     finally:
@@ -524,6 +720,7 @@ def render_scene_clip(req: RenderSceneRequest):
             burn_subtitles=req.burnSubtitles and (req.audioMode == "narrated"),
             audio_words=req.audioWords,
             subtitles=req.subtitles or None,
+            prop_library_code=req.propLibraryCode or "",
         )
         clip_url = storage.save_file(
             out_mp4, f"u_{req.userId}/projects/{req.projectId}/scenes/{req.sceneId}/clip_{req.fps}fps.mp4"

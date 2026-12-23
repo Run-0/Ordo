@@ -10,6 +10,7 @@ from app.llm.client import (
     MAX_VIDEO_CODE_OUTPUT_TOKENS,
     MAX_VIDEO_CODE_REQUEST_BYTES,
     MAX_VIDEO_PLAN_OUTPUT_TOKENS,
+    MAX_VIDEO_PLAN_REQUEST_BYTES,
     AsyncLlmClient,
     LlmConfig,
     LlmError,
@@ -484,22 +485,30 @@ async def test_video_scene_code_request_byte_cap_is_32kb_only_for_scene_code():
         transport=httpx.MockTransport(ok_handler),
     )
 
-    mid_payload = "x" * 18_000  # > 12_000 and < 32_000
-    huge_payload = "x" * 33_000  # > 32_000
+    plan_payload = "x" * 18_000  # > 12_000 and < 24_000
+    mid_payload = "x" * 42_000  # > 24_000 and < 64_000
+    huge_payload = "x" * 65_000  # > 64_000
 
     # Ordinary task still blocked at 12_000
     with pytest.raises(LlmError) as exc_plain:
-        await client.chat([{"role": "user", "content": mid_payload}], task_label="draft")
+        await client.chat([{"role": "user", "content": plan_payload}], task_label="draft")
     assert str(MAX_REQUEST_BYTES) in exc_plain.value.message
     assert calls == 0
 
-    # video_scene_code* allows 12_000..32_000 in both chat and chat_stream
+    # video_storyboard / video_concepts allows up to 24_000
+    await client.chat([{"role": "user", "content": plan_payload}], task_label="video_storyboard_try1")
+    with pytest.raises(LlmError) as exc_plan_over:
+        await client.chat([{"role": "user", "content": mid_payload}], task_label="video_storyboard_try1")
+    assert str(MAX_VIDEO_PLAN_REQUEST_BYTES) in exc_plan_over.value.message
+    assert calls == 1
+
+    # video_scene_code* allows up to 64_000 in both chat and chat_stream
     await client.chat([{"role": "user", "content": mid_payload}], task_label="video_scene_code_try1")
     await client.chat_stream([{"role": "user", "content": mid_payload}], task_label="video_scene_code_try1")
-    assert calls == 2
+    assert calls == 3
 
-    # video_scene_code* still blocked past 32_000
+    # video_scene_code* still blocked past 64_000
     with pytest.raises(LlmError) as exc_huge:
         await client.chat_stream([{"role": "user", "content": huge_payload}], task_label="video_scene_code_try1")
     assert str(MAX_VIDEO_CODE_REQUEST_BYTES) in exc_huge.value.message
-    assert calls == 2
+    assert calls == 3

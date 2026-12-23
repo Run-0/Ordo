@@ -278,9 +278,9 @@ class VideoServiceTest {
                 any(), anyMap(), any(), anyString(), anyString(), anyString(), eq("CODE_READY"), histCaptor.capture()
         );
         List<?> savedHist = histCaptor.getValue();
-        assertThat(savedHist).hasSize(5);
+        assertThat(savedHist).hasSize(6);
         assertThat(((Map<?, ?>) savedHist.get(0)).get("codeVersion")).isEqualTo(6);
-        assertThat(((Map<?, ?>) savedHist.get(4)).get("codeVersion")).isEqualTo(2);
+        assertThat(((Map<?, ?>) savedHist.get(5)).get("codeVersion")).isEqualTo(1);
 
         // Full rewrite skips existingCode in payload
         service.regenerateSceneCode(1L, "vsc_hist", Map.of(
@@ -290,23 +290,55 @@ class VideoServiceTest {
         ));
         assertThat(sentPayloads.get(1)).doesNotContainKey("existingCode");
 
-        // Rollback restores snapshot 0 and trims history
+        // Non-destructive rollback restores snapshot 0, archives active v6 at index 0, keeps remaining 4 (total 5), and records rejectedMemory (M-)
+        currentScene.put("qcReport", Map.of("appliedInstruction", "[3.5s-7.0s] 放大钢珠"));
         Map<String, Object> rolledOut = service.rollbackSceneCode(1L, "vsc_hist");
         assertThat(rolledOut.get("ok")).isEqualTo(true);
         ArgumentCaptor<List<?>> remainCaptor = ArgumentCaptor.forClass(List.class);
+        ArgumentCaptor<Map<String, Object>> qcCaptor = ArgumentCaptor.forClass(Map.class);
         verify(repository).updateSceneCodeAndPreview(
                 eq(1L), eq("vsc_hist"), eq("export default { /* v5 */ };"),
-                any(), anyMap(), any(), eq(""), eq(""), eq("/api/video/media/u_1/v_5/preview_30fps.mp4"),
+                any(), qcCaptor.capture(), any(), eq(""), eq(""), eq("/api/video/media/u_1/v_5/preview_30fps.mp4"),
                 eq("CODE_READY"), remainCaptor.capture()
         );
-        assertThat(remainCaptor.getValue()).hasSize(4);
+        assertThat(remainCaptor.getValue()).hasSize(5);
+        assertThat(((Map<?, ?>) remainCaptor.getValue().get(0)).get("codeVersion")).isEqualTo(6);
+        assertThat((List<?>) qcCaptor.getValue().get("rejectedMemory")).anySatisfy(
+                item -> assertThat(String.valueOf(item)).contains("放大钢珠")
+        );
 
-        // Empty history throws 400
+        // Multi-version jump checkout to historyIndex=2 (v3) preserves v5/v4/v2/v1 AND archives v6 (total 5)
+        Map<String, Object> jumpedOut = service.rollbackSceneCode(1L, "vsc_hist", Map.of("historyIndex", 2));
+        assertThat(jumpedOut.get("ok")).isEqualTo(true);
+        ArgumentCaptor<List<?>> jumpCaptor = ArgumentCaptor.forClass(List.class);
+        verify(repository).updateSceneCodeAndPreview(
+                eq(1L), eq("vsc_hist"), eq("export default { /* v3 */ };"),
+                any(), anyMap(), any(), eq(""), eq(""), eq("/api/video/media/u_1/v_3/preview_30fps.mp4"),
+                eq("CODE_READY"), jumpCaptor.capture()
+        );
+        assertThat(jumpCaptor.getValue()).hasSize(5);
+
+        // Delete a historical version without touching active version or rejectedMemory
+        Map<String, Object> delHistOut = service.deleteSceneVersion(1L, "vsc_hist", Map.of("target", "history", "historyIndex", 1));
+        assertThat(delHistOut.get("ok")).isEqualTo(true);
+        ArgumentCaptor<List<?>> delHistCaptor = ArgumentCaptor.forClass(List.class);
+        verify(repository).updateSceneCodeHistory(eq(1L), eq("vsc_hist"), delHistCaptor.capture());
+        assertThat(delHistCaptor.getValue()).hasSize(4);
+
+        // Delete current active version promotes history[0] and removes it from history
+        Map<String, Object> delCurOut = service.deleteSceneVersion(1L, "vsc_hist", Map.of("target", "current"));
+        assertThat(delCurOut.get("ok")).isEqualTo(true);
+        assertThat(delCurOut.get("deletedTarget")).isEqualTo("current");
+
+        // Empty history throws 400 for both rollback and delete current
         Map<String, Object> emptyScene = new LinkedHashMap<>(currentScene);
         emptyScene.put("id", "vsc_empty_hist");
         emptyScene.put("codeHistory", List.of());
         when(repository.findScene(1L, "vsc_empty_hist")).thenReturn(Optional.of(emptyScene));
         assertThatThrownBy(() -> service.rollbackSceneCode(1L, "vsc_empty_hist"))
+                .isInstanceOf(ApiException.class)
+                .satisfies(ex -> assertThat(((ApiException) ex).getStatus()).isEqualTo(HttpStatus.BAD_REQUEST));
+        assertThatThrownBy(() -> service.deleteSceneVersion(1L, "vsc_empty_hist", Map.of("target", "current")))
                 .isInstanceOf(ApiException.class)
                 .satisfies(ex -> assertThat(((ApiException) ex).getStatus()).isEqualTo(HttpStatus.BAD_REQUEST));
     }
@@ -524,5 +556,314 @@ class VideoServiceTest {
         ));
         String failJobId = String.valueOf(failRes.get("jobId"));
         verify(repository, timeout(3000)).updateJobStatus(eq(failJobId), eq("FAILED"), eq(100), eq("上游模型限流 429"), anyMap());
+    }
+
+    @Test
+    void propLibraryPersistsInFactBundleAndVlmRefineRequiresConfiguredVlm() {
+        Map<String, Object> proj = new LinkedHashMap<>();
+        proj.put("id", "vproj_props");
+        proj.put("topic", "微波炉加热原理");
+        proj.put("aspectRatio", "16:9");
+        proj.put("worldPreset", "fable");
+        proj.put("styleId", "style_builtin_paper");
+        proj.put("status", "STORYBOARD_READY");
+        proj.put("factBundle", new LinkedHashMap<>(Map.of("visualBible", "暖纸碗与磁针")));
+        proj.put("conceptMetaphors", List.of(Map.of("concept", "容器", "everydayMetaphor", "白瓷碗")));
+
+        when(repository.findProject(1L, "vproj_props")).thenReturn(Optional.of(proj));
+        when(repository.listScenes(1L, "vproj_props")).thenReturn(List.of());
+        when(repository.findStyleAccessible(1L, "style_builtin_paper")).thenReturn(Optional.of(Map.of(
+                "id", "style_builtin_paper",
+                "slug", "ordo-paper-explainer",
+                "compiledStyleMarkdown", "# paper",
+                "meta", Map.of("accent", "#DC2626")
+        )));
+        when(pythonVideoClient.generatePropLibrary(anyMap(), anyString())).thenReturn(Map.of(
+                "ok", true,
+                "code", "export default { drawBowl(ctx, x, y, s) {} };",
+                "manifest", List.of(Map.of("name", "drawBowl", "label", "白瓷碗", "params", "heat")),
+                "sheetUrl", "/api/video/media/u_1/projects/vproj_props/props/sheet_1.png"
+        ));
+
+        Map<String, Object> propOut = service.regenerateProjectProps(1L, "vproj_props", Map.of(
+                "instruction", "把碗口画圆润一点",
+                "useLlm", false
+        ));
+        assertThat(propOut.get("ok")).isEqualTo(true);
+        @SuppressWarnings("unchecked")
+        Map<String, Object> summary = (Map<String, Object>) propOut.get("propLibrary");
+        assertThat(summary.get("ready")).isEqualTo(true);
+        assertThat(summary.get("propCount")).isEqualTo(1);
+        assertThat(String.valueOf(summary.get("sheetUrl"))).contains("?exp=").contains("&sig=");
+        verify(repository).updateProjectFactsAndStatus(eq(1L), eq("vproj_props"), anyMap(), eq("STORYBOARD_READY"));
+
+        // VLM refine without configured VLM fails fast with 400
+        Map<String, Object> sc = new LinkedHashMap<>();
+        sc.put("id", "vsc_vlm");
+        sc.put("projectId", "vproj_props");
+        sc.put("sceneOrder", 1);
+        sc.put("codeContent", "export default { render() {} };");
+        when(repository.findScene(1L, "vsc_vlm")).thenReturn(Optional.of(sc));
+        assertThatThrownBy(() -> service.vlmRefineScene(1L, "vsc_vlm", Map.of()))
+                .isInstanceOf(ApiException.class)
+                .satisfies(ex -> assertThat(((ApiException) ex).getStatus()).isEqualTo(HttpStatus.BAD_REQUEST));
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void propRegenSmartSyncsLinkedScenesReportsUnlinkedAndCancelJobMarksCancelled() {
+        Map<String, Object> proj = new LinkedHashMap<>();
+        proj.put("id", "vproj_sync");
+        proj.put("topic", "微波炉");
+        proj.put("aspectRatio", "16:9");
+        proj.put("worldPreset", "fable");
+        proj.put("styleId", "style_builtin_paper");
+        proj.put("status", "STORYBOARD_READY");
+        proj.put("factBundle", new LinkedHashMap<>());
+        proj.put("conceptMetaphors", List.of());
+
+        Map<String, Object> linkedScene = new LinkedHashMap<>();
+        linkedScene.put("id", "vsc_linked");
+        linkedScene.put("projectId", "vproj_sync");
+        linkedScene.put("sceneOrder", 1);
+        linkedScene.put("keyword", "第一段");
+        linkedScene.put("durationSec", 14.0);
+        linkedScene.put("codeContent", "export default { render(ctx, t, lib) { lib.props.drawBowl(ctx, 960, 480, 320); } };");
+
+        Map<String, Object> legacyScene = new LinkedHashMap<>();
+        legacyScene.put("id", "vsc_legacy");
+        legacyScene.put("projectId", "vproj_sync");
+        legacyScene.put("sceneOrder", 2);
+        legacyScene.put("keyword", "老段落");
+        legacyScene.put("durationSec", 14.0);
+        legacyScene.put("codeContent", "export default { render(ctx) { ctx.fillRect(0, 0, 100, 100); } };");
+
+        when(repository.findProject(1L, "vproj_sync")).thenReturn(Optional.of(proj));
+        when(repository.listScenes(1L, "vproj_sync")).thenReturn(List.of(linkedScene, legacyScene));
+        when(repository.findScene(1L, "vsc_linked")).thenReturn(Optional.of(linkedScene));
+        when(repository.findStyleAccessible(1L, "style_builtin_paper")).thenReturn(Optional.of(Map.of(
+                "id", "style_builtin_paper",
+                "slug", "ordo-paper-explainer",
+                "compiledStyleMarkdown", "# paper",
+                "meta", Map.of("accent", "#DC2626")
+        )));
+        when(pythonVideoClient.generatePropLibrary(anyMap(), anyString())).thenReturn(Map.of(
+                "ok", true,
+                "code", "export default { drawBowl(ctx, x, y, s) {} };",
+                "manifest", List.of(Map.of("name", "drawBowl", "label", "白瓷碗", "params", "heat")),
+                "sheetUrl", "/api/video/media/u_1/projects/vproj_sync/props/sheet.png"
+        ));
+        when(pythonVideoClient.previewSceneOnly(anyMap(), anyString())).thenReturn(Map.of(
+                "ok", true,
+                "previewFrames", List.of("/api/video/media/u_1/kf0.png"),
+                "previewClipUrl", "/api/video/media/u_1/vsc_linked_30fps.mp4",
+                "qcReport", Map.of("level1", Map.of("passed", true))
+        ));
+
+        Map<String, Object> res = service.regenerateProjectProps(1L, "vproj_sync", Map.of("useLlm", false));
+        assertThat((List<String>) res.get("autoRefreshedSceneIds")).containsExactly("vsc_linked");
+        List<Map<String, Object>> unlinked = (List<Map<String, Object>>) res.get("unlinkedScenes");
+        assertThat(unlinked).hasSize(1);
+        assertThat(unlinked.get(0).get("sceneId")).isEqualTo("vsc_legacy");
+        verify(repository).updateScenePreviewOnly(eq(1L), eq("vsc_linked"), any(), eq(""), eq(""), eq("/api/video/media/u_1/vsc_linked_30fps.mp4"), anyMap());
+
+        // Cancel job verifies ownership and marks CANCELLED
+        when(repository.findJob(1L, "vjob_cancel_1")).thenReturn(Optional.of(Map.of(
+                "id", "vjob_cancel_1",
+                "projectId", "vproj_sync",
+                "sceneId", "vsc_linked",
+                "status", "RUNNING"
+        )));
+        Map<String, Object> cancelRes = service.cancelJob(1L, "vjob_cancel_1");
+        assertThat(cancelRes.get("ok")).isEqualTo(true);
+        assertThat(cancelRes.get("cancelled")).isEqualTo(true);
+        verify(repository).updateJobStatus(eq("vjob_cancel_1"), eq("CANCELLED"), eq(100), anyString(), anyMap());
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void dualChannelMemoryExcludesAutoVlmDiagnosticsAndCapturesSubtitleBandPitfall() {
+        Map<String, Object> proj = new LinkedHashMap<>();
+        proj.put("id", "vproj_mem");
+        proj.put("topic", "微波炉");
+        proj.put("aspectRatio", "16:9");
+        proj.put("worldPreset", "fable");
+        proj.put("styleId", "style_builtin_paper");
+        proj.put("audioMode", "cinema_sfx");
+        proj.put("burnSubtitles", true);
+        proj.put("factBundle", new LinkedHashMap<>());
+        proj.put("conceptMetaphors", List.of());
+
+        // History contains:
+        // v1: normal manual tweak (MUST keep in M+)
+        // v2: auto VLM refine with no user focus (MUST exclude from M+)
+        // v3: legacy VLM refine string with "用户重点关注" + long machine audit (MUST keep ONLY user focus!)
+        Map<String, Object> h3 = new LinkedHashMap<>();
+        h3.put("codeVersion", 3);
+        h3.put("instruction", "VLM精修: 【VLM 视觉导演看图精修指令】\n用户重点关注：小磁针一端正电荷一端负电荷\n视觉审片结论：必须放大至画布宽42-55%");
+        h3.put("qcReport", Map.of());
+
+        Map<String, Object> h2 = new LinkedHashMap<>();
+        h2.put("codeVersion", 2);
+        h2.put("instruction", "VLM精修: 视觉审片结论：把主体放大并重绘轮廓");
+        h2.put("qcReport", Map.of("isAutoVlmRefine", true));
+
+        Map<String, Object> h1 = new LinkedHashMap<>();
+        h1.put("codeVersion", 1);
+        h1.put("instruction", "[0.0s-3.5s] 米粒铺满整碗");
+        h1.put("qcReport", Map.of());
+
+        Map<String, Object> scene = new LinkedHashMap<>();
+        scene.put("id", "vsc_mem");
+        scene.put("projectId", "vproj_mem");
+        scene.put("sceneOrder", 1);
+        scene.put("keyword", "磁针");
+        scene.put("durationSec", 16.0);
+        scene.put("codeVersion", 4);
+        scene.put("codeContent", "export default { render(ctx) {} };");
+        scene.put("codeHistory", List.of(h3, h2, h1));
+        scene.put("qcReport", Map.of(
+                "appliedInstruction", "VLM精修: 视觉审片结论：再次放大道具",
+                "isAutoVlmRefine", true,
+                "level1", Map.of("passed", false, "issues", List.of(
+                        Map.of("code", "SUBTITLE_BAND_POLLUTION", "message", "严重沉底")
+                ))
+        ));
+
+        when(repository.findProject(1L, "vproj_mem")).thenReturn(Optional.of(proj));
+        when(repository.findScene(1L, "vsc_mem")).thenReturn(Optional.of(scene));
+        when(repository.listScenes(1L, "vproj_mem")).thenReturn(List.of(scene));
+        when(repository.findStyleAccessible(1L, "style_builtin_paper")).thenReturn(Optional.of(Map.of(
+                "id", "style_builtin_paper",
+                "slug", "ordo-paper-explainer",
+                "compiledStyleMarkdown", "# paper",
+                "meta", Map.of()
+        )));
+
+        List<Map<String, Object>> captured = new ArrayList<>();
+        when(pythonVideoClient.generateSceneCode(anyMap(), anyString())).thenAnswer(inv -> {
+            captured.add(new LinkedHashMap<>(inv.getArgument(0)));
+            return Map.of(
+                    "code", "export default { render(ctx) {} };",
+                    "status", "CODE_READY",
+                    "sfxEvents", List.of(),
+                    "qcReport", Map.of("level1", Map.of("passed", true)),
+                    "previewFrames", List.of()
+            );
+        });
+
+        service.regenerateSceneCode(1L, "vsc_mem", Map.of(
+                "instruction", "[7.5s-11.0s] 镜头略微拉远",
+                "preserveExistingCode", true,
+                "useLlm", false
+        ));
+
+        assertThat(captured).hasSize(1);
+        List<String> memPos = (List<String>) captured.get(0).get("editMemoryPositive");
+        List<String> memNeg = (List<String>) captured.get(0).get("editMemoryNegative");
+        assertThat(memPos).containsExactly(
+                "v1: [0.0s-3.5s] 米粒铺满整碗",
+                "v3: 小磁针一端正电荷一端负电荷"
+        );
+        assertThat(memPos).noneMatch(s -> s.contains("放大") || s.contains("视觉审片结论"));
+        assertThat(memNeg).anyMatch(s -> s.contains("构图避坑") && s.contains("y=40..840"));
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void regenerateConceptsAvoidsPreviousExcludesLockedAndSupportsNonDestructiveHistorySwitch() {
+        Map<String, Object> proj = new LinkedHashMap<>();
+        proj.put("id", "vproj_c");
+        proj.put("topic", "微波炉是怎么加热食物的");
+        proj.put("knowledgeMode", "NONE");
+        proj.put("worldPreset", "fable");
+        proj.put("styleId", "style_builtin_paper");
+        proj.put("conceptMetaphors", List.of(
+                Map.of("concept", "水分子极性", "everydayMetaphor", "白瓷碗与双色磁针", "visualAnchor", "红蓝小磁针"),
+                Map.of("concept", "高频交替", "everydayMetaphor", "双摆节拍器", "visualAnchor", "铜摆臂")
+        ));
+        proj.put("factBundle", new LinkedHashMap<>(Map.of(
+                "visualBible", "旧暖纸磁针主线",
+                "oneLineThesis", "旧论点",
+                "ahaMoment", "旧揭晓",
+                "conceptVersion", 1
+        )));
+
+        when(repository.findProject(1L, "vproj_c")).thenReturn(Optional.of(proj));
+        when(repository.findStyleAccessible(1L, "style_builtin_paper")).thenReturn(Optional.of(Map.of(
+                "id", "style_builtin_paper",
+                "name", "寓言暖纸科普风"
+        )));
+
+        List<Map<String, Object>> sent = new ArrayList<>();
+        when(pythonVideoClient.generateConcepts(anyMap(), anyString())).thenAnswer(inv -> {
+            sent.add(new LinkedHashMap<>(inv.getArgument(0)));
+            return Map.of(
+                    "worldPreset", "nocturne",
+                    "oneLineThesis", "新论点",
+                    "ahaMoment", "新揭晓",
+                    "visualBible", "全新共振音叉主线",
+                    "conceptMetaphors", List.of(
+                            Map.of("concept", "高频交替", "everydayMetaphor", "双摆节拍器", "locked", true),
+                            Map.of("concept", "共振升温", "everydayMetaphor", "黄铜共振音叉", "locked", false)
+                    ),
+                    "factBundle", Map.of()
+            );
+        });
+
+        service.generateConcepts(1L, "vproj_c", Map.of(
+                "knowledgeMode", "NONE",
+                "worldPreset", "nocturne",
+                "directionHint", "不要磁针，换成声学共振道具",
+                "lockedMetaphors", List.of(Map.of("concept", "高频交替", "everydayMetaphor", "双摆节拍器")),
+                "useLlm", false
+        ));
+
+        assertThat(sent).hasSize(1);
+        assertThat(sent.get(0).get("worldPreset")).isEqualTo("nocturne");
+        assertThat(sent.get(0).get("directionHint")).isEqualTo("不要磁针，换成声学共振道具");
+        assertThat(sent.get(0).get("regenerateAttempt")).isEqualTo(1);
+        List<String> avoid = (List<String>) sent.get(0).get("avoidMetaphors");
+        assertThat(avoid).anyMatch(s -> s.contains("白瓷碗与双色磁针"));
+        // Locked metaphor MUST NOT be placed into avoidMetaphors!
+        assertThat(avoid).noneMatch(s -> s.contains("双摆节拍器"));
+
+        ArgumentCaptor<Map<String, Object>> fbCaptor = ArgumentCaptor.forClass(Map.class);
+        verify(repository).updateProjectConcepts(eq(1L), eq("vproj_c"), eq("nocturne"), any(), fbCaptor.capture(), eq("CONCEPTS_READY"));
+        Map<String, Object> savedFb = fbCaptor.getValue();
+        assertThat(savedFb.get("conceptVersion")).isEqualTo(2);
+        List<Map<String, Object>> hist = (List<Map<String, Object>>) savedFb.get("conceptHistory");
+        assertThat(hist).hasSize(1);
+        assertThat(hist.get(0).get("version")).isEqualTo(1);
+
+        // Simulate switching back to v1 non-destructively (archives v2 into history!)
+        proj.put("worldPreset", "nocturne");
+        proj.put("conceptMetaphors", List.of(Map.of("concept", "共振升温", "everydayMetaphor", "黄铜共振音叉")));
+        proj.put("factBundle", savedFb);
+        service.updateConcepts(1L, "vproj_c", Map.of("restoreHistoryIndex", 0));
+
+        ArgumentCaptor<Map<String, Object>> restoredFbCaptor = ArgumentCaptor.forClass(Map.class);
+        verify(repository).updateProjectConcepts(eq(1L), eq("vproj_c"), eq("fable"), any(), restoredFbCaptor.capture(), eq("CONCEPTS_READY"));
+        assertThat(restoredFbCaptor.getValue().get("conceptVersion")).isEqualTo(1);
+        List<Map<String, Object>> swappedHist = (List<Map<String, Object>>) restoredFbCaptor.getValue().get("conceptHistory");
+        assertThat(swappedHist).hasSize(1);
+        assertThat(swappedHist.get(0).get("version")).isEqualTo(2);
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void dismissSceneQcWarningMarksCodeReadyAndRecordsDismissFlag() {
+        Map<String, Object> warnScene = new LinkedHashMap<>();
+        warnScene.put("id", "vsc_warn_1");
+        warnScene.put("projectId", "vproj_w");
+        warnScene.put("status", "QC_WARN");
+        warnScene.put("qcReport", new LinkedHashMap<>(Map.of("attempts", 2)));
+        when(repository.findScene(1L, "vsc_warn_1")).thenReturn(Optional.of(warnScene));
+
+        Map<String, Object> out = service.dismissSceneQcWarning(1L, "vsc_warn_1");
+        assertThat(out.get("ok")).isEqualTo(true);
+        ArgumentCaptor<Map<String, Object>> qcCap = ArgumentCaptor.forClass(Map.class);
+        verify(repository).updateSceneQcStatus(eq(1L), eq("vsc_warn_1"), eq("CODE_READY"), qcCap.capture());
+        assertThat(qcCap.getValue().get("qcDismissed")).isEqualTo(true);
     }
 }

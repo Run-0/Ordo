@@ -132,6 +132,16 @@ public class PythonWorkflowClient {
         } catch (PythonWorkflowException ex) {
             throw ex;
         } catch (Exception ex) {
+            if (isInterruptedError(ex)) {
+                throw new PythonWorkflowException(
+                        HttpStatus.REQUEST_TIMEOUT,
+                        "已停止生成，原有内容已保留。",
+                        "USER_CANCELLED",
+                        null,
+                        null,
+                        List.of()
+                );
+            }
             throw new PythonWorkflowException(
                     HttpStatus.SERVICE_UNAVAILABLE,
                     "AI 智能体服务暂时不可用或响应超时，请稍后重试。",
@@ -141,6 +151,18 @@ public class PythonWorkflowClient {
                     List.of()
             );
         }
+    }
+
+    private static boolean isInterruptedError(Throwable ex) {
+        boolean interrupted = Thread.interrupted();
+        Throwable cur = ex;
+        while (cur != null) {
+            if (cur instanceof InterruptedException || cur instanceof java.util.concurrent.CancellationException) {
+                return true;
+            }
+            cur = cur.getCause();
+        }
+        return interrupted;
     }
 
     private Map<String, Object> parseObject(String raw) {

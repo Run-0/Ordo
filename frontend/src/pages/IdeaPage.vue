@@ -39,7 +39,9 @@
         :elapsed-sec="wb.aiTask.elapsedSec"
         :recovered="wb.aiTask.recovered"
         :model-label="wb.activeModelLabel.value"
+        :cancelling="wb.aiTask.cancelling"
         compact
+        @cancel="wb.cancelActiveAiTask()"
       />
 
       <div v-if="diagnosis" id="idea-diagnosis-result" class="ios-inset-panel">
