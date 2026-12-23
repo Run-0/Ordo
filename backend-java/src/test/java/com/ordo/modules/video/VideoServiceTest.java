@@ -866,4 +866,158 @@ class VideoServiceTest {
         verify(repository).updateSceneQcStatus(eq(1L), eq("vsc_warn_1"), eq("CODE_READY"), qcCap.capture());
         assertThat(qcCap.getValue().get("qcDismissed")).isEqualTo(true);
     }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void renderProjectAutoCodegenHonoursParentJobCancel() throws Exception {
+        Map<String, Object> proj = new LinkedHashMap<>();
+        proj.put("id", "vproj_rc");
+        proj.put("aspectRatio", "16:9");
+        proj.put("worldPreset", "fable");
+        proj.put("styleId", "style_builtin_paper");
+        proj.put("targetFps", 30);
+        proj.put("audioMode", "cinema_sfx");
+        proj.put("burnSubtitles", true);
+        proj.put("factBundle", Map.of("propLibrary", Map.of("code", "export default {};")));
+
+        Map<String, Object> blankScene = new LinkedHashMap<>();
+        blankScene.put("id", "vsc_rc_1");
+        blankScene.put("projectId", "vproj_rc");
+        blankScene.put("sceneOrder", 1);
+        blankScene.put("codeContent", "");
+        blankScene.put("durationSec", 10.0);
+
+        when(repository.findProject(1L, "vproj_rc")).thenReturn(Optional.of(proj));
+        when(repository.listScenes(1L, "vproj_rc")).thenReturn(List.of(blankScene));
+        when(repository.findScene(1L, "vsc_rc_1")).thenReturn(Optional.of(blankScene));
+        when(repository.findStyleAccessible(1L, "style_builtin_paper")).thenReturn(Optional.of(Map.of(
+                "id", "style_builtin_paper",
+                "slug", "paper",
+                "compiledStyleMarkdown", "# paper",
+                "meta", Map.of()
+        )));
+
+        java.util.concurrent.CountDownLatch entered = new java.util.concurrent.CountDownLatch(1);
+        java.util.concurrent.CountDownLatch cancelledLatch = new java.util.concurrent.CountDownLatch(1);
+        when(pythonVideoClient.generateSceneCode(anyMap(), anyString())).thenAnswer(inv -> {
+            entered.countDown();
+            try {
+                Thread.sleep(5000L);
+            } catch (InterruptedException ie) {
+                Thread.currentThread().interrupt();
+                throw new RuntimeException(ie);
+            }
+            return Map.of("code", "export default { render(){} }", "status", "CODE_READY");
+        });
+        org.mockito.Mockito.doAnswer(inv -> {
+            if ("CANCELLED".equals(inv.getArgument(1))) {
+                cancelledLatch.countDown();
+            }
+            return null;
+        }).when(repository).updateJobStatus(anyString(), anyString(), anyInt(), anyString(), anyMap());
+
+        Map<String, Object> started = service.renderProject(1L, "vproj_rc", Map.of("fps", 30, "async", true));
+        String jobId = String.valueOf(started.get("jobId"));
+        when(repository.findJob(1L, jobId)).thenReturn(Optional.of(Map.of(
+                "id", jobId,
+                "projectId", "vproj_rc",
+                "sceneId", "",
+                "status", "RUNNING"
+        )));
+
+        assertThat(entered.await(3, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
+        Map<String, Object> cancelRes = service.cancelJob(1L, jobId);
+        assertThat(cancelRes.get("cancelled")).isEqualTo(true);
+        assertThat(cancelledLatch.await(3, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void generateAllScenesRunsTwoConcurrentlyWithOuterBatchLock() throws Exception {
+        Map<String, Object> proj = new LinkedHashMap<>();
+        proj.put("id", "vproj_par");
+        proj.put("aspectRatio", "16:9");
+        proj.put("worldPreset", "fable");
+        proj.put("styleId", "style_builtin_paper");
+        proj.put("sampleApproved", true);
+        proj.put("audioMode", "cinema_sfx");
+        proj.put("burnSubtitles", true);
+        proj.put("factBundle", Map.of("propLibrary", Map.of("code", "export default {};")));
+
+        List<Map<String, Object>> scenes = new ArrayList<>();
+        for (int i = 1; i <= 3; i++) {
+            Map<String, Object> s = new LinkedHashMap<>();
+            s.put("id", "vsc_par_" + i);
+            s.put("projectId", "vproj_par");
+            s.put("sceneOrder", i);
+            s.put("codeContent", "");
+            s.put("durationSec", 10.0);
+            s.put("status", "TIMING_READY");
+            scenes.add(s);
+            when(repository.findScene(1L, "vsc_par_" + i)).thenReturn(Optional.of(s));
+        }
+
+        when(repository.findProject(1L, "vproj_par")).thenReturn(Optional.of(proj));
+        when(repository.listScenes(1L, "vproj_par")).thenReturn(scenes);
+        when(repository.findStyleAccessible(1L, "style_builtin_paper")).thenReturn(Optional.of(Map.of(
+                "id", "style_builtin_paper",
+                "slug", "paper",
+                "compiledStyleMarkdown", "# paper",
+                "meta", Map.of()
+        )));
+
+        com.ordo.modules.connection.service.ConnectionService mockConn = mock(com.ordo.modules.connection.service.ConnectionService.class);
+        when(mockConn.resolveActiveLlmConfig(1L)).thenReturn(
+                new com.ordo.modules.connection.service.ConnectionService.ResolvedLlmConfig(
+                        "openai", "OpenAI", "https://api.example.com/v1", "gpt-4o-mini", "sk-test"
+                )
+        );
+        com.ordo.guard.AiConcurrencyLockService mockLock = mock(com.ordo.guard.AiConcurrencyLockService.class);
+        com.ordo.guard.AiConcurrencyLockService.LockHandle fakeHandle =
+                new com.ordo.guard.AiConcurrencyLockService.LockHandle(1L, 1001L, "tok-batch", "2026-12-23T00:00:00Z");
+        when(mockLock.tryAcquire(eq(1L), anyString(), anyLong())).thenReturn(fakeHandle);
+
+        service.setConnectionService(mockConn);
+        service.setLockService(mockLock);
+
+        java.util.concurrent.atomic.AtomicInteger inFlight = new java.util.concurrent.atomic.AtomicInteger(0);
+        java.util.concurrent.atomic.AtomicInteger maxObserved = new java.util.concurrent.atomic.AtomicInteger(0);
+        java.util.concurrent.CountDownLatch twoInFlight = new java.util.concurrent.CountDownLatch(2);
+
+        when(pythonVideoClient.generateSceneCode(anyMap(), anyString())).thenAnswer(inv -> {
+            int cur = inFlight.incrementAndGet();
+            maxObserved.accumulateAndGet(cur, Math::max);
+            twoInFlight.countDown();
+            try {
+                twoInFlight.await(2, java.util.concurrent.TimeUnit.SECONDS);
+                Thread.sleep(60L);
+            } catch (InterruptedException ie) {
+                Thread.currentThread().interrupt();
+            } finally {
+                inFlight.decrementAndGet();
+            }
+            return Map.of(
+                    "code", "export default { render(){} }",
+                    "status", "CODE_READY",
+                    "qcReport", Map.of("passed", true),
+                    "sfxEvents", List.of(),
+                    "previewFrames", List.of(),
+                    "contactSheetUrl", "",
+                    "blindContactSheetUrl", "",
+                    "previewClipUrl", ""
+            );
+        });
+
+        try {
+            Map<String, Object> res = service.generateAllScenes(1L, "vproj_par", Map.of("useLlm", true));
+            assertThat(res.get("generatedCount")).isEqualTo(3);
+            assertThat(maxObserved.get()).isEqualTo(2);
+            // Outer Redisson lock acquired ONCE for the whole batch and released cleanly!
+            verify(mockLock, org.mockito.Mockito.times(1)).tryAcquire(eq(1L), anyString(), eq(1200L));
+            verify(mockLock, org.mockito.Mockito.times(1)).release(fakeHandle);
+        } finally {
+            service.setConnectionService(null);
+            service.setLockService(null);
+        }
+    }
 }

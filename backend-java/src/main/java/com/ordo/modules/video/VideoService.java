@@ -36,10 +36,14 @@ import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -1115,6 +1119,17 @@ public class VideoService {
 
     @SuppressWarnings("unchecked")
     private Map<String, Object> generateSceneCodeInternal(long userId, String sceneId, Map<String, Object> body, String parentJobId) {
+        return generateSceneCodeInternal(userId, sceneId, body, parentJobId, false);
+    }
+
+    @SuppressWarnings("unchecked")
+    private Map<String, Object> generateSceneCodeInternal(
+            long userId,
+            String sceneId,
+            Map<String, Object> body,
+            String parentJobId,
+            boolean lockHeldByBatch
+    ) {
         Map<String, Object> scene = repository.findScene(userId, sceneId)
                 .orElseThrow(() -> ApiException.notFound("单段不存在。"));
         String projectId = stringVal(scene.get("projectId"));
@@ -1200,7 +1215,7 @@ public class VideoService {
             if (ownJob) {
                 emitProgress(jobId, "RUNNING", 8, "正在为本片动态精绘 2–4 个共享可动矢量道具组件…", Map.of("sceneId", sceneId));
             }
-            Map<String, Object> generatedProps = tryAutoGenerateProjectPropLibrary(userId, project, allScenes, style, useLlm);
+            Map<String, Object> generatedProps = tryAutoGenerateProjectPropLibrary(userId, project, allScenes, style, useLlm, lockHeldByBatch);
             if (generatedProps != null && !stringVal(generatedProps.get("code")).isBlank()) {
                 propLib = generatedProps;
                 propLibCode = stringVal(propLib.get("code")).trim();
@@ -1237,7 +1252,7 @@ public class VideoService {
 
         try {
             checkJobNotCancelled(parentJobId);
-            Map<String, Object> res = runWithOptionalLlmGuard(userId, "视频单段代码生成", useLlm, (llmCfg, traceId) -> {
+            Map<String, Object> res = runWithOptionalLlmGuard(userId, "视频单段代码生成", useLlm, lockHeldByBatch, (llmCfg, traceId) -> {
                 if (llmCfg != null) payload.put("llmConfig", llmCfg);
                 return pythonVideoClient.generateSceneCode(payload, traceId);
             });
@@ -1405,19 +1420,30 @@ public class VideoService {
             String jobId
     ) {
         int total = scenes.size();
-        int generatedCount = 0;
+        List<Integer> pendingIndices = new ArrayList<>();
         for (int i = 0; i < total; i++) {
-            checkJobNotCancelled(jobId);
             Map<String, Object> sc = scenes.get(i);
-            String scId = stringVal(sc.get("id"));
-            int pct = 5 + (int) Math.round((i / (double) Math.max(1, total)) * 90.0);
             if (force || stringVal(sc.get("codeContent")).isBlank()) {
+                pendingIndices.add(i);
+            } else if (jobId != null) {
+                int pct = 5 + (int) Math.round((i / (double) Math.max(1, total)) * 90.0);
+                emitProgress(jobId, "RUNNING", pct, "第 " + (i + 1) + "/" + total + " 段命中已有画面缓存", Map.of("sceneId", stringVal(sc.get("id"))));
+            }
+        }
+
+        int generatedCount = 0;
+        if (sampleOnly || pendingIndices.size() <= 1) {
+            for (int idx : pendingIndices) {
+                checkJobNotCancelled(jobId);
+                Map<String, Object> sc = scenes.get(idx);
+                String scId = stringVal(sc.get("id"));
+                int pct = 5 + (int) Math.round((idx / (double) Math.max(1, total)) * 90.0);
                 if (jobId != null) {
-                    repository.updateJobStatus(jobId, "RUNNING", pct, "", Map.of("currentScene", i + 1, "totalScenes", total));
+                    repository.updateJobStatus(jobId, "RUNNING", pct, "", Map.of("currentScene", idx + 1, "totalScenes", total));
                     String label = sampleOnly
                             ? "正在生成第 1 段 30 秒样片代码、6 帧拼图与预览…"
-                            : "正在生成第 " + (i + 1) + "/" + total + " 段代码与 30fps 预览…";
-                    emitProgress(jobId, "RUNNING", pct, label, Map.of("sceneId", scId, "currentScene", i + 1, "totalScenes", total));
+                            : "正在生成第 " + (idx + 1) + "/" + total + " 段代码与 30fps 预览…";
+                    emitProgress(jobId, "RUNNING", pct, label, Map.of("sceneId", scId, "currentScene", idx + 1, "totalScenes", total));
                 }
                 Map<String, Object> subBody = new LinkedHashMap<>();
                 subBody.put("useLlm", useLlm);
@@ -1425,16 +1451,164 @@ public class VideoService {
                     subBody.put("vlmProviderId", vlmProviderId);
                     subBody.put("vlmModel", vlmModel);
                 }
-                generateSceneCodeInternal(userId, scId, subBody, jobId);
+                generateSceneCodeInternal(userId, scId, subBody, jobId, false);
                 generatedCount++;
                 if (jobId != null) {
-                    int donePct = 5 + (int) Math.round(((i + 1) / (double) Math.max(1, total)) * 90.0);
-                    String doneLabel = "第 " + (i + 1) + "/" + total + " 段代码与 30fps 预览已就绪";
-                    repository.updateJobStatus(jobId, "RUNNING", donePct, "", Map.of("completedScene", i + 1, "totalScenes", total));
-                    emitProgress(jobId, "RUNNING", donePct, doneLabel, Map.of("sceneId", scId, "completedScene", i + 1, "totalScenes", total));
+                    int donePct = 5 + (int) Math.round(((idx + 1) / (double) Math.max(1, total)) * 90.0);
+                    String doneLabel = "第 " + (idx + 1) + "/" + total + " 段代码与 30fps 预览已就绪";
+                    repository.updateJobStatus(jobId, "RUNNING", donePct, "", Map.of("completedScene", idx + 1, "totalScenes", total));
+                    emitProgress(jobId, "RUNNING", donePct, doneLabel, Map.of("sceneId", scId, "completedScene", idx + 1, "totalScenes", total));
                 }
-            } else if (jobId != null) {
-                emitProgress(jobId, "RUNNING", pct, "第 " + (i + 1) + "/" + total + " 段命中已有画面缓存", Map.of("sceneId", scId));
+            }
+        } else {
+            // FIX-05: Hold the single per-user Redisson lock at the batch level, pre-generate shared prop library once,
+            // then run up to 2 scenes concurrently on a dedicated bounded pool (never starving videoJobExecutor).
+            checkJobNotCancelled(jobId);
+            boolean needOuterLock = useLlm && connectionService != null && lockService != null;
+            AiConcurrencyLockService.LockHandle batchLock = needOuterLock
+                    ? lockService.tryAcquire(userId, "视频全片并发生成", 1200L)
+                    : null;
+            String batchTraceId = currentTraceId();
+            ExecutorService batchPool = Executors.newFixedThreadPool(2, r -> {
+                Thread t = new Thread(r, "ordo-video-batch");
+                t.setDaemon(true);
+                return t;
+            });
+            List<Future<?>> batchFutures = new ArrayList<>();
+            RunningVideoJob parentTracker = (jobId != null && !jobId.isBlank()) ? activeJobs.get(jobId) : null;
+            try {
+                boolean lockHeldByBatch = batchLock != null;
+                Map<String, Object> project = repository.findProject(userId, projectId).orElse(null);
+                if (project != null) {
+                    String aspectRatio = stringVal(project.get("aspectRatio")).isBlank() ? "16:9" : stringVal(project.get("aspectRatio"));
+                    String propLibCode = extractPropLibraryCode(project);
+                    if ("16:9".equals(aspectRatio) && propLibCode.isBlank()) {
+                        checkJobNotCancelled(jobId);
+                        if (jobId != null) {
+                            repository.updateJobStatus(jobId, "RUNNING", 8, "", Map.of("totalScenes", total));
+                            emitProgress(jobId, "RUNNING", 8, "正在为全片预生成共享可动矢量道具库…", Map.of("projectId", projectId));
+                        }
+                        String worldPreset = stringVal(project.get("worldPreset")).isBlank() ? "nocturne" : stringVal(project.get("worldPreset"));
+                        Map<String, Object> style = resolveStyleForProject(userId, stringVal(project.get("styleId")).trim(), worldPreset);
+                        tryAutoGenerateProjectPropLibrary(userId, project, scenes, style, useLlm, lockHeldByBatch);
+                    }
+                }
+
+                int cachedCount = total - pendingIndices.size();
+                AtomicInteger completedCounter = new AtomicInteger(cachedCount);
+                AtomicInteger generatedCounter = new AtomicInteger(0);
+                AtomicReference<Throwable> firstFailure = new AtomicReference<>();
+
+                if (jobId != null) {
+                    int initPct = 10 + (int) Math.round((cachedCount / (double) Math.max(1, total)) * 82.0);
+                    repository.updateJobStatus(jobId, "RUNNING", initPct, "", Map.of("completedScene", cachedCount, "totalScenes", total));
+                    emitProgress(
+                            jobId,
+                            "RUNNING",
+                            initPct,
+                            "正在以 2 并发加速生成剩余 " + pendingIndices.size() + " 段代码与 30fps 预览…",
+                            Map.of("projectId", projectId, "pendingScenes", pendingIndices.size(), "totalScenes", total)
+                    );
+                }
+
+                for (int idx : pendingIndices) {
+                    Map<String, Object> sc = scenes.get(idx);
+                    String scId = stringVal(sc.get("id"));
+                    final int sceneNumber = idx + 1;
+                    Future<?> f = batchPool.submit(() -> {
+                        MDC.put("traceId", batchTraceId);
+                        try {
+                            if (firstFailure.get() != null) return;
+                            checkJobNotCancelled(jobId);
+                            if (jobId != null) {
+                                int curDone = completedCounter.get();
+                                int pct = 10 + (int) Math.round((curDone / (double) Math.max(1, total)) * 82.0);
+                                emitProgress(
+                                        jobId,
+                                        "RUNNING",
+                                        pct,
+                                        "正在并行生成第 " + sceneNumber + "/" + total + " 段代码与 30fps 预览…",
+                                        Map.of("sceneId", scId, "currentScene", sceneNumber, "totalScenes", total)
+                                );
+                            }
+                            Map<String, Object> subBody = new LinkedHashMap<>();
+                            subBody.put("useLlm", useLlm);
+                            subBody.put("skipPropLibrary", true);
+                            if (!vlmProviderId.isBlank() && !vlmModel.isBlank()) {
+                                subBody.put("vlmProviderId", vlmProviderId);
+                                subBody.put("vlmModel", vlmModel);
+                            }
+                            generateSceneCodeInternal(userId, scId, subBody, jobId, lockHeldByBatch);
+                            checkJobNotCancelled(jobId);
+                            generatedCounter.incrementAndGet();
+                            int doneNow = completedCounter.incrementAndGet();
+                            if (jobId != null) {
+                                int donePct = 10 + (int) Math.round((doneNow / (double) Math.max(1, total)) * 82.0);
+                                String doneLabel = "第 " + sceneNumber + "/" + total + " 段代码与 30fps 预览已就绪（已完成 " + doneNow + "/" + total + "）";
+                                repository.updateJobStatus(jobId, "RUNNING", donePct, "", Map.of("completedScene", doneNow, "totalScenes", total));
+                                emitProgress(jobId, "RUNNING", donePct, doneLabel, Map.of("sceneId", scId, "completedScene", doneNow, "totalScenes", total));
+                            }
+                        } catch (Throwable ex) {
+                            if (firstFailure.compareAndSet(null, ex)) {
+                                for (Future<?> sibling : batchFutures) {
+                                    sibling.cancel(true);
+                                }
+                            }
+                        } finally {
+                            MDC.clear();
+                        }
+                    });
+                    batchFutures.add(f);
+                    if (parentTracker != null) {
+                        parentTracker.childFutures.add(f);
+                        if (parentTracker.cancelled.get()) {
+                            f.cancel(true);
+                        }
+                    }
+                }
+
+                for (Future<?> f : batchFutures) {
+                    try {
+                        f.get();
+                    } catch (ExecutionException ex) {
+                        firstFailure.compareAndSet(null, ex.getCause() != null ? ex.getCause() : ex);
+                    } catch (java.util.concurrent.CancellationException ex) {
+                        if (isJobCancelled(jobId)) {
+                            firstFailure.compareAndSet(null, ex);
+                        }
+                    } catch (InterruptedException ex) {
+                        Thread.currentThread().interrupt();
+                        firstFailure.compareAndSet(null, ex);
+                    }
+                }
+
+                checkJobNotCancelled(jobId);
+                Throwable err = firstFailure.get();
+                if (err != null) {
+                    if (isCancelledException(err)) {
+                        checkJobNotCancelled(jobId);
+                        throw new ApiException(HttpStatus.REQUEST_TIMEOUT, "已停止生成，原有画面已保留。", "USER_CANCELLED");
+                    }
+                    if (err instanceof ApiException ae) {
+                        throw ae;
+                    }
+                    if (err instanceof RuntimeException re) {
+                        throw re;
+                    }
+                    throw new ApiException(HttpStatus.INTERNAL_SERVER_ERROR, err.getMessage() != null ? err.getMessage() : "全片并发生成失败。");
+                }
+                generatedCount = generatedCounter.get();
+            } finally {
+                for (Future<?> f : batchFutures) {
+                    f.cancel(true);
+                }
+                if (parentTracker != null) {
+                    parentTracker.childFutures.removeAll(batchFutures);
+                }
+                batchPool.shutdownNow();
+                if (batchLock != null) {
+                    lockService.release(batchLock);
+                }
             }
         }
         String previewVideoUrl = "";
@@ -1609,6 +1783,8 @@ public class VideoService {
         }
 
         boolean async = body != null && Boolean.TRUE.equals(body.get("async"));
+        String vlmProviderId = body != null ? stringVal(body.get("vlmProviderId")).trim() : "";
+        String vlmModel = body != null ? stringVal(body.get("vlmModel")).trim() : "";
         String jobId = "vjob_" + UUID.randomUUID().toString().replace("-", "").substring(0, 12);
         repository.insertJob(jobId, userId, projectId, null, "FINAL_MUX", fps);
 
@@ -1618,7 +1794,7 @@ public class VideoService {
             submitTrackedJob(jobId, userId, () -> {
                 MDC.put("traceId", traceId);
                 try {
-                    executeRenderProject(userId, projectId, project, scenes, fps, jobId);
+                    executeRenderProject(userId, projectId, project, scenes, fps, jobId, vlmProviderId, vlmModel);
                 } catch (Exception ex) {
                     if (isJobCancelled(jobId) || isCancelledException(ex)) {
                         markJobCancelled(jobId, Map.of("projectId", projectId));
@@ -1634,7 +1810,7 @@ public class VideoService {
             return Map.of("ok", true, "async", true, "jobId", jobId);
         }
 
-        return executeRenderProject(userId, projectId, project, scenes, fps, jobId);
+        return executeRenderProject(userId, projectId, project, scenes, fps, jobId, vlmProviderId, vlmModel);
     }
 
     private Map<String, Object> executeRenderProject(
@@ -1643,7 +1819,9 @@ public class VideoService {
             Map<String, Object> project,
             List<Map<String, Object>> scenes,
             int fps,
-            String jobId
+            String jobId,
+            String vlmProviderId,
+            String vlmModel
     ) {
         String aspectRatio = stringVal(project.get("aspectRatio")).isBlank() ? "16:9" : stringVal(project.get("aspectRatio"));
         String worldPreset = stringVal(project.get("worldPreset")).isBlank() ? "nocturne" : stringVal(project.get("worldPreset"));
@@ -1662,7 +1840,13 @@ public class VideoService {
                     int genPct = 8 + (int) Math.round((i / (double) total) * 35.0);
                     repository.updateJobStatus(jobId, "RUNNING", genPct, "", Map.of("sceneId", sceneId));
                     emitProgress(jobId, "RUNNING", genPct, "第 " + (i + 1) + "/" + total + " 幕尚无代码，正在调用大模型编写动效…", Map.of("sceneId", sceneId));
-                    Map<String, Object> genOut = regenerateSceneCode(userId, sceneId, Map.of());
+                    Map<String, Object> subBody = new LinkedHashMap<>();
+                    subBody.put("useLlm", true);
+                    if (vlmProviderId != null && !vlmProviderId.isBlank() && vlmModel != null && !vlmModel.isBlank()) {
+                        subBody.put("vlmProviderId", vlmProviderId);
+                        subBody.put("vlmModel", vlmModel);
+                    }
+                    Map<String, Object> genOut = generateSceneCodeInternal(userId, sceneId, subBody, jobId, false);
                     @SuppressWarnings("unchecked")
                     Map<String, Object> refreshed = (Map<String, Object>) genOut.get("scene");
                     scene = refreshed;
@@ -2121,6 +2305,9 @@ public class VideoService {
             if (running.future != null) {
                 running.future.cancel(true);
             }
+            for (Future<?> cf : running.childFutures) {
+                cf.cancel(true);
+            }
             cancelled = true;
         }
         if (lockService != null) {
@@ -2197,6 +2384,7 @@ public class VideoService {
     private static final class RunningVideoJob {
         private final long userId;
         private final AtomicBoolean cancelled = new AtomicBoolean(false);
+        private final List<Future<?>> childFutures = new CopyOnWriteArrayList<>();
         private volatile Future<?> future;
 
         private RunningVideoJob(long userId) {
@@ -2406,10 +2594,11 @@ public class VideoService {
             Map<String, Object> project,
             List<Map<String, Object>> allScenes,
             Map<String, Object> style,
-            boolean useLlm
+            boolean useLlm,
+            boolean lockHeldByBatch
     ) {
         try {
-            return generateAndPersistPropLibrary(userId, project, allScenes, style, "", false, useLlm);
+            return generateAndPersistPropLibrary(userId, project, allScenes, style, "", false, useLlm, lockHeldByBatch);
         } catch (Exception ex) {
             log.warn("Silent auto prop library generation skipped for project={}: {}", project.get("id"), ex.getMessage());
             return null;
@@ -2425,6 +2614,20 @@ public class VideoService {
             String instruction,
             boolean preserveExisting,
             boolean useLlm
+    ) {
+        return generateAndPersistPropLibrary(userId, project, allScenes, style, instruction, preserveExisting, useLlm, false);
+    }
+
+    @SuppressWarnings("unchecked")
+    private Map<String, Object> generateAndPersistPropLibrary(
+            long userId,
+            Map<String, Object> project,
+            List<Map<String, Object>> allScenes,
+            Map<String, Object> style,
+            String instruction,
+            boolean preserveExisting,
+            boolean useLlm,
+            boolean lockHeldByBatch
     ) {
         String projectId = stringVal(project.get("id"));
         String worldPreset = stringVal(project.get("worldPreset")).isBlank() ? "nocturne" : stringVal(project.get("worldPreset"));
@@ -2450,7 +2653,7 @@ public class VideoService {
             payload.put("existingCode", stringVal(existingLib.get("code")));
         }
 
-        Map<String, Object> res = runWithOptionalLlmGuard(userId, "视频本片专属道具生成", useLlm, (llmCfg, traceId) -> {
+        Map<String, Object> res = runWithOptionalLlmGuard(userId, "视频本片专属道具生成", useLlm, lockHeldByBatch, (llmCfg, traceId) -> {
             if (llmCfg != null) payload.put("llmConfig", llmCfg);
             return pythonVideoClient.generatePropLibrary(payload, traceId);
         });
@@ -2666,6 +2869,17 @@ public class VideoService {
             boolean useLlm,
             VideoLlmRunner runner
     ) {
+        return runWithOptionalLlmGuard(userId, taskLabel, useLlm, false, runner);
+    }
+
+    @SuppressWarnings("unchecked")
+    private Map<String, Object> runWithOptionalLlmGuard(
+            long userId,
+            String taskLabel,
+            boolean useLlm,
+            boolean lockHeldByBatch,
+            VideoLlmRunner runner
+    ) {
         String traceId = currentTraceId();
         if (!useLlm || connectionService == null) {
             try {
@@ -2679,7 +2893,9 @@ public class VideoService {
         ConnectionService.ResolvedLlmConfig active = connectionService.resolveActiveLlmConfig(userId);
         Map<String, Object> llmCfg = toLlmPayload(active);
 
-        AiConcurrencyLockService.LockHandle lockHandle = lockService != null ? lockService.tryAcquire(userId, taskLabel, 600L) : null;
+        AiConcurrencyLockService.LockHandle lockHandle = (!lockHeldByBatch && lockService != null)
+                ? lockService.tryAcquire(userId, taskLabel, 600L)
+                : null;
         AiDailyBudgetService.BudgetReservation reservation = null;
         String dayKey = budgetService != null ? budgetService.currentDbDayKey() : "";
         try {

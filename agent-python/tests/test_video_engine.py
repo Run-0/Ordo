@@ -33,6 +33,25 @@ from app.video.workflows import (
 AUTH_HEADERS = {"X-Internal-Token": settings.internal_token}
 
 
+@pytest.fixture(autouse=True)
+def _stub_example_com_dns_for_offline_tests(monkeypatch):
+    """Prevents host VPN/TUN fake-IP resolvers (198.18.x.x) from breaking offline dummy example.com unit tests."""
+    import socket as _socket
+
+    real_getaddrinfo = _socket.getaddrinfo
+
+    def _safe_getaddrinfo(host, port, family=0, type=0, proto=0, flags=0):
+        if isinstance(host, str) and (
+            host == "example.com"
+            or host.endswith(".example.com")
+            or host == "dashscope.aliyuncs.com"
+        ):
+            return [(_socket.AF_INET, _socket.SOCK_STREAM, 6, "", ("93.184.216.34", int(port or 443)))]
+        return real_getaddrinfo(host, port, family, type, proto, flags)
+
+    monkeypatch.setattr(_socket, "getaddrinfo", _safe_getaddrinfo)
+
+
 def test_fact_provider_requires_explicit_knowledge_mode():
     with pytest.raises(WorkflowError) as exc:
         create_fact_provider(None)
@@ -448,7 +467,7 @@ def test_v3_16x9_cinema_concepts_storyboard_blind_vlm_and_sfx_mux(tmp_path: Path
     assert Path(gen["contactSheetPath"]).exists()
     assert Path(gen["blindContactSheetPath"]).exists()
     assert Path(gen["blindContactSheetPath"]).name == "blind_contact_sheet.png"
-    assert seen_sheets == ["vlm_anchor_sheet.png"]
+    assert seen_sheets == ["vlm_anchor_sheet.jpg"]
 
     # 5. Cinematic event SFX + ambient drone + subtitles[] SRT + cinema_sfx lossless mux
     for kind in ("click", "riser", "reveal", "bass_drop"):
@@ -1377,3 +1396,73 @@ def test_vlm_warn_severity_auto_passes_and_caps_top3_defects(monkeypatch, tmp_pa
     assert out["passed"] is True
     assert out["severity"] == "warn"
     assert len(out["defects"]) == 3
+
+
+def test_vlm_jpeg_mime_and_exception_degraded_flag(monkeypatch, tmp_path):
+    from app.llm.client import LlmConfig
+    from app.video.workflows.scene_code_graph import _default_vlm_review, _encode_vlm_sheet_data_url
+
+    jpg_sheet = tmp_path / "vlm_anchor_sheet.jpg"
+    jpg_sheet.write_bytes(b"\xff\xd8\xff\xe0\x00\x10JFIF\x00\xff\xd9")
+    data_url = _encode_vlm_sheet_data_url(jpg_sheet)
+    assert data_url.startswith("data:image/jpeg;base64,")
+
+    async def failing_vlm_chat(self, messages, *, response_format=None, task_label="AI", max_output_tokens=None, temperature=None):
+        img_url = messages[1]["content"][1]["image_url"]["url"]
+        assert img_url.startswith("data:image/jpeg;base64,")
+        raise RuntimeError("HTTP 400 payload rejected")
+
+    monkeypatch.setattr("app.llm.client.AsyncLlmClient.chat", failing_vlm_chat)
+    out = _default_vlm_review(
+        jpg_sheet,
+        "# style",
+        {"visualIntent": "测试降级", "subtitles": []},
+        LlmConfig(
+            provider_id="OpenAI",
+            provider_name="Mock",
+            base_url="https://api.example.com/v1",
+            model="gpt-4o-mini",
+            api_key="sk-test",
+            check_balance=False,
+        ),
+        is_blind_16x9=True,
+    )
+    assert out["enabled"] is True
+    assert out["degraded"] is True
+    assert out["passed"] is True
+    assert out["severity"] == "warn"
+    assert "未完成视觉校验" in out["feedback"]
+    assert "400" in out["feedback"]
+
+
+def test_sfx_prefers_assets_wav_and_falls_back_to_acoustic_synthesis(monkeypatch, tmp_path):
+    from app.video.audio import sfx as sfx_mod
+
+    fake_assets = tmp_path / "assets"
+    fake_assets.mkdir()
+    monkeypatch.setattr(sfx_mod, "ASSETS_DIR", fake_assets)
+
+    # 1. Missing asset -> upgraded acoustic fallback produces valid WAVs for every kind + ambient
+    for kind in SFX_TYPES:
+        out = sfx_mod.synthesize_sfx_wav(kind, tmp_path / f"fb_{kind}.wav")
+        assert out.exists() and out.stat().st_size > 1000
+    amb_fb = sfx_mod.synthesize_ambient_drone_wav(tmp_path / "amb_fb.wav", duration_sec=1.5, world_preset="fable")
+    assert amb_fb.exists() and amb_fb.stat().st_size > 1000
+
+    # 2. Present asset -> verbatim copy override for SFX and sampled loop for ambient
+    custom_click = fake_assets / "click.wav"
+    custom_bytes = b"RIFF" + b"\x24\x01\x00\x00WAVEfmt " + b"\x00" * 280
+    custom_click.write_bytes(custom_bytes)
+    copied = sfx_mod.synthesize_sfx_wav("click", tmp_path / "asset_click.wav")
+    assert copied.read_bytes() == custom_bytes
+
+    # Write a real minimal 16-bit PCM WAV as ambient_fable.wav and ensure ambient loader consumes it cleanly
+    real_amb_asset = fake_assets / "ambient_fable.wav"
+    sfx_mod.synthesize_sfx_wav("thump", real_amb_asset, sample_rate=22050)
+    amb_from_asset = sfx_mod.synthesize_ambient_drone_wav(
+        tmp_path / "amb_asset.wav",
+        duration_sec=1.2,
+        world_preset="fable",
+        silence_windows=[(0.3, 0.7)],
+    )
+    assert amb_from_asset.exists() and amb_from_asset.stat().st_size > 1000

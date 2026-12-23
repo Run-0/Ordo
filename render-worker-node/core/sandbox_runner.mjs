@@ -546,7 +546,9 @@ export async function runSandboxJob(job) {
       }
     }
     fs.mkdirSync(path.dirname(outPath), { recursive: true });
-    fs.writeFileSync(outPath, canvas.toBuffer('image/png'));
+    const wantJpeg = /\.jpe?g$/i.test(outPath) || String(job.format || '').toLowerCase() === 'jpeg';
+    const quality = Math.max(40, Math.min(95, Math.round(Number(job.quality) || 85)));
+    fs.writeFileSync(outPath, wantJpeg ? canvas.toBuffer('image/jpeg', quality) : canvas.toBuffer('image/png'));
     return { ok: true, mode: 'annotate_sheet', vlmAnchorSheetPath: outPath };
   }
 
@@ -864,10 +866,10 @@ export async function runSandboxJob(job) {
     if (useSixFrameCinema && blindCanvases.length > 0) {
       blindContactSheetPath = path.join(job.outputDir, 'blind_contact_sheet.png');
       fs.writeFileSync(blindContactSheetPath, buildContactSheetPng(createCanvas, blindCanvases, keyframeLabels));
-      vlmAnchorSheetPath = path.join(job.outputDir, 'vlm_anchor_sheet.png');
+      vlmAnchorSheetPath = path.join(job.outputDir, 'vlm_anchor_sheet.jpg');
       fs.writeFileSync(
         vlmAnchorSheetPath,
-        buildContactSheetPng(createCanvas, blindCanvases, keyframeLabels, { visualAnchors: true })
+        buildContactSheetPng(createCanvas, blindCanvases, keyframeLabels, { visualAnchors: true, format: 'jpeg', quality: 85 })
       );
     }
   }

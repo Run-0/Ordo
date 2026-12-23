@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 import re
 import shutil
+import subprocess
 from typing import Any, Callable, TypedDict
 
 from langgraph.graph import END, START, StateGraph
@@ -348,6 +349,49 @@ def _resolve_dimensions(aspect_ratio: str) -> tuple[int, int]:
     return (1080, 1920) if str(aspect_ratio or "").strip() == "9:16" else (1920, 1080)
 
 
+def _encode_vlm_sheet_data_url(contact_sheet_path: Path) -> str:
+    """Encodes VLM contact sheet as a data URL, transcoding legacy >900KB PNGs via ffmpeg to JPEG."""
+    raw = contact_sheet_path.read_bytes()
+    suffix = contact_sheet_path.suffix.lower()
+    mime = "image/jpeg" if suffix in (".jpg", ".jpeg") else "image/png"
+
+    if mime != "image/jpeg" and len(raw) > 900_000:
+        ffmpeg_bin = shutil.which("ffmpeg")
+        if ffmpeg_bin:
+            try:
+                proc = subprocess.run(
+                    [
+                        ffmpeg_bin,
+                        "-hide_banner",
+                        "-loglevel",
+                        "error",
+                        "-y",
+                        "-i",
+                        str(contact_sheet_path),
+                        "-frames:v",
+                        "1",
+                        "-f",
+                        "image2pipe",
+                        "-vcodec",
+                        "mjpeg",
+                        "-q:v",
+                        "4",
+                        "pipe:1",
+                    ],
+                    capture_output=True,
+                    timeout=15,
+                    check=False,
+                )
+                if proc.returncode == 0 and len(proc.stdout) > 1000 and len(proc.stdout) < len(raw):
+                    raw = proc.stdout
+                    mime = "image/jpeg"
+            except Exception:
+                pass
+
+    b64 = base64.b64encode(raw).decode("ascii")
+    return f"data:{mime};base64,{b64}"
+
+
 def _default_vlm_review(
     contact_sheet_path: Path,
     style_markdown: str,
@@ -371,7 +415,7 @@ def _default_vlm_review(
             "notes": ["未配置视觉审片模型，建议人工抽查 6 帧关键帧拼图后决定是否重写"],
         }
 
-    b64 = base64.b64encode(contact_sheet_path.read_bytes()).decode("ascii")
+    data_url = _encode_vlm_sheet_data_url(contact_sheet_path)
     try:
         client = AsyncLlmClient(vlm_config)
         if is_blind_16x9:
@@ -425,7 +469,7 @@ def _default_vlm_review(
                         "role": "user",
                         "content": [
                             {"type": "text", "text": user_text},
-                            {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{b64}"}},
+                            {"type": "image_url", "image_url": {"url": data_url}},
                         ],
                     },
                 ],
@@ -465,10 +509,11 @@ def _default_vlm_review(
     except Exception as exc:
         return {
             "enabled": True,
+            "degraded": True,
             "passed": True,
             "severity": "warn",
             "defects": [],
-            "feedback": f"VLM 终审调用异常已降级放行：{exc}",
+            "feedback": f"VLM 终审调用异常已降级放行（本轮未完成视觉校验）：{exc}",
         }
 
 
@@ -1151,7 +1196,7 @@ def refine_scene_with_vlm_audit(
         if effective_aspect == "16:9" and hasattr(client, "annotate_vlm_sheet"):
             try:
                 tmp_src = resolved_work / "audit_src_blind.png"
-                tmp_out = resolved_work / "audit_vlm_anchor.png"
+                tmp_out = resolved_work / "audit_vlm_anchor.jpg"
                 shutil.copy2(sheet_path, tmp_src)
                 annotated = client.annotate_vlm_sheet(input_path=tmp_src, output_path=tmp_out)
                 if annotated and annotated.exists():

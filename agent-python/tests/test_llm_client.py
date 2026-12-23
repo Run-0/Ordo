@@ -233,6 +233,7 @@ async def test_video_plan_whitelist_and_truncation_diagnostics(caplog):
 async def test_user_selected_thinking_modes_dialects_timeouts_and_400_hint(caplog):
     # Task-aware timeout calculation
     assert _resolve_timeout_sec("video_scene_code_try1", is_reasoner=False) >= 180.0
+    assert _resolve_timeout_sec("video_prop_library_try1", is_reasoner=False) >= 180.0
     assert _resolve_timeout_sec("video_storyboard_try1", is_reasoner=False) >= 120.0
     assert _resolve_timeout_sec("draft", is_reasoner=False, thinking_enabled=True) >= 120.0
     assert _resolve_timeout_sec("draft", is_reasoner=False, thinking_enabled=False) == 65.0

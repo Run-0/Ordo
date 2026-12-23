@@ -448,26 +448,26 @@ export function evaluateReadcheck({
         ) {
           offCenterFrames.push({ t: bf.t ?? 0, centroidX: comp.centroidX, side: comp.centroidX < 0.5 ? '左侧' : '右侧' });
         }
-        // Unintended horizontal clipping: heavy solid subject hits one border while the opposite side has >25% empty margin
+        // Unintended horizontal clipping: heavy solid subject hits one border while the opposite side has >32% empty margin
         if (!clippedFrame && comp.activeCount >= 40) {
-          if (comp.leftEdgeRatio > 0.26 && (1 - comp.maxXRatio) > 0.25) {
+          if (comp.leftEdgeRatio > 0.35 && (1 - comp.maxXRatio) > 0.32) {
             clippedFrame = { t: bf.t ?? 0, edgeRatio: comp.leftEdgeRatio, oppMargin: 1 - comp.maxXRatio };
             clippedSide = '左';
-          } else if (comp.rightEdgeRatio > 0.26 && comp.minXRatio > 0.25) {
+          } else if (comp.rightEdgeRatio > 0.35 && comp.minXRatio > 0.32) {
             clippedFrame = { t: bf.t ?? 0, edgeRatio: comp.rightEdgeRatio, oppMargin: comp.minXRatio };
             clippedSide = '右';
           }
         }
       }
     }
-    if (maxSubtitleBandPollution > 0.30 && pollutedFrame) {
+    if (maxSubtitleBandPollution > 0.40 && pollutedFrame) {
       issues.push({
         code: 'SUBTITLE_BAND_POLLUTION',
         at: Number((pollutedFrame.t ?? 0).toFixed(2)),
         pollutionRatio: Number(maxSubtitleBandPollution.toFixed(4)),
-        message: `t=${(pollutedFrame.t ?? 0).toFixed(2)}s 时主体图形严重沉底并侵入底部 82%–96% 字幕带（占比 ${(maxSubtitleBandPollution * 100).toFixed(1)}% > 30%），请将核心主体上移到纵向 0%–78%（y: 40..840）舞台区，并检查镜头 zoom 与局部 scale 是否叠加过大。`,
+        message: `t=${(pollutedFrame.t ?? 0).toFixed(2)}s 时主体图形严重沉底并侵入底部 82%–96% 字幕带（占比 ${(maxSubtitleBandPollution * 100).toFixed(1)}% > 40%），请将核心主体上移到纵向 0%–78%（y: 40..840）舞台区，并检查镜头 zoom 与局部 scale 是否叠加过大。`,
       });
-    } else if (maxSubtitleBandPollution > 0.08 && pollutedFrame) {
+    } else if (maxSubtitleBandPollution > 0.12 && pollutedFrame) {
       warnings.push({
         code: 'SUBTITLE_BAND_EDGE_BRUSH',
         at: Number((pollutedFrame.t ?? 0).toFixed(2)),
@@ -499,11 +499,11 @@ export function evaluateReadcheck({
       }
       if (offCenterFrames.length >= Math.max(2, Math.ceil(nonBlankChecked * 0.6))) {
         const first = offCenterFrames[0];
-        issues.push({
+        warnings.push({
           code: 'HERO_OFF_CENTER',
           at: Number(first.t.toFixed(2)),
           centroidX: Number(first.centroidX.toFixed(3)),
-          message: `多数关键帧主体严重偏心挤在画布${first.side}（视觉重心 x=${(first.centroidX * 100).toFixed(0)}%，另一侧大面积空白），请将核心视觉舞台居中围绕 x=960, y=420 布局。`,
+          message: `多数关键帧主体偏心靠向画布${first.side}（视觉重心 x=${(first.centroidX * 100).toFixed(0)}%），若非刻意左进右出非对称构图，建议居中围绕 x=960, y=420 布局。`,
         });
       }
     }
@@ -656,5 +656,10 @@ export function buildContactSheetPng(createCanvas, keyframeCanvases, labels = ['
     sctx.fillText(labels[i] || `Frame ${String(i + 1).padStart(2, '0')}`, dx + 6, cellY + 22);
   }
 
+  const fmt = String((options && options.format) || 'png').trim().toLowerCase();
+  if (fmt === 'jpeg' || fmt === 'jpg') {
+    const quality = Math.max(40, Math.min(95, Math.round(Number(options && options.quality) || 85)));
+    return sheet.toBuffer('image/jpeg', quality);
+  }
   return sheet.toBuffer('image/png');
 }

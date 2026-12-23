@@ -577,6 +577,14 @@
                 <span v-if="previewTab !== 'full' && activeScene" class="vp-status-pill" :class="'st-' + (activeScene.status || 'DRAFT').toLowerCase()">
                   {{ formatSceneStatus(activeScene.status) }}
                 </span>
+                <span
+                  v-if="previewTab !== 'full' && activeSceneVlmDegraded"
+                  id="video-vlm-degraded-tag"
+                  class="vp-mini-tag vp-tag-vlm-degraded"
+                  :title="activeSceneVlmDegradedReason"
+                >
+                  VLM 降级未生效
+                </span>
                 <span v-if="previewTab !== 'full' && activePreviewSnapshot" class="vp-mini-tag vp-tag-hist-view">
                   浏览历史 v{{ activePreviewSnapshot.codeVersion ?? ((previewingHistoryIndex ?? 0) + 1) }}
                 </span>
@@ -1888,6 +1896,14 @@ function buildVlmBodyFields() {
 
 const activeScenePreviewWarning = computed(() =>
   String(activeScene.value?.previewWarning || activeScene.value?.qcReport?.previewWarning || '').trim()
+);
+
+const activeSceneVlmDegraded = computed(() =>
+  Boolean(activeScene.value?.qcReport?.level2Vlm?.degraded)
+);
+
+const activeSceneVlmDegradedReason = computed(() =>
+  String(activeScene.value?.qcReport?.level2Vlm?.feedback || 'VLM 视觉审片本次调用异常已降级放行，未完成视觉校验。').trim()
 );
 
 const errorRecoveryActions = computed(() => {
@@ -3529,7 +3545,7 @@ async function runRenderProject(fpsOverride) {
   try {
     const res = await props.wb.request(`/api/video/projects/${activeProject.value.id}/render`, {
       method: 'POST',
-      body: { fps: targetFps, async: true },
+      body: { fps: targetFps, async: true, ...buildVlmBodyFields() },
     });
     if (res.async && res.jobId) {
       await awaitVideoJob(res.jobId, `正在导出 ${targetFps}fps MP4 成片…`);
@@ -4750,6 +4766,12 @@ onMounted(() => {
 .vp-tag-hist-view {
   background: rgba(59, 130, 246, 0.14);
   color: #1d4ed8;
+}
+.vp-tag-vlm-degraded {
+  background: rgba(249, 115, 22, 0.16);
+  color: #c2410c;
+  border: 1px solid rgba(249, 115, 22, 0.34);
+  cursor: help;
 }
 .vp-version-item {
   cursor: pointer;

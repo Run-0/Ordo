@@ -522,13 +522,17 @@ test('Batch 2 fixes: comment-safe sandbox, runtime subtitle override, no double 
     assert.ok(brushRes.qcReport.warnings.some((w) => w.code === 'SUBTITLE_BAND_EDGE_BRUSH'));
     assert.ok(brushRes.blindContactSheetPath && fs.existsSync(brushRes.blindContactSheetPath));
     assert.ok(brushRes.vlmAnchorSheetPath && fs.existsSync(brushRes.vlmAnchorSheetPath));
-    // Clean blind sheet and VLM anchor sheet must differ (anchor guides only on VLM sheet)
+    assert.ok(brushRes.vlmAnchorSheetPath.endsWith('vlm_anchor_sheet.jpg'));
+    // Clean blind sheet is PNG while VLM anchor sheet is JPEG (compact base64 < 400KB)
     const cleanBytes = fs.readFileSync(brushRes.blindContactSheetPath);
     const anchorBytes = fs.readFileSync(brushRes.vlmAnchorSheetPath);
     assert.notEqual(Buffer.compare(cleanBytes, anchorBytes), 0);
+    assert.equal(anchorBytes[0], 0xff);
+    assert.equal(anchorBytes[1], 0xd8);
+    assert.ok(anchorBytes.toString('base64').length < 400_000, `JPEG base64 too large: ${anchorBytes.toString('base64').length}`);
 
-    // Annotate-sheet mode overlays anchors on an existing 3x2 sheet without modifying the source
-    const annotatedOut = path.join(tmpTierDir, 'annotated_copy.png');
+    // Annotate-sheet mode supports .jpg output directly without modifying source PNG
+    const annotatedOut = path.join(tmpTierDir, 'annotated_copy.jpg');
     const annRes = await runSandboxJob({
       mode: 'annotate_sheet',
       inputPath: brushRes.blindContactSheetPath,
@@ -536,7 +540,10 @@ test('Batch 2 fixes: comment-safe sandbox, runtime subtitle override, no double 
     });
     assert.equal(annRes.ok, true);
     assert.ok(fs.existsSync(annotatedOut));
-    assert.notEqual(Buffer.compare(cleanBytes, fs.readFileSync(annotatedOut)), 0);
+    const annBytes = fs.readFileSync(annotatedOut);
+    assert.equal(annBytes[0], 0xff);
+    assert.equal(annBytes[1], 0xd8);
+    assert.ok(annBytes.toString('base64').length < 400_000);
 
     // 7. Prop-internal decorative short text (e.g. microwave LCD "0:00") zoomed offscreen or inside dark bezel
     // must NOT trigger false-positive SAFE_AREA_OVERFLOW or LOW_TEXT_CONTRAST
@@ -842,7 +849,38 @@ test('Vector quality upgrade: lib.drawSvgLayers, lib.props injection, prop_sheet
     });
     assert.equal(badRes.qcReport.passed, false);
     assert.ok(badRes.qcReport.issues.some((i) => i.code === 'HERO_EDGE_CLIPPED'), JSON.stringify(badRes.qcReport.issues));
-    assert.ok(badRes.qcReport.issues.some((i) => i.code === 'HERO_OFF_CENTER'), JSON.stringify(badRes.qcReport.issues));
+    // FIX-03: HERO_OFF_CENTER is now a non-blocking warning (aesthetic composition delegated to VLM)
+    assert.ok(!badRes.qcReport.issues.some((i) => i.code === 'HERO_OFF_CENTER'), JSON.stringify(badRes.qcReport.issues));
+    assert.ok(badRes.qcReport.warnings.some((w) => w.code === 'HERO_OFF_CENTER'), JSON.stringify(badRes.qcReport.warnings));
+
+    // FIX-03: Asymmetric left-to-right composition with a broad radial glow must NOT hard-fail HERO_OFF_CENTER or HERO_EDGE_CLIPPED
+    const asymmetricGlowScene = `
+      export default {
+        render(ctx, t, duration, lib, beats, style) {
+          lib.drawGradientSky(ctx, ['#0F172A', '#1E293B'], 180);
+          // Broad ambient radial glow sweeping across left-to-center
+          const glow = ctx.createRadialGradient(480, 400, 40, 480, 400, 620);
+          glow.addColorStop(0, 'rgba(251, 191, 36, 0.35)');
+          glow.addColorStop(1, 'rgba(251, 191, 36, 0)');
+          ctx.fillStyle = glow;
+          ctx.fillRect(0, 0, 1920, 840);
+          // Asymmetric left-side subject advancing gently rightward without clipping the canvas edge
+          ctx.fillStyle = '#F59E0B';
+          ctx.fillRect(260 + t * 25, 220, 520, 360);
+        }
+      };
+    `;
+    const asymRes = await runSandboxJob({
+      mode: 'qc',
+      code: asymmetricGlowScene,
+      width: 1920,
+      height: 1080,
+      duration: 4.0,
+    });
+    assert.equal(asymRes.ok, true);
+    assert.equal(asymRes.qcReport.passed, true, JSON.stringify(asymRes.qcReport.issues));
+    assert.ok(!asymRes.qcReport.issues.some((i) => i.code === 'HERO_OFF_CENTER'));
+    assert.ok(!asymRes.qcReport.issues.some((i) => i.code === 'HERO_EDGE_CLIPPED'));
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
