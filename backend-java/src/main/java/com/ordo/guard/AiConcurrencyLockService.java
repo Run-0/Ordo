@@ -27,6 +27,7 @@ public class AiConcurrencyLockService {
     private static final String LOCK_PREFIX = "lock:ai:";
     private static final String META_PREFIX = "lock:ai:meta:";
     private static final long DEFAULT_LEASE_SECONDS = 180L;
+    private static final java.util.Set<String> ALLOWED_EXTRA_META_KEYS = java.util.Set.of("jobId", "projectId", "sceneId");
 
     private final RedissonClient redissonClient;
     private final StringRedisTemplate redisTemplate;
@@ -42,10 +43,22 @@ public class AiConcurrencyLockService {
     }
 
     public LockHandle tryAcquire(long userId, String taskLabel) {
-        return tryAcquire(userId, taskLabel, DEFAULT_LEASE_SECONDS);
+        return tryAcquire(userId, taskLabel, inferPageFromTaskLabel(taskLabel), DEFAULT_LEASE_SECONDS, null);
     }
 
     public LockHandle tryAcquire(long userId, String taskLabel, long leaseSeconds) {
+        return tryAcquire(userId, taskLabel, inferPageFromTaskLabel(taskLabel), leaseSeconds, null);
+    }
+
+    public LockHandle tryAcquire(long userId, String taskLabel, String page) {
+        return tryAcquire(userId, taskLabel, page, DEFAULT_LEASE_SECONDS, null);
+    }
+
+    public LockHandle tryAcquire(long userId, String taskLabel, String page, long leaseSeconds) {
+        return tryAcquire(userId, taskLabel, page, leaseSeconds, null);
+    }
+
+    public LockHandle tryAcquire(long userId, String taskLabel, String page, long leaseSeconds, Map<String, String> extraMeta) {
         String lockKey = LOCK_PREFIX + userId;
         RLock lock = redissonClient.getLock(lockKey);
         long ownerThreadId = ownerIdSeq.incrementAndGet();
@@ -68,6 +81,8 @@ public class AiConcurrencyLockService {
 
         String token = UUID.randomUUID().toString();
         String startedAt = Instant.now().toString();
+        String safeTaskLabel = (taskLabel == null || taskLabel.isBlank()) ? "AI 任务" : taskLabel.trim();
+        String resolvedPage = (page != null && !page.isBlank()) ? page.trim() : inferPageFromTaskLabel(safeTaskLabel);
         LockHandle handle = new LockHandle(userId, ownerThreadId, token, startedAt);
         localActiveTokens.put(userId, token);
         localExecutions.put(userId, new ActiveExecution(handle, Thread.currentThread()));
@@ -76,12 +91,47 @@ public class AiConcurrencyLockService {
         Map<String, String> meta = new LinkedHashMap<>();
         meta.put("instanceId", instanceId);
         meta.put("token", token);
-        meta.put("taskLabel", (taskLabel == null || taskLabel.isBlank()) ? "AI 任务" : taskLabel.trim());
+        meta.put("taskLabel", safeTaskLabel);
+        meta.put("page", resolvedPage);
         meta.put("startedAt", startedAt);
+        if (extraMeta != null) {
+            for (String key : ALLOWED_EXTRA_META_KEYS) {
+                String value = extraMeta.get(key);
+                if (value != null && !value.isBlank()) {
+                    meta.put(key, value.trim());
+                }
+            }
+        }
         redisTemplate.opsForHash().putAll(metaKey, meta);
         redisTemplate.expire(metaKey, Duration.ofSeconds(leaseSeconds + 5));
 
         return handle;
+    }
+
+    public static String inferPageFromTaskLabel(String taskLabel) {
+        if (taskLabel == null || taskLabel.isBlank()) {
+            return "";
+        }
+        String clean = taskLabel.trim();
+        if ("视频分镜脚本".equals(clean)) {
+            return "studio";
+        }
+        if (clean.startsWith("视频")) {
+            return "video";
+        }
+        if (clean.contains("选题")) {
+            return "planning";
+        }
+        if (clean.contains("想法")) {
+            return "idea";
+        }
+        if (clean.contains("起草") || clean.contains("微调") || clean.contains("核查")) {
+            return "studio";
+        }
+        if (clean.contains("诊断")) {
+            return "diagnose";
+        }
+        return "";
     }
 
     public void registerCancelHook(LockHandle handle, Runnable hook) {
@@ -187,6 +237,8 @@ public class AiConcurrencyLockService {
         String metaInstance = meta != null && meta.get("instanceId") != null ? String.valueOf(meta.get("instanceId")) : null;
         String startedAt = meta != null && meta.get("startedAt") != null ? String.valueOf(meta.get("startedAt")) : null;
         String taskLabel = meta != null && meta.get("taskLabel") != null ? String.valueOf(meta.get("taskLabel")) : "AI 任务";
+        String metaPage = meta != null && meta.get("page") != null ? String.valueOf(meta.get("page")).trim() : "";
+        String page = !metaPage.isBlank() ? metaPage : inferPageFromTaskLabel(taskLabel);
 
         // If lock exists in Redis, owned by THIS instanceId, but no local active token -> stale crash/orphan lock
         boolean isStale = !isLocalActive && (metaInstance == null || instanceId.equals(metaInstance));
@@ -194,8 +246,20 @@ public class AiConcurrencyLockService {
         Map<String, Object> info = new LinkedHashMap<>();
         info.put("kind", isLocalActive ? "active" : (isStale ? "stale" : "external"));
         info.put("taskLabel", taskLabel);
+        info.put("page", page);
         info.put("startedAt", startedAt);
         info.put("canClear", !isLocalActive);
+        if (meta != null) {
+            for (String key : ALLOWED_EXTRA_META_KEYS) {
+                Object val = meta.get(key);
+                if (val != null) {
+                    String str = String.valueOf(val).trim();
+                    if (!str.isBlank()) {
+                        info.put(key, str);
+                    }
+                }
+            }
+        }
         return info;
     }
 

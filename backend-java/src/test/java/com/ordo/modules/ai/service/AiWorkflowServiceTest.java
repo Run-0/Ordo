@@ -77,7 +77,7 @@ class AiWorkflowServiceTest {
         );
         when(budgetService.currentDbDayKey()).thenReturn("2026-12-17");
         when(connectionRepository.getTodaySpentCny(userId, "2026-12-17")).thenReturn(BigDecimal.ZERO);
-        when(lockService.tryAcquire(eq(userId), anyString())).thenReturn(
+        when(lockService.tryAcquire(eq(userId), anyString(), anyString())).thenReturn(
                 new AiConcurrencyLockService.LockHandle(userId, 1001L, "tok-1", "2026-12-17T00:00:00Z")
         );
         when(budgetService.preDeduct(eq(userId), any(), any())).thenReturn(

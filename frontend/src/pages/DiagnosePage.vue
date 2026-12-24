@@ -58,7 +58,7 @@
           </span>
           <span v-else-if="wb.aiTask.active" class="muted-label" style="display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap;">
             <span>另一个「{{ wb.aiTask.label }}」正在运行（{{ wb.formatElapsed(wb.aiTask.elapsedSec) }}）</span>
-            <n-button text size="tiny" type="primary" @click="wb.navigate(wb.aiTask.page)">查看进度</n-button>
+            <n-button v-if="wb.aiTask.page" text size="tiny" type="primary" @click="wb.returnToActiveAiTask()">查看进度</n-button>
           </span>
           <span v-else-if="!aiReady" id="ai-diagnose-status-hint" class="muted-label" style="display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap;">
             <span>{{ aiDisabledHint }}</span>

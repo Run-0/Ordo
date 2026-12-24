@@ -71,6 +71,7 @@ class ConceptsRequest(BaseModel):
     userId: int | None = None
     topic: str
     knowledgeMode: str | None = None
+    contentTrack: str = "business_data"
     referenceText: str = ""
     kbSources: list[dict[str, Any]] | None = None
     styleName: str = ""
@@ -86,6 +87,7 @@ class StoryboardRequest(BaseModel):
     userId: int | None = None
     topic: str
     knowledgeMode: str | None = None
+    contentTrack: str = "business_data"
     audioMode: str = "cinema_sfx"
     aspectRatio: str = "16:9"
     worldPreset: str = ""
@@ -129,6 +131,7 @@ class GenerateSceneCodeRequest(BaseModel):
     sceneIndex: int = 0
     totalScenes: int = 3
     aspectRatio: str = "16:9"
+    contentTrack: str = "business_data"
     worldPreset: str = "nocturne"
     conceptMetaphors: list[dict[str, Any]] | None = None
     visualBible: str = ""
@@ -157,6 +160,7 @@ class VlmRefineSceneRequest(BaseModel):
     sceneIndex: int = 0
     totalScenes: int = 3
     aspectRatio: str = "16:9"
+    contentTrack: str = "business_data"
     worldPreset: str = "nocturne"
     conceptMetaphors: list[dict[str, Any]] | None = None
     visualBible: str = ""
@@ -344,6 +348,7 @@ def generate_concepts(req: ConceptsRequest):
     result = run_concepts_pipeline(
         topic=req.topic,
         knowledge_mode=str(req.knowledgeMode).strip().upper(),
+        content_track=req.contentTrack,
         reference_text=req.referenceText,
         user_id=req.userId,
         kb_sources=req.kbSources,
@@ -369,6 +374,7 @@ def generate_storyboard(req: StoryboardRequest):
     result = run_storyboard_pipeline(
         topic=req.topic,
         knowledge_mode=str(req.knowledgeMode).strip().upper(),
+        content_track=req.contentTrack,
         audio_mode=req.audioMode,
         aspect_ratio=req.aspectRatio,
         world_preset=req.worldPreset,
@@ -534,6 +540,7 @@ def generate_scene_code(req: GenerateSceneCodeRequest):
             scene_index=req.sceneIndex,
             total_scenes=req.totalScenes,
             aspect_ratio=req.aspectRatio,
+            content_track=req.contentTrack,
             world_preset=req.worldPreset,
             concept_metaphors=req.conceptMetaphors,
             visual_bible=req.visualBible,
@@ -625,6 +632,7 @@ def vlm_refine_scene(req: VlmRefineSceneRequest):
             scene_index=req.sceneIndex,
             total_scenes=req.totalScenes,
             aspect_ratio=req.aspectRatio,
+            content_track=req.contentTrack,
             world_preset=req.worldPreset,
             concept_metaphors=req.conceptMetaphors,
             visual_bible=req.visualBible,

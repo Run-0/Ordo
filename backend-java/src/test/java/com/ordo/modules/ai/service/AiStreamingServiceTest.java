@@ -100,7 +100,7 @@ class AiStreamingServiceTest {
         );
         when(budgetService.currentDbDayKey()).thenReturn("2026-12-17");
         when(connectionRepository.getTodaySpentCny(1L, "2026-12-17")).thenReturn(BigDecimal.ZERO);
-        when(lockService.tryAcquire(eq(1L), anyString())).thenReturn(lockHandle);
+        when(lockService.tryAcquire(eq(1L), anyString(), anyString())).thenReturn(lockHandle);
         when(budgetService.preDeduct(eq(1L), any(), any())).thenReturn(reservation);
     }
 
@@ -300,6 +300,6 @@ class AiStreamingServiceTest {
                 )
         );
         assertEquals(HttpStatus.CONFLICT, ex.getStatus());
-        verify(lockService, times(0)).tryAcquire(anyLong(), anyString());
+        verify(lockService, times(0)).tryAcquire(anyLong(), anyString(), anyString());
     }
 }

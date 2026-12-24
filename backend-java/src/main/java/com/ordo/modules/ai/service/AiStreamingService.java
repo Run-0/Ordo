@@ -115,7 +115,7 @@ public class AiStreamingService {
         String originalSourcesJson = ItemService.sourcesFingerprint(beforeState.get("sources"), objectMapper);
         String originalProfileJson = writeJsonSafe(beforeState.get("profile"));
 
-        GuardedSession session = acquireGuardedSession(userId, "AI 资料起草");
+        GuardedSession session = acquireGuardedSession(userId, "AI 资料起草", "studio");
         Map<String, Object> payload = new LinkedHashMap<>();
         payload.put("userId", userId);
         payload.put("syncDb", true);
@@ -196,7 +196,7 @@ public class AiStreamingService {
         String originalSourcesJson = ItemService.sourcesFingerprint(beforeState.get("sources"), objectMapper);
         String originalProfileJson = writeJsonSafe(beforeState.get("profile"));
 
-        GuardedSession session = acquireGuardedSession(userId, "AI 局部微调");
+        GuardedSession session = acquireGuardedSession(userId, "AI 局部微调", "studio");
         Map<String, Object> payload = new LinkedHashMap<>();
         payload.put("userId", userId);
         payload.put("llmConfig", session.llmConfigMap());
@@ -422,14 +422,14 @@ public class AiStreamingService {
         }
     }
 
-    private GuardedSession acquireGuardedSession(long userId, String taskLabel) {
+    private GuardedSession acquireGuardedSession(long userId, String taskLabel, String page) {
         ConnectionService.ResolvedLlmConfig active = connectionService.resolveActiveLlmConfig(userId);
         ConnectionRepository.GuardSettingsRow guardSettings = connectionRepository.getOrCreateGuardSettings(userId);
         String dayKey = budgetService.currentDbDayKey();
         BigDecimal dbTodaySpent = connectionRepository.getTodaySpentCny(userId, dayKey);
         String traceId = currentTraceId();
 
-        AiConcurrencyLockService.LockHandle lockHandle = lockService.tryAcquire(userId, taskLabel);
+        AiConcurrencyLockService.LockHandle lockHandle = lockService.tryAcquire(userId, taskLabel, page);
         AiDailyBudgetService.BudgetReservation reservation;
         try {
             reservation = budgetService.preDeduct(userId, guardSettings.dailyLimitCny(), dbTodaySpent);

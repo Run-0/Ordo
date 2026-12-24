@@ -21,6 +21,7 @@ from app.video.storage import get_video_tmp_dir
 class StoryboardState(TypedDict, total=False):
     topic: str
     knowledge_mode: str
+    content_track: str
     audio_mode: str
     aspect_ratio: str
     world_preset: str
@@ -53,9 +54,29 @@ class StoryboardState(TypedDict, total=False):
 
 VALID_SHOT_TYPES = ("hook_title", "hero_demo", "split_compare", "data_reveal", "finale_punch")
 VALID_CAMERA_MOVES = ("push_in", "pull_out", "pan_right", "steady_pulse")
-VALID_DRAW_MODES = ("blank", "concrete_action", "camera_zoom", "split_experiment", "mass_simulation", "curve_reveal")
+VALID_DRAW_MODES = (
+    "blank",
+    "metric_hero",
+    "cost_breakdown",
+    "compare_cards",
+    "trend_chart",
+    "bar_rank",
+    "arch_flow",
+    "key_points",
+    "concrete_action",
+    "camera_zoom",
+    "split_experiment",
+    "mass_simulation",
+    "curve_reveal",
+)
 VALID_AUDIO_MODES = ("cinema_sfx", "beat_sync", "narrated")
-FORBIDDEN_PPT_TERMS = ("卡片", "柱状图卡", "STEP 角标", "灰框", "灰色框", "对比框", "流程图节点", "顶部大标题盒")
+VALID_CONTENT_TRACKS = ("business_data", "tech_architecture", "thinking_cards")
+FORBIDDEN_PPT_TERMS: tuple[str, ...] = ()
+
+
+def _normalize_content_track(val: Any) -> str:
+    clean = str(val or "").strip().lower()
+    return clean if clean in VALID_CONTENT_TRACKS else "business_data"
 
 
 _THINK_BLOCK_RE = re.compile(r"<think>[\s\S]*?</think>", re.IGNORECASE)
@@ -372,10 +393,10 @@ def compute_cinema_sample_times(subtitles: list[dict[str, Any]], duration_sec: f
 
 
 def validate_cinema_storyboard(segments: list[dict[str, Any]]) -> list[str]:
-    """Deterministic static gate blocking PPT vocabulary and micro-cut regressions."""
+    """Deterministic static gate ensuring continuous motion-graphics segments with enough pacing."""
     errors: list[str] = []
     if not segments:
-        return ["未产出任何连续电影段落"]
+        return ["未产出任何连续信息动效段落"]
     for idx, seg in enumerate(segments, start=1):
         subs = seg.get("subtitles") or []
         dur = _safe_float(seg.get("durationSec"), 0.0)
@@ -383,19 +404,14 @@ def validate_cinema_storyboard(segments: list[dict[str, Any]]) -> list[str]:
             errors.append(f"第 {idx} 段字幕句数不足（须 >= 2 句连续演进）")
         if dur < 10.0:
             errors.append(f"第 {idx} 段时长过短（{dur:.1f}s < 10s），禁止 3-4 秒硬切")
-        blob = json.dumps(seg, ensure_ascii=False)
-        for bad in FORBIDDEN_PPT_TERMS:
-            if bad in blob:
-                errors.append(f"第 {idx} 段包含禁止的 PPT 词汇「{bad}」，必须改为具体日常物体与连续物理动作")
-                break
     return errors
 
 
 _CONCEPT_CREATIVE_LENSES: tuple[tuple[str, str], ...] = (
-    ("宏观生活器物与机械机关流", "优先使用日常可见的实体机械、杠杆、钟表齿轮、弹簧轨道、厨房或工坊真实器物，彻底避开微观小圆球/小磁针套路"),
-    ("群体互动与游戏规则类比流", "用多米诺骨牌、拔河绳阵、乐队节拍器、安检通道、弹珠迷宫等“看得见的群体动作与规则”演绎机制"),
-    ("透明实验容器与流体热力剖面流", "用玻璃水槽、沙漏、连通器、气压活塞、色彩扩散分层缸等透明剖面实验装置呈现因果过程"),
-    ("极限尺度反差与建筑电影道具流", "把看不见的机制放大成桥梁承重、铁路道岔、城市管道阀门或剧场聚光灯机关等巨型触感道具"),
+    ("单笔经济账与瀑布拆解流", "优先拆解单价构成、固定/变动成本、盈亏平衡点与净利留存，用大数字滚动和横向成本拆解条把账算明白"),
+    ("双模型对照与效率差流", "把传统方案与新模式并排摆上双栏 KPI 对比卡，突出面积、人效、毛利或延迟的数量级差异"),
+    ("趋势拐点与规模复利流", "用双折线趋势图或柱状排行揭示临界点、复购率、规模效应与边际成本曲线拐点"),
+    ("结构化结论与极简清单流", "提炼 3–4 条可记忆的核心判断，用 Apple 发布会级大字动效与编号要点卡片利落收束"),
 )
 
 
@@ -454,56 +470,84 @@ def _build_deterministic_concepts(
     facts: list[dict[str, Any]],
     style_name: str = "",
     explicit_preset: str = "",
+    content_track: str = "business_data",
     regenerate_attempt: int = 0,
     locked_metaphors: list[dict[str, Any]] | None = None,
     direction_hint: str = "",
 ) -> dict[str, Any]:
+    track = _normalize_content_track(content_track)
     preset = _infer_world_preset(topic, style_name=style_name, explicit=explicit_preset)
     locked_norm = _normalize_locked_metaphors(locked_metaphors)
     metaphors: list[dict[str, Any]] = []
-    object_pools = (
-        (
-            ("高尔顿钉板与滚落钢珠", "透明玻璃漏斗、7 层金属菱形钉阵与底部量筒", "单颗钢珠碰钉的偶然性与群体堆积成钟形曲线的必然性一眼可见"),
-            ("精密铜制天平与砝码", "左右悬吊黄铜托盘、指针刻度与逐颗落下的金属砝码", "每次条件变化如何打破平衡并推向新稳态，外行看托盘倾斜瞬间就懂"),
-            ("可折叠白纸与激光刻度尺", "悬浮折叠纸面、发光折痕折线与旁边垂直上升的高度标尺", "纸张每次对折厚度翻倍的视觉冲击比抽象数字直观十倍"),
-            ("透明玻璃水槽与波纹浮标", "横截面水面、匀速下落的石子与扩散叠加的同心波纹", "干扰与共振的叠加规律在水面起伏中自然显现"),
-        ),
-        (
-            ("钟表铜齿轮与发条摆轮", "咬合渐开线黄铜齿轮、发条卷簧与节拍擒纵叉", "能量如何一级级传递并放大频率，看齿牙啮合与回弹就能秒懂"),
-            ("多米诺木牌与共振节拍器", "环形弧线排列的木牌阵、同频摆动的金属节拍器指针", "微小触发如何引发群体同步连锁反应，视觉节奏一目了然"),
-            ("玻璃连通器与双色液柱", "透明 U 型玻璃管、可调活塞阀门与上升下降的彩液液面", "压力差和能量守恒在液面一升一降间直接可见"),
-            ("木质弹珠轨道与分流闸门", "倾斜木槽、双档翻板道岔与不同颜色的玻璃弹珠流", "筛选机制与反馈回路通过翻板切换直观演出来"),
-        ),
-        (
-            ("透明沙漏与双层筛网", "细颈玻璃沙漏、中层铜丝滤网与粗细分层落下的彩砂", "过滤、累积与阈值突破在砂粒分层堆积中清晰呈现"),
-            ("弹簧振子与共振音叉", "等距悬挂的铜球弹簧列、亮起波纹的金属音叉", "只有频率对上才会剧烈起振，对比静止振子一眼看穿原理"),
-            ("桥梁桁架与滑移重锤", "三角钢梁模型、沿桥面滑动的铸铁重锤与受力变色连杆", "隐藏在内部的结构张力通过连杆明暗变化直观显现"),
-            ("光学三棱镜与可调狭缝", "切面水晶棱镜、黑色遮光狭缝与分束展开的彩色光带", "原本混在一起的成分经过狭缝和棱镜瞬间清晰分离"),
-        ),
-    )
-    sample_objects = object_pools[max(0, int(regenerate_attempt or 0)) % len(object_pools)]
-    src_facts = facts[:4] if facts else [{"claim": topic}, {"claim": "底层驱动机制"}, {"claim": "边界与收束结论"}]
-    for i, f in enumerate(src_facts):
-        obj_name, anchor, why = sample_objects[i % len(sample_objects)]
-        metaphors.append(
-            {
-                "concept": _extract_keyword(str(f.get("claim") or f"核心机制 {i + 1}"), f"核心概念 {i + 1}"),
+    if track == "tech_architecture":
+        sample_objects = (
+            ("请求链路与分层架构图", "客户端 → 网关 → 缓存 → 数据库 4 节点动态脉冲流动", "数据包流向与瓶颈位置一眼看清"),
+            ("双方案性能对比卡", "传统同步方案 vs 优化并发方案延迟与吞吐指标", "数量级差异比纯文字讲解直观十倍"),
+            ("负载与延迟趋势图", "并发 QPS 攀升时 P99 延迟双折线拐点标注", "精准揭示临界阈值与优化收益"),
+        )
+        thesis = f"{topic[:24]}：看懂核心链路与瓶颈拐点"
+        aha = "动态数据包穿过架构节点后，优化曲线在高并发区平稳贴地"
+    elif track == "thinking_cards":
+        sample_objects = (
+            ("核心论点大字开篇", "居中高对比度标题 + 关键问题留白定格", "先抓住注意力，再展开结构化框架"),
+            ("三步方法论要点清单", "编号徽章 + 粗体原则 + 一句话行动说明", "信息密度高、记忆成本低，方便截屏收藏"),
+            ("常见误区 vs 正确做法", "双栏对照卡片突出关键认知差异", "一眼分清低效习惯与高杠杆动作"),
+        )
+        thesis = f"{topic[:24]}：拆成 3 个可直接照做的框架"
+        aha = "从模糊直觉切换到清晰编号清单，结论简洁有力"
+    else:
+        is_coffee = any(k in topic for k in ("咖啡", "9.9", "饮品", "奶茶"))
+        if is_coffee:
+            sample_objects = (
+                ("单杯成本拆解瀑布条", "¥9.9 售价拆分：咖啡豆 ¥1.8 / 牛奶糖浆 ¥2.1 / 杯材 ¥0.9 / 房租人工 ¥3.5 / 营销 ¥1.2 / 净利 ¥0.4（行业测算示意）", "观众一眼看到单杯毛利极薄，悬念立刻拉满"),
+                ("传统堂食 vs 快取模型", "双栏 KPI 对比卡：门店面积 120㎡ vs 28㎡、日销 180 杯 vs 560 杯、人效翻倍（行业测算示意）", "把「靠什么赚钱」从玄学变成清晰的效率账"),
+                ("规模摊薄与复购曲线", "双折线趋势图：日销从 150 杯爬坡到 600 杯，单杯固定成本从 ¥5.2 骤降至 ¥1.7（行业测算示意）", "在盈亏拐点标注上揭晓真正的赚钱杠杆"),
+            )
+            thesis = "9.9 元不是靠单杯赚暴利，而是靠周转摊薄固定成本"
+            aha = "单杯成本随日销破 350 杯陡然下行，规模杠杆瞬间浮现"
+        else:
+            sample_objects = (
+                ("核心账本与瀑布拆解条", "单笔售价/总盘子拆分关键成本项与留存净利（行业测算示意）", "大数字滚动叠加分段占比条，一眼看清钱花在哪里"),
+                ("双模式 KPI 对比卡", "传统高成本路径 vs 新模型高周转路径核心指标对照", "左右并排直接量化效率差距与盈亏逻辑"),
+                ("规模与趋势拐点折线图", "关键变量爬坡后的边际成本下降与复购增长曲线", "用可视化拐点揭示真正决定胜负的核心变量"),
+            )
+            thesis = f"{topic[:24]}：算清成本结构与核心杠杆"
+            aha = "成本拆解条与规模趋势曲线同时揭晓盈亏反转点"
+
+    if track == "business_data" and any(k in topic for k in ("咖啡", "9.9", "饮品", "奶茶")):
+        concepts_seed = ["单杯到底赚多少钱？", "快取模型改写了什么？", "规模拐点与复购护城河"]
+        for i, c_title in enumerate(concepts_seed):
+            obj_name, anchor, why = sample_objects[i % len(sample_objects)]
+            metaphors.append({
+                "concept": c_title,
                 "everydayMetaphor": obj_name,
                 "visualAnchor": anchor,
                 "whyItClicks": why,
                 "locked": False,
-            }
-        )
+            })
+    else:
+        src_facts = facts[:3] if facts else [{"claim": topic}, {"claim": "关键差异对比"}, {"claim": "拐点与行动结论"}]
+        for i, f in enumerate(src_facts):
+            obj_name, anchor, why = sample_objects[i % len(sample_objects)]
+            metaphors.append({
+                "concept": _extract_keyword(str(f.get("claim") or f"核心模块 {i + 1}"), f"核心模块 {i + 1}"),
+                "everydayMetaphor": obj_name,
+                "visualAnchor": anchor,
+                "whyItClicks": why,
+                "locked": False,
+            })
+
     merged_metaphors = _merge_locked_metaphors(locked_norm, metaphors, limit=6)
     hint_tag = f"（结合方向：{direction_hint.strip()[:28]}）" if direction_hint.strip() else ""
+    track_label = {"business_data": "商业与数据对比", "tech_architecture": "技术与原理拆解", "thinking_cards": "思维模型与干货"}.get(track, "商业与数据对比")
     return {
         "worldPreset": preset,
-        "oneLineThesis": f"{topic[:24]}的本质：看得见的日常物理演变",
-        "ahaMoment": f"镜头从{merged_metaphors[0]['everydayMetaphor']}局部特写平滑拉远，全局秩序在无字幕留白中自然浮现",
+        "oneLineThesis": thesis,
+        "ahaMoment": aha,
         "visualBible": (
-            f"采用{'寓言暖纸插画舞台' if preset == 'fable' else '夜曲深邃石板蓝机制空间'}{hint_tag}，"
-            f"以「{merged_metaphors[0]['everydayMetaphor']}」为核心物理道具贯穿全片，主体宽占 45%–62%，"
-            "通过连续推拉运镜在底部极简单行电影字幕伴随下把规律直接演出来。"
+            f"采用{'经济学人暖纸杂志风' if preset == 'fable' else '深空金融终端风'} · {track_label}{hint_tag}。"
+            "全程使用高对比度磨砂数据卡、大数字滚动、成本拆解条与平滑趋势折线；"
+            "严格保持单屏一个主视觉模块、右上角标注数据口径角标、底部 80%–95% 留给单行电影字幕。"
         ),
         "conceptMetaphors": merged_metaphors,
     }
@@ -516,151 +560,107 @@ def _build_deterministic_cinema_segments(
     concept_metaphors: list[dict[str, Any]],
     scene_count: int = 3,
     knowledge_mode: str = "NONE",
+    content_track: str = "business_data",
 ) -> list[dict[str, Any]]:
+    track = _normalize_content_track(content_track)
     target = max(2, min(5, scene_count or 3))
-    verify_tag = "知识库证据已关联" if knowledge_mode == "KB" else "公开通识/待核实"
-    segments: list[dict[str, Any]] = []
+    verify_tag = "知识库证据已关联" if knowledge_mode == "KB" else "行业测算示意"
+    is_coffee = any(k in topic for k in ("咖啡", "9.9", "饮品", "奶茶"))
+
+    if track == "business_data" and is_coffee:
+        presets = [
+            (
+                "单杯成本拆解",
+                "cost_breakdown",
+                "大数字滚动展示 ¥9.9 售价与 ¥0.4 净利，下方横向瀑布条依次展开各项成本",
+                [
+                    {"index": 1, "startSec": 0.2, "endSec": 3.0, "text": "一杯卖 9.9 元的咖啡，到底能不能赚钱？", "mode": "center_blank", "drawMode": "blank", "subject": "极简大字开篇", "verb": "居中标题轻柔浮现并留出停顿", "camera": "微呼吸", "sfxHint": "silent"},
+                    {"index": 2, "startSec": 3.4, "endSec": 7.6, "text": "先看单杯账本，光原料和杯材就接近五元。", "mode": "bottom", "drawMode": "metric_hero", "subject": "大数字卡与成本拆解条", "verb": "¥9.9 与 ¥0.4 大数字滚动落定，原料成本段依次展开", "camera": "平滑微推进 1.0x→1.03x", "sfxHint": "click"},
+                    {"index": 3, "startSec": 8.0, "endSec": 12.2, "text": "再摊上房租人工和营销，单杯净利薄如纸片。", "mode": "bottom", "drawMode": "cost_breakdown", "subject": "横向成本拆解瀑布条", "verb": "房租人工与营销占比柱条高亮展开，净利段以琥珀金标出", "camera": "稳态定格", "sfxHint": "whoosh"},
+                    {"index": 4, "startSec": 14.4, "endSec": 17.6, "text": "只算这一杯，几乎是在贴着成本线奔跑。", "mode": "bottom", "drawMode": "cost_breakdown", "subject": "单杯账本收束", "verb": "经过 2.2s 无字幕看图空档，关键数字与角标定格", "camera": "稳态收束", "sfxHint": "reveal"},
+                ],
+                18.2,
+            ),
+            (
+                "传统店 vs 快取模型",
+                "compare_cards",
+                "双栏 KPI 对比卡片并排展示传统堂食店与 9.9 快取模型效率差",
+                [
+                    {"index": 1, "startSec": 0.3, "endSec": 4.1, "text": "既然单杯这么薄，它靠什么活下来？", "mode": "bottom", "drawMode": "compare_cards", "subject": "传统堂食店卡片", "verb": "左侧传统店卡片滑入并展示大面积高房租指标", "camera": "微推进", "sfxHint": "whoosh"},
+                    {"index": 2, "startSec": 4.5, "endSec": 8.8, "text": "答案是砍掉座位面积，把出杯效率翻三倍。", "mode": "bottom", "drawMode": "compare_cards", "subject": "9.9 快取模型卡片", "verb": "右侧高亮对比卡与中央 VS 徽章弹性入场", "camera": "稳态对焦", "sfxHint": "click"},
+                    {"index": 3, "startSec": 11.2, "endSec": 14.8, "text": "同一块商圈，卖的不是空间，而是周转速度。", "mode": "bottom", "drawMode": "compare_cards", "subject": "双栏效率差值", "verb": "两侧核心指标完成对照并定格留白", "camera": "稳态收束", "sfxHint": "reveal"},
+                ],
+                15.4,
+            ),
+            (
+                "规模拐点与复购曲线",
+                "trend_chart",
+                "双折线趋势图展示日销杯数爬坡时单杯固定成本骤降并标注盈亏拐点",
+                [
+                    {"index": 1, "startSec": 0.3, "endSec": 4.2, "text": "真正的反转，发生在单店日销冲破 350 杯之后。", "mode": "bottom", "drawMode": "trend_chart", "subject": "单杯固定成本折线图", "verb": "折线随日销 150→600 杯平滑向下显影", "camera": "微推进", "sfxHint": "riser"},
+                    {"index": 2, "startSec": 4.6, "endSec": 8.8, "text": "房租和人工不变，多卖的每一杯都在摊薄成本。", "mode": "bottom", "drawMode": "trend_chart", "subject": "盈亏平衡拐点气泡", "verb": "拐点标注气泡弹出并高亮末端成本值", "camera": "稳态", "sfxHint": "reveal"},
+                    {"index": 3, "startSec": 11.2, "endSec": 14.4, "text": "低价引流是入口，高频复购和规模才是利润引擎。", "mode": "center_blank", "drawMode": "blank", "subject": "收尾核心结论", "verb": "图表柔和隐去，居中结论句定格", "camera": "静止收束", "sfxHint": "bass_drop"},
+                ],
+                15.0,
+            ),
+        ]
+        segments: list[dict[str, Any]] = []
+        for idx in range(target):
+            title, dmode, intent, subs, dur = presets[idx % len(presets)]
+            segments.append({
+                "sceneOrder": idx + 1,
+                "shotType": _default_shot_type(idx, target),
+                "cameraMove": "steady_pulse",
+                "drawMode": dmode,
+                "stepTag": f"PART {idx + 1:02d}",
+                "badge": f"第 {idx + 1} 段 · 数据拆解",
+                "keyword": title,
+                "narration": " ".join(s["text"] for s in subs if s.get("text"))[:120],
+                "visualIntent": intent,
+                "transitionHint": "段首尾 0.35s 柔和淡入淡出",
+                "durationSec": dur,
+                "subtitles": subs,
+                "sampleTimes": compute_cinema_sample_times(subs, dur),
+                "evidenceIds": [],
+                "citation": "",
+                "factVerificationTag": verify_tag,
+                "beatCount": max(8, int(round(dur * 2))),
+            })
+        return segments
+
+    segments = []
     for idx in range(target):
         fact = facts[min(idx, len(facts) - 1)] if facts else {}
         metaphor = concept_metaphors[min(idx, len(concept_metaphors) - 1)] if concept_metaphors else {
             "concept": topic[:16],
-            "everydayMetaphor": "7 层高尔顿钉板与滚落钢珠",
-            "visualAnchor": "玻璃漏斗、金属菱形钉阵与底部透明量筒",
+            "everydayMetaphor": "核心数据拆解模块",
+            "visualAnchor": "大数字滚动与趋势折线",
         }
         claim = str(fact.get("claim") or f"{topic}的核心拆解").strip()
-        obj = str(metaphor.get("everydayMetaphor") or "日常物理道具")
+        obj = str(metaphor.get("everydayMetaphor") or "信息动效模块")
         anchor = str(metaphor.get("visualAnchor") or obj)
 
         if idx == 0:
+            default_mode = "cost_breakdown" if track == "business_data" else ("arch_flow" if track == "tech_architecture" else "key_points")
             subs = [
-                {
-                    "index": 1,
-                    "startSec": 0.2,
-                    "endSec": 3.0,
-                    "text": f"关于{topic[:12]}，为什么直觉总会骗我们？",
-                    "mode": "center_blank",
-                    "drawMode": "blank",
-                    "subject": "纯净舞台微光底色",
-                    "verb": "居中衬线提问轻柔浮现并留出呼吸停顿",
-                    "camera": "静止微呼吸",
-                    "sfxHint": "silent",
-                },
-                {
-                    "index": 2,
-                    "startSec": 3.5,
-                    "endSec": 7.5,
-                    "text": f"先只看眼前的{obj[:12]}。",
-                    "mode": "bottom",
-                    "drawMode": "concrete_action",
-                    "subject": obj,
-                    "verb": f"{anchor}在舞台中央显现，第一颗高亮物体落下并触发清晰碰撞涟漪",
-                    "camera": "1.85x 局部特写锁定关键接触点",
-                    "sfxHint": "click",
-                },
-                {
-                    "index": 3,
-                    "startSec": 7.9,
-                    "endSec": 11.8,
-                    "text": claim[:20] if len(claim) >= 8 else "一次次微小选择开始不断累积。",
-                    "mode": "bottom",
-                    "drawMode": "camera_zoom",
-                    "subject": obj,
-                    "verb": "更多粒子沿结构连续运动并叠加出可见分布轮廓",
-                    "camera": "从 1.85x 平滑拉远至 1.0x 全景",
-                    "sfxHint": "riser",
-                },
-                {
-                    "index": 4,
-                    "startSec": 14.4,
-                    "endSec": 17.6,
-                    "text": "混乱背后，秩序其实早已写好。",
-                    "mode": "bottom",
-                    "drawMode": "curve_reveal",
-                    "subject": f"{obj}与高亮包络曲线",
-                    "verb": "经过 2.6s 无字幕纯画演进后，金色曲线沿轮廓平滑显影定格",
-                    "camera": "1.0x 全景稳态定格",
-                    "sfxHint": "reveal",
-                },
+                {"index": 1, "startSec": 0.2, "endSec": 3.0, "text": f"看懂{topic[:14]}，先拆开最关键的那笔账。", "mode": "center_blank", "drawMode": "blank", "subject": "大字开篇", "verb": "居中标题轻柔浮现并留出停顿", "camera": "微呼吸", "sfxHint": "silent"},
+                {"index": 2, "startSec": 3.5, "endSec": 7.5, "text": f"先用{obj[:12]}看清整体盘面。", "mode": "bottom", "drawMode": "metric_hero", "subject": obj, "verb": f"{anchor}以大数字和主模块展开", "camera": "微推进", "sfxHint": "click"},
+                {"index": 3, "startSec": 7.9, "endSec": 11.8, "text": claim[:20] if len(claim) >= 8 else "关键占比决定最终结果走向。", "mode": "bottom", "drawMode": default_mode, "subject": obj, "verb": "子项依次展开并高亮核心项", "camera": "稳态", "sfxHint": "whoosh"},
+                {"index": 4, "startSec": 14.2, "endSec": 17.4, "text": "表象数字之下，结构才是关键。", "mode": "bottom", "drawMode": default_mode, "subject": obj, "verb": "经过无字幕留白后定格收束", "camera": "稳态收束", "sfxHint": "reveal"},
             ]
-            dur = 18.2
+            dur = 18.0
         elif idx == target - 1:
             subs = [
-                {
-                    "index": 1,
-                    "startSec": 0.3,
-                    "endSec": 4.2,
-                    "text": f"回到最初的{obj[:10]}，全局答案已清晰。",
-                    "mode": "bottom",
-                    "drawMode": "mass_simulation",
-                    "subject": obj,
-                    "verb": "完整物理结构全速收敛至最终稳态形态",
-                    "camera": "1.15x 缓慢拉远至 0.95x 全局俯瞰",
-                    "sfxHint": "riser",
-                },
-                {
-                    "index": 2,
-                    "startSec": 4.6,
-                    "endSec": 8.6,
-                    "text": claim[:20] if len(claim) >= 8 else "抓住决定性的那一层变量即可。",
-                    "mode": "bottom",
-                    "drawMode": "curve_reveal",
-                    "subject": f"{obj}核心边界线",
-                    "verb": "主曲线与关键拐点发亮收束",
-                    "camera": "稳态推进",
-                    "sfxHint": "reveal",
-                },
-                {
-                    "index": 3,
-                    "startSec": 11.2,
-                    "endSec": 14.4,
-                    "text": f"看懂{topic[:12]}，只需记住这一幕。",
-                    "mode": "center_blank",
-                    "drawMode": "blank",
-                    "subject": "纯底微光余韵",
-                    "verb": "物体渐隐，居中衬线收尾句落地定格",
-                    "camera": "静止收束",
-                    "sfxHint": "bass_drop",
-                },
+                {"index": 1, "startSec": 0.3, "endSec": 4.2, "text": f"把{obj[:10]}拉长时间维度看变化。", "mode": "bottom", "drawMode": "trend_chart", "subject": "趋势折线图", "verb": "双曲线平滑显影展开", "camera": "微推进", "sfxHint": "riser"},
+                {"index": 2, "startSec": 4.6, "endSec": 8.6, "text": claim[:20] if len(claim) >= 8 else "越过临界点后效率加速释放。", "mode": "bottom", "drawMode": "trend_chart", "subject": "关键拐点标注", "verb": "拐点气泡高亮弹出", "camera": "稳态", "sfxHint": "reveal"},
+                {"index": 3, "startSec": 11.2, "endSec": 14.4, "text": f"记住{topic[:12]}背后这一个核心杠杆。", "mode": "center_blank", "drawMode": "blank", "subject": "收尾结论", "verb": "图表淡出，居中结论句定格", "camera": "静止收束", "sfxHint": "bass_drop"},
             ]
             dur = 15.0
         else:
             subs = [
-                {
-                    "index": 1,
-                    "startSec": 0.3,
-                    "endSec": 4.2,
-                    "text": f"如果改变{obj[:10]}里的一个条件呢？",
-                    "mode": "bottom",
-                    "drawMode": "split_experiment",
-                    "subject": obj,
-                    "verb": "舞台左右同时展开对照实验，左侧保持原态、右侧注入变量",
-                    "camera": "1.0x 居中全景",
-                    "sfxHint": "whoosh",
-                },
-                {
-                    "index": 2,
-                    "startSec": 4.6,
-                    "endSec": 8.8,
-                    "text": claim[:20] if len(claim) >= 8 else "微小差异会被结构迅速放大。",
-                    "mode": "bottom",
-                    "drawMode": "mass_simulation",
-                    "subject": obj,
-                    "verb": "两侧轨迹分化越来越大，关键差值以发光路径高亮",
-                    "camera": "平滑推至 1.25x 聚焦分化区",
-                    "sfxHint": "click",
-                },
-                {
-                    "index": 3,
-                    "startSec": 11.4,
-                    "endSec": 14.8,
-                    "text": "这才是表象之下真正的杠杆。",
-                    "mode": "bottom",
-                    "drawMode": "curve_reveal",
-                    "subject": f"{obj}收敛轨迹",
-                    "verb": "经过 2.6s 纯画面演化后，结果曲线高亮成型",
-                    "camera": "1.25x 缓拉回 1.0x",
-                    "sfxHint": "reveal",
-                },
+                {"index": 1, "startSec": 0.3, "endSec": 4.2, "text": "把两种常见做法摆在一起直接比。", "mode": "bottom", "drawMode": "compare_cards", "subject": "双栏对比卡片", "verb": "左侧基准卡滑入", "camera": "居中稳态", "sfxHint": "whoosh"},
+                {"index": 2, "startSec": 4.6, "endSec": 8.8, "text": claim[:20] if len(claim) >= 8 else "效率差往往不在努力，而在结构设计。", "mode": "bottom", "drawMode": "compare_cards", "subject": "对比差值高亮", "verb": "右侧高亮卡与 VS 徽章弹出", "camera": "微推进", "sfxHint": "click"},
+                {"index": 3, "startSec": 11.4, "endSec": 14.8, "text": "关键指标差出一个量级。", "mode": "bottom", "drawMode": "compare_cards", "subject": "KPI 指标收束", "verb": "数值与角标清晰定格", "camera": "稳态", "sfxHint": "reveal"},
             ]
             dur = 15.4
 
@@ -668,27 +668,25 @@ def _build_deterministic_cinema_segments(
         raw_cite = str(fact.get("citation") or "").strip()[:32]
         if raw_cite == verify_tag:
             raw_cite = ""
-        segments.append(
-            {
-                "sceneOrder": idx + 1,
-                "shotType": _default_shot_type(idx, target),
-                "cameraMove": "pull_out" if idx == 0 else ("push_in" if idx == 1 else "steady_pulse"),
-                "drawMode": subs[1]["drawMode"] if len(subs) > 1 else "concrete_action",
-                "stepTag": f"PART {idx + 1:02d}",
-                "badge": f"第 {idx + 1} 段 · 连续镜头",
-                "keyword": str(metaphor.get("concept") or f"段落 {idx + 1}")[:24],
-                "narration": " ".join(s["text"] for s in subs if s.get("text"))[:120],
-                "visualIntent": f"统一舞台：{obj}（{anchor}），段内连续运镜演绎 {len(subs)} 句字幕动作",
-                "transitionHint": "段首尾 0.35s 柔和黑场淡入淡出",
-                "durationSec": dur,
-                "subtitles": subs,
-                "sampleTimes": sample_times,
-                "evidenceIds": list(fact.get("evidenceIds") or []),
-                "citation": raw_cite,
-                "factVerificationTag": verify_tag,
-                "beatCount": max(8, int(round(dur * 2))),
-            }
-        )
+        segments.append({
+            "sceneOrder": idx + 1,
+            "shotType": _default_shot_type(idx, target),
+            "cameraMove": "steady_pulse",
+            "drawMode": subs[1]["drawMode"] if len(subs) > 1 else "metric_hero",
+            "stepTag": f"PART {idx + 1:02d}",
+            "badge": f"第 {idx + 1} 段 · 信息动效",
+            "keyword": str(metaphor.get("concept") or f"段落 {idx + 1}")[:24],
+            "narration": " ".join(s["text"] for s in subs if s.get("text"))[:120],
+            "visualIntent": f"信息模块：{obj}（{anchor}），连续动效演绎 {len(subs)} 句字幕",
+            "transitionHint": "段首尾 0.35s 柔和淡入淡出",
+            "durationSec": dur,
+            "subtitles": subs,
+            "sampleTimes": sample_times,
+            "evidenceIds": list(fact.get("evidenceIds") or []),
+            "citation": raw_cite,
+            "factVerificationTag": verify_tag,
+            "beatCount": max(8, int(round(dur * 2))),
+        })
     return segments
 
 
@@ -803,12 +801,14 @@ def _run_layer1a_concepts(state: StoryboardState) -> StoryboardState:
     llm_config = state.get("llm_config")
     usage_records = list(state.get("usage_records") or [])
 
+    track = _normalize_content_track(state.get("content_track"))
     if llm_config is None:
         det = _build_deterministic_concepts(
             topic=topic,
             facts=facts,
             style_name=style_name,
             explicit_preset=explicit_preset,
+            content_track=track,
             regenerate_attempt=regenerate_attempt,
             locked_metaphors=locked_metaphors,
             direction_hint=direction_hint,
@@ -826,41 +826,47 @@ def _run_layer1a_concepts(state: StoryboardState) -> StoryboardState:
     creative_lens_block = ""
     if is_regenerate:
         lens_name, lens_desc = _CONCEPT_CREATIVE_LENSES[(max(1, regenerate_attempt) - 1) % len(_CONCEPT_CREATIVE_LENSES)]
-        creative_lens_block = f"本轮强制创意视角（第 {max(1, regenerate_attempt)} 次重找）：【{lens_name}】——{lens_desc}。"
+        creative_lens_block = f"本轮强制策划视角（第 {max(1, regenerate_attempt)} 次重规划）：【{lens_name}】——{lens_desc}。"
         regen_rules = (
-            "\n\n【重新构思防重复铁律】\n"
-            "- 用户正在点击「重新找形象」寻找全新的视觉表达方案。\n"
-            "- 严禁复述或微调 `avoidMetaphors` 里已否决的核心物体、同义变体或视觉主线（例如已用过磁针/白瓷碗就绝不可换个颜色再给磁针/瓷碗，必须切换完全不同的物理载体与类比世界）。\n"
-            "- 若提供了 `directionHint`，必须将其视为最高优先级创作方向。\n"
-            "- 若提供了 `lockedMetaphors`，必须原样保留这些已锁定卡片（字段内容不变），并围绕它们为其余未锁定概念补全风格统一、绝不重复的新形象，同时重写 `visualBible` 与 `ahaMoment` 使其自然融合。"
+            "\n\n【重新规划防重复铁律】\n"
+            "- 用户正在点击「重新规划」寻找全新的论点拆解与图表组合。\n"
+            "- 严禁复述 `avoidMetaphors` 里已否决的结构或文案，请换一个更锐利的分析切角。\n"
+            "- 若提供了 `directionHint`，必须将其视为最高优先级规划方向。\n"
+            "- 若提供了 `lockedMetaphors`，必须原样保留这些已锁定卡片，并围绕它们补全其余未锁定模块。"
         )
 
+    track_guidance = {
+        "business_data": "聚焦商业与数据对比：拆解单价/成本瀑布条、双栏商业模式 KPI 对比卡、规模效应与复购趋势折线图。有参考资料/知识库数字时严格引用原文；无财报时可做合理行业测算并明确标注「行业测算示意」。",
+        "tech_architecture": "聚焦技术与原理拆解：拆解分层架构节点与动态数据流、传统 vs 优化方案性能对比卡、QPS/延迟拐点折线图。",
+        "thinking_cards": "聚焦思维模型与干货卡片：提炼高冲击大字开篇、3–5 步编号要点清单、常见误区 vs 正确做法双栏对比卡。",
+    }[track]
+
     system_prompt = (
-        "你是抖音 #Vibe知识大赏（对标《折叠》《运气的形状》）的科普导演兼视觉总策划。\n"
-        "核心法则：色、字、辉光都是皮；片子好不好，只看观众能不能一眼认出屏上的日常物体、看见它在变、看完讲得出“因为……所以……”。\n\n"
+        "你是 16:9 信息动效短片（对标 Bloomberg / Apple 发布会 / ByteByteGo）的内容总策划与数据视觉导演。\n"
+        f"当前赛道：{track} —— {track_guidance}\n"
+        "核心法则：代码天生擅长排版、数字、图表、连线与精准动效，绝不安排手绘人物、人脸、手掌或复杂写实物体。\n\n"
         "请根据选题与事实包，输出严格 JSON：\n"
         "{\n"
         "  \"worldPreset\": \"nocturne\" | \"fable\",\n"
-        "  \"oneLineThesis\": \"一句话论点（<=28字）\",\n"
-        "  \"ahaMoment\": \"全片最让观众发出『哦——』的那一幕画面是什么\",\n"
-        "  \"visualBible\": \"贯通全片的核心物理道具、视觉主色与连续演进主线（80-150字）\",\n"
+        "  \"oneLineThesis\": \"一句话核心论点（<=28字）\",\n"
+        "  \"ahaMoment\": \"全片最让人恍然大悟的数据反转或结构结论是什么\",\n"
+        "  \"visualBible\": \"全片统一的排版视觉基调、主色、核心数据口径与图表节奏（80-150字）\",\n"
         "  \"conceptMetaphors\": [\n"
         "    {\n"
-        "      \"concept\": \"要讲的抽象概念\",\n"
-        "      \"everydayMetaphor\": \"外行一眼认得的日常具象物体（禁止点、线、圈、方块、卡片、流程图）\",\n"
-        "      \"visualAnchor\": \"它在屏幕上的具体结构特征\",\n"
-        "      \"whyItClicks\": \"为什么外行看这个东西动起来就懂了\"\n"
+        "      \"concept\": \"本段核心拆解维度/论点标题\",\n"
+        "      \"everydayMetaphor\": \"推荐视觉模块（如：大数字滚动+横向成本拆解条 / 双栏商业模式对比卡 / 规模趋势双折线图 / 分层架构数据流 / 编号要点清单）\",\n"
+        "      \"visualAnchor\": \"具体要上屏的数字、对比项、节点清单或关键标注（无真财报时注明『行业测算示意』）\",\n"
+        "      \"whyItClicks\": \"观众一眼看懂这个图表或结构后的认知反转\"\n"
         "    }\n"
         "  ]\n"
         "}\n\n"
-        "选择世界观规则：\n"
-        "- nocturne（夜曲）：科学原理、数学概率、底层机制、工程系统（深午夜石板蓝空间 + 连续大幅缩放镜头 + 发光几何与物理模拟）\n"
-        "- fable（寓言）：心理、行为实验、认知偏差、社会故事（暖米白纸感舞台 + 色块插画道具把实验直接演出来）\n"
-        "- 若用户输入中指定了 `requiredWorldPreset`，则 `worldPreset` 必须严格遵从该值，不得擅自改回另一套画风。\n\n"
+        "选择风格基调规则：\n"
+        "- nocturne（深空金融终端风/工程蓝图风）：商业数据对比、财经拆解、科技架构（深石板蓝/石墨底 + 磨砂卡片 + 琥珀金或薄荷绿焦点）\n"
+        "- fable（经济学人暖纸杂志风）：人文认知、极简思维框架、清爽刊物感（暖米白纸底 + 深墨排印 + 朱砂红重点）\n"
+        "- 若用户输入中指定了 `requiredWorldPreset`，则 `worldPreset` 必须严格遵从该值。\n\n"
         "硬性门槛：\n"
-        "1. 至少 3-6 个核心概念，每个概念的 everydayMetaphor 必须是叫得出日常名字的具体物理对象（按当前选题自然发明最贴切的机械装置、生活器物、流体容器、乐器/器械或场景道具，绝不套用固定陈词滥调）。\n"
-        "2. 严禁出现“卡片”“对比框”“柱状图卡片”“流程图节点”等 PPT 词汇。\n"
-        "3. 矢量造型友好原则：优先挑选几何轮廓清晰、结构辨识度高的实体器物作为核心道具；尽量避免用抽象悬空人手/复杂人体局部充当主角，优先用物理装置本身的运动把原理演出来。\n"
+        "1. 产出 3–5 个模块，信息层级清晰，每屏只聚焦 1 个主视觉模块，禁止塞满长段小字。\n"
+        "2. 严禁虚构权威财报出处；无用户数据时使用合理估算值并明确写明「行业测算示意」。\n"
         f"{regen_rules}\n"
         "仅输出合法 JSON，不要任何解释文字。"
     )
@@ -934,6 +940,7 @@ def _run_layer1a_concepts(state: StoryboardState) -> StoryboardState:
             facts=facts,
             style_name=style_name,
             explicit_preset=explicit_preset,
+            content_track=track,
             regenerate_attempt=regenerate_attempt,
             locked_metaphors=locked_metaphors,
             direction_hint=direction_hint,
@@ -1069,8 +1076,9 @@ def _build_storyboard_graph(rag_retriever: RagRetrieverFn | None = None):
         llm_config = state.get("llm_config")
         usage_records = list(state.get("usage_records") or [])
 
-        # --- V3 16:9 Pure-Caption Cinema Mode ---
+        # --- V3 16:9 Pure-Caption Motion Graphics Mode ---
         if aspect_ratio == "16:9":
+            track = _normalize_content_track(state.get("content_track"))
             world_preset = state.get("world_preset") or _infer_world_preset(
                 str(state.get("topic") or ""),
                 style_name=str(state.get("style_name") or ""),
@@ -1084,6 +1092,7 @@ def _build_storyboard_graph(rag_retriever: RagRetrieverFn | None = None):
                     concept_metaphors=metaphors,
                     scene_count=scene_count,
                     knowledge_mode=str(state.get("knowledge_mode") or "NONE"),
+                    content_track=track,
                 )
                 return {
                     "scenes": segments,
@@ -1093,31 +1102,30 @@ def _build_storyboard_graph(rag_retriever: RagRetrieverFn | None = None):
                 }
 
             system_prompt = (
-                "你是 16:9 纯无旁白代码知识短片导演。观众读底部一行极简字幕，同时看上方 80% 纯净画面把这句话演出来。\n\n"
-                f"请基于给定的 worldPreset（{world_preset}）与 conceptMetaphors，编写 {max(2, min(5, scene_count))} 个【连续电影段落（segments）】，"
-                "每段时长 14-26 秒，每段内部撑 3-6 句字幕，禁止 3-4 秒就硬切场景。\n\n"
+                "你是 16:9 信息动效短片导演（对标 Bloomberg / Apple 发布会 / ByteByteGo）。"
+                f"当前内容模板：{track}。观众读底部单行极简字幕，同时看上方 80% 高质感数据图表、对比卡片或大字动效清晰演化。\n\n"
+                f"请基于给定的 worldPreset（{world_preset}）与 conceptMetaphors，编写 {max(2, min(5, scene_count))} 个【连续信息动效段落（segments）】，"
+                "每段时长 14-22 秒，每段围绕 1 个核心视觉模块演进 3-5 句短字幕，禁止 3-4 秒就硬切。\n\n"
                 "严格输出 JSON：{\"segments\": [...]}\n"
                 "每个 segment 包含：\n"
                 "- segmentOrder (1..N)\n"
-                "- title (段落简短标题，如：单次随机与高尔顿钉板)\n"
-                "- durationSec (14.0 - 26.0)\n"
-                "- visualStage (本段统一舞台与核心物理道具，全段不硬切)\n"
-                "- subtitles (3-6 项，按时间顺序排列)：\n"
-                "  - startSec, endSec (单句停留 2.8-5.0s；全片每 20-30s 必须安排一次 2.5-3.5s 的无字幕纯画面揭晓空档)\n"
-                "  - text (单行极简电影字幕，10-20 个中文字，口语、有画面感)\n"
-                "  - mode (\"center_blank\" 仅用于全片开篇或重大提问留白 | \"bottom\" 底部单行)\n"
-                "  - drawMode (\"blank\" | \"concrete_action\" | \"camera_zoom\" | \"split_experiment\" | \"mass_simulation\" | \"curve_reveal\")\n"
-                "  - subject (屏上可见的具体日常物体)\n"
-                "  - verb (字幕出现后 0.3s 内必须发生的一个具体可见动作；每句只推动画面改变一处)\n"
-                "  - camera (如：2.1x 锁定钉尖特写 → 平滑拉远至 1.0x 全景)\n"
+                "- title (段落简短标题，如：单杯成本拆解)\n"
+                "- durationSec (14.0 - 22.0)\n"
+                "- visualStage (本段核心图表/卡片模块与具体数据清单，无财报时注明行业测算示意)\n"
+                "- subtitles (3-5 项，按时间顺序排列)：\n"
+                "  - startSec, endSec (单句停留 2.8-4.8s；每段结尾或中后段留一次 2.0-3.2s 无字幕看图/揭晓空档)\n"
+                "  - text (单行极简电影字幕，10-20 个中文字，口语利落)\n"
+                "  - mode (\"center_blank\" 仅用于开篇提问或结尾核心结论 | \"bottom\" 底部单行)\n"
+                "  - drawMode (\"blank\" | \"metric_hero\" | \"cost_breakdown\" | \"compare_cards\" | \"trend_chart\" | \"bar_rank\" | \"arch_flow\" | \"key_points\")\n"
+                "  - subject (屏上可见的核心模块：如大数字卡 / 成本拆解条 / 双栏对比卡 / 折线趋势图 / 架构节点流)\n"
+                "  - verb (字幕出现后 0.3s 内发生的具体动效：如数字滚动落定、成本分段展开、对比卡弹性入场、折线拐点显影)\n"
+                "  - camera (如：微推进 1.0x→1.03x / 稳态定格)\n"
                 "  - sfxHint (事件音效提示：click / riser / reveal / bass_drop / whoosh / silent)\n"
-                "- evidenceIds (字符串数组), citation (出处，无则空串)\n\n"
-                "硬性自查（不满足严禁输出）：\n"
-                "1. \"blank\"（提问、命名、结论故意不画）约占全片句数的 15%-25%。\n"
-                "2. 每一句非 blank 字幕里的核心名词，在 subject 里都能找到对应实体。\n"
-                "3. 严禁出现顶部标题盒、STEP 角标、灰卡片、左右文字对比框。\n"
-                "4. 矢量画面软约束：优先用本片核心物理道具演动作；若剧情需要“互搓双手/人物动作”等生活比喻，请在 subject/verb 中注明“干净平面剪影矢量插画（清晰五指与轮廓）”，避免复杂 3D 透视解剖特写。\n"
-                "仅输出合法 JSON，不要任何解释文字；JSON 字符串值内部严禁使用英文双引号 \"，如需引用请统一用中文「」，严禁出现尾逗号。"
+                "- evidenceIds (字符串数组), citation (出处或『行业测算示意』)\n\n"
+                "硬性自查：\n"
+                "1. 每段只突出 1 个核心图表/对比模块，保留大留白呼吸感，绝不堆满小字。\n"
+                "2. 禁止规划手绘人物、人脸、手掌或复杂写实物体。\n"
+                "3. 仅输出合法 JSON，不要任何解释文字；JSON 字符串值内部严禁使用英文双引号 \"，如需引用请统一用中文「」，严禁尾逗号。"
             )
             user_payload = {
                 "topic": state.get("topic"),
@@ -1518,6 +1526,7 @@ def run_concepts_pipeline(
     *,
     topic: str,
     knowledge_mode: str,
+    content_track: str = "business_data",
     reference_text: str = "",
     user_id: int | None = None,
     kb_sources: list[dict[str, Any]] | None = None,
@@ -1530,10 +1539,11 @@ def run_concepts_pipeline(
     llm_config: LlmConfig | None = None,
     rag_retriever: RagRetrieverFn | None = None,
 ) -> dict[str, Any]:
-    """Node 0 + Node 1A standalone pipeline for user review/editing of everyday concrete metaphors."""
+    """Node 0 + Node 1A standalone pipeline for user review/editing of thesis and visual module plan."""
     base_state: StoryboardState = {
         "topic": topic,
         "knowledge_mode": knowledge_mode,
+        "content_track": _normalize_content_track(content_track),
         "reference_text": reference_text,
         "user_id": user_id,
         "kb_sources": kb_sources,
@@ -1564,6 +1574,7 @@ def run_storyboard_pipeline(
     *,
     topic: str,
     knowledge_mode: str,
+    content_track: str = "business_data",
     audio_mode: str = "cinema_sfx",
     aspect_ratio: str = "16:9",
     world_preset: str = "",
@@ -1596,6 +1607,7 @@ def run_storyboard_pipeline(
         {
             "topic": topic,
             "knowledge_mode": knowledge_mode,
+            "content_track": _normalize_content_track(content_track),
             "audio_mode": audio_mode,
             "aspect_ratio": aspect_ratio or "16:9",
             "world_preset": world_preset,

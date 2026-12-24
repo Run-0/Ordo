@@ -7,6 +7,8 @@ import { spawnSync } from 'node:child_process';
 import ffmpegStatic from 'ffmpeg-static';
 
 import { createLib, buildBeats, spring, mulberry32 } from '../core/lib.js';
+import { ensureCjkFontFallback } from '../core/ctx_proxy.js';
+import { ensureFontsRegistered } from '../core/fonts.mjs';
 import { compileSceneInSandbox, runSandboxJob, validateSceneCodeSafety } from '../core/sandbox_runner.mjs';
 
 const GOOD_SCENE_CODE = `
@@ -884,4 +886,125 @@ test('Vector quality upgrade: lib.drawSvgLayers, lib.props injection, prop_sheet
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
+});
+
+test('motion-graphics V4 primitives pass Skia readcheck on dark terminal and light paper themes', async () => {
+  const seg1 = `
+    const SUBS = [
+      { startSec: 0.2, endSec: 2.8, text: '一杯卖 9.9 元的咖啡，到底能不能赚钱？', mode: 'center_blank', drawMode: 'blank' },
+      { startSec: 3.2, endSec: 7.4, text: '先看单杯账本，光原料和杯材就接近五元。', mode: 'bottom', drawMode: 'metric_hero' },
+      { startSec: 7.8, endSec: 12.0, text: '再摊上房租人工和营销，单杯净利薄如纸片。', mode: 'bottom', drawMode: 'cost_breakdown' }
+    ];
+    export default {
+      render(ctx, t, duration, lib, beats = [], style = lib.style) {
+        lib.drawGradientSky(ctx, style.bgStops, 180);
+        lib.drawEditorialGrid(ctx, { spacing: 72, opacity: style.isLight ? 0.065 : 0.055, style });
+        const a = lib.easeOutQuart(lib.seg(t, 3.0, 3.5));
+        if (a > 0.01) {
+          ctx.save(); ctx.globalAlpha = a;
+          lib.drawSourceBadge(ctx, '行业测算示意', { x: 1790, y: 90, align: 'right', style });
+          lib.drawBigMetric(ctx, 130, 140, 520, 276, { value: 9.9, prefix: '¥', decimals: 1, label: '单杯券后零售价', note: '锚点价格', icon: 'coffee', progress: lib.seg(t, 3.0, 5.2), style });
+          lib.drawBigMetric(ctx, 700, 140, 520, 276, { value: 9.5, prefix: '¥', decimals: 1, label: '综合成本与费用', delta: '占售价 96%', deltaPositive: false, icon: 'coin', progress: lib.seg(t, 3.2, 5.6), style });
+          lib.drawBigMetric(ctx, 1270, 140, 520, 276, { value: 0.4, prefix: '¥', decimals: 1, label: '单杯留存净利', delta: '净利率约 4%', deltaPositive: true, highlight: true, icon: 'trend_up', progress: lib.seg(t, 3.5, 6.0), style });
+          lib.drawCostBreakdownBar(ctx, 130, 444, 1660, 368, [
+            { label: '咖啡豆', value: 1.8 }, { label: '奶与糖浆', value: 2.1 }, { label: '杯材包装', value: 0.9 },
+            { label: '房租人工', value: 3.5 }, { label: '营销拉新', value: 1.2 }, { label: '净利', value: 0.4, highlight: true }
+          ], { title: '9.9 元单杯成本构成拆解（示意模型）', totalLabel: '合计 ¥9.9 / 杯', unit: '¥', progress: lib.seg(t, 3.8, 9.5), highlightLast: true, footnote: '注：仅用于商业模型演示，非特定品牌财报', style });
+          ctx.restore();
+        }
+        lib.drawCinemaSubtitle(ctx, SUBS, t, style);
+        lib.drawVignette(ctx, style.isLight ? 0.10 : 0.28);
+      }
+    };
+  `;
+  const darkRes = await runSandboxJob({
+    mode: 'qc',
+    code: seg1,
+    width: 1920,
+    height: 1080,
+    duration: 14.0,
+    sampleTimes: [1.2, 3.8, 5.8, 8.2, 10.6, 12.8],
+    subtitles: [{ startSec: 0.2, endSec: 2.8, text: '一杯卖 9.9 元的咖啡，到底能不能赚钱？', mode: 'center_blank' }],
+    styleMeta: { bgStops: ['#0B1221', '#162238', '#090E1A'], textPrimary: '#F8FAFC', textSecondary: '#94A3B8', accent: '#F59E0B' },
+  });
+  assert.equal(darkRes.ok, true);
+  assert.equal(darkRes.qcReport.passed, true, JSON.stringify(darkRes.qcReport.issues));
+
+  const lightRes = await runSandboxJob({
+    mode: 'qc',
+    code: seg1,
+    width: 1920,
+    height: 1080,
+    duration: 14.0,
+    sampleTimes: [1.2, 3.8, 5.8, 8.2, 10.6, 12.8],
+    subtitles: [{ startSec: 0.2, endSec: 2.8, text: '一杯卖 9.9 元的咖啡，到底能不能赚钱？', mode: 'center_blank' }],
+    styleMeta: { bgStops: ['#FBF8F1', '#F4EDE0', '#EFE6D5'], textPrimary: '#1C1917', textSecondary: '#57534E', accent: '#DC2626' },
+  });
+  assert.equal(lightRes.ok, true);
+  assert.equal(lightRes.qcReport.passed, true, JSON.stringify(lightRes.qcReport.issues));
+});
+
+test('CJK font fallback, compact box-fit components (h=150 bar + h=96 metric), and overlap box coordinates', async () => {
+  const fams = ensureFontsRegistered();
+  assert.match(fams.mono, /Noto Sans SC/i, `mono font must fallback to Noto Sans SC: ${fams.mono}`);
+  assert.match(ensureCjkFontFallback('600 26px ui-monospace, SFMono-Regular, Menlo, monospace'), /Noto Sans SC/i);
+
+  // Exact regression from real user scene vsc_5be359698f71: compact bar (y=470,h=150) + compact metric (y=650,h=96)
+  const compactRegression = `
+    export default {
+      render(ctx, t, duration, lib, beats = [], style = lib.style) {
+        lib.drawGradientSky(ctx, style.bgStops, 180);
+        lib.drawEditorialGrid(ctx, { spacing: 72, opacity: 0.055, style });
+        lib.drawBigMetric(ctx, 560, 160, 800, 240, {
+          value: 9.9, prefix: '¥', decimals: 1, label: '一杯咖啡的售价',
+          note: '低价 ≠ 亏本卖', highlight: true, progress: lib.seg(t, 0, 2.5), style
+        });
+        lib.drawCostBreakdownBar(ctx, 300, 470, 1320, 150, [
+          { label: '咖啡豆 ≈1.8元', value: 1.8 },
+          { label: '牛奶 ≈1.2元', value: 1.2 },
+          { label: '包材 ≈0.5元', value: 0.5 },
+          { label: '毛利 ≈6.4元', value: 6.4, highlight: true }
+        ], {
+          title: '单杯成本瀑布拆解（行业测算示意）', totalLabel: '售价 ¥9.9', unit: '元',
+          progress: lib.seg(t, 0.2, 3.0), highlightLast: true, footnote: '原料合计 ≈3.5元 · 仅占售价约35%', style
+        });
+        lib.drawBigMetric(ctx, 740, 650, 440, 96, {
+          value: 65, suffix: '%', decimals: 0, label: '毛利率',
+          delta: '+6.4元/杯', deltaPositive: true, highlight: true, progress: lib.seg(t, 0.5, 3.5), style
+        });
+        ctx.fillStyle = style.muted;
+        ctx.font = '600 26px ui-monospace, SFMono-Regular, Menlo, monospace';
+        ctx.textAlign = 'center';
+        ctx.fillText('运营成本？房租 · 人工 · 折旧水电', 960, 430);
+      }
+    };
+  `;
+  const compactRes = await runSandboxJob({
+    mode: 'qc',
+    code: compactRegression,
+    width: 1920,
+    height: 1080,
+    duration: 6.0,
+    sampleTimes: [0.8, 1.8, 2.8, 3.8, 4.8, 5.5],
+    styleMeta: { bgStops: ['#0B1221', '#162238', '#090E1A'], textPrimary: '#F8FAFC', textSecondary: '#94A3B8', accent: '#F59E0B' },
+  });
+  assert.equal(compactRes.ok, true);
+  assert.equal(compactRes.qcReport.passed, true, JSON.stringify(compactRes.qcReport.issues));
+  assert.ok(!compactRes.qcReport.issues.some((i) => i.code === 'TEXT_OVERLAP'));
+
+  // Intentional overlap must include exact pixel boxes in message
+  const overlapScene = `
+    export default {
+      render(ctx, t, duration, lib) {
+        lib.drawGradientSky(ctx, ['#0B1221', '#162238'], 180);
+        lib.drawWrappedText(ctx, '甲文字块', 500 + t * 5, 300, 300, { fontSize: 40, color: '#F8FAFC' });
+        lib.drawWrappedText(ctx, '乙文字块', 520, 305, 300, { fontSize: 40, color: '#F59E0B' });
+      }
+    };
+  `;
+  const ovRes = await runSandboxJob({ mode: 'qc', code: overlapScene, width: 1920, height: 1080, duration: 4.0 });
+  const ov = ovRes.qcReport.issues.find((i) => i.code === 'TEXT_OVERLAP');
+  assert.ok(ov, 'Expected TEXT_OVERLAP issue');
+  assert.match(ov.message, /box=\d+,\d+,\d+x\d+/);
+  assert.equal(ov.boxes.length, 2);
 });

@@ -93,7 +93,7 @@
     </n-modal>
 
     <div
-      v-if="wb.aiTask.active && wb.page.value !== wb.aiTask.page"
+      v-if="wb.aiTask.active && (wb.settingsOpen.value || !wb.aiTask.page || wb.page.value !== wb.aiTask.page)"
       id="ai-background-pill"
       class="ai-bg-pill"
       role="status"
@@ -101,7 +101,7 @@
     >
       <span class="ai-bg-dot" aria-hidden="true"></span>
       <span>{{ wb.isEn.value ? `${wb.aiTask.label} running (${wb.formatElapsed(wb.aiTask.elapsedSec)})` : `${wb.aiTask.label}后台运行中（${wb.formatElapsed(wb.aiTask.elapsedSec)}）` }}</span>
-      <n-button size="tiny" type="primary" secondary @click="wb.navigate(wb.aiTask.page)">
+      <n-button v-if="wb.aiTask.page" size="tiny" type="primary" secondary @click="wb.returnToActiveAiTask()">
         {{ wb.l('回到查看', 'View') }}
       </n-button>
       <n-button size="tiny" type="error" secondary :loading="wb.aiTask.cancelling" @click="wb.cancelActiveAiTask()">

@@ -10,7 +10,7 @@ let registered = false;
 let resolvedFamilies = {
   sans: '"Noto Sans SC", "Microsoft YaHei", sans-serif',
   serif: '"Noto Serif SC", "Noto Sans SC", serif',
-  mono: '"JetBrains Mono", "Consolas", monospace',
+  mono: '"JetBrains Mono", "Noto Sans SC", "Consolas", monospace',
 };
 
 function tryRegister(filePath, alias) {
@@ -98,7 +98,9 @@ export function ensureFontsRegistered() {
   resolvedFamilies = {
     sans: hasSans ? '"Noto Sans SC", sans-serif' : 'sans-serif',
     serif: hasSerif ? '"Noto Serif SC", "Noto Sans SC", serif' : (hasSans ? '"Noto Sans SC", serif' : 'serif'),
-    mono: hasMono ? '"JetBrains Mono", monospace' : 'monospace',
+    mono: hasMono
+      ? (hasSans ? '"JetBrains Mono", "Noto Sans SC", monospace' : '"JetBrains Mono", monospace')
+      : (hasSans ? '"Noto Sans SC", monospace' : 'monospace'),
   };
   return resolvedFamilies;
 }

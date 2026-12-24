@@ -117,6 +117,60 @@ class AiGuardServicesTest {
 
     @Test
     @SuppressWarnings("unchecked")
+    void lockStoresAndInspectsPageAndVideoContextWithoutDefaultingToDiagnose() {
+        AtomicBoolean held = new AtomicBoolean(false);
+        RLock mockLock = mock(RLock.class);
+        when(redissonClient.getLock("lock:ai:7")).thenReturn(mockLock);
+        when(mockLock.isLocked()).thenAnswer(inv -> held.get());
+        when(mockLock.tryLockAsync(anyLong(), anyLong(), any(TimeUnit.class), anyLong())).thenAnswer(inv -> {
+            RFuture<Boolean> f = mock(RFuture.class);
+            boolean ok = held.compareAndSet(false, true);
+            when(f.toCompletableFuture()).thenReturn(CompletableFuture.completedFuture(ok));
+            return f;
+        });
+        when(mockLock.unlockAsync(anyLong())).thenAnswer(inv -> {
+            held.set(false);
+            RFuture<Void> f = mock(RFuture.class);
+            when(f.toCompletableFuture()).thenReturn(CompletableFuture.completedFuture(null));
+            return f;
+        });
+
+        AiConcurrencyLockService svc = new AiConcurrencyLockService(redissonClient, redisTemplate);
+
+        assertThat(AiConcurrencyLockService.inferPageFromTaskLabel("视频单段代码生成")).isEqualTo("video");
+        assertThat(AiConcurrencyLockService.inferPageFromTaskLabel("视频分镜脚本")).isEqualTo("studio");
+        assertThat(AiConcurrencyLockService.inferPageFromTaskLabel("生成选题建议")).isEqualTo("planning");
+        assertThat(AiConcurrencyLockService.inferPageFromTaskLabel("评估新想法")).isEqualTo("idea");
+        assertThat(AiConcurrencyLockService.inferPageFromTaskLabel("AI 资料起草")).isEqualTo("studio");
+        assertThat(AiConcurrencyLockService.inferPageFromTaskLabel("AI 诊断")).isEqualTo("diagnose");
+        assertThat(AiConcurrencyLockService.inferPageFromTaskLabel("未知自定义任务")).isEmpty();
+
+        AiConcurrencyLockService.LockHandle videoHandle = svc.tryAcquire(
+                7L,
+                "视频单段代码生成",
+                "video",
+                600L,
+                Map.of("jobId", "vjob_123", "projectId", "vproj_456", "sceneId", "vsc_789")
+        );
+        Map<String, Object> info = svc.inspectLock(7L);
+        assertThat(info).isNotNull();
+        assertThat(info.get("kind")).isEqualTo("active");
+        assertThat(info.get("taskLabel")).isEqualTo("视频单段代码生成");
+        assertThat(info.get("page")).isEqualTo("video");
+        assertThat(info.get("jobId")).isEqualTo("vjob_123");
+        assertThat(info.get("projectId")).isEqualTo("vproj_456");
+        assertThat(info.get("sceneId")).isEqualTo("vsc_789");
+        svc.release(videoHandle);
+
+        AiConcurrencyLockService.LockHandle unknownHandle = svc.tryAcquire(7L, "未知后台任务");
+        Map<String, Object> unknownInfo = svc.inspectLock(7L);
+        assertThat(unknownInfo).isNotNull();
+        assertThat(unknownInfo.get("page")).isEqualTo("");
+        svc.release(unknownHandle);
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
     void dailyBudgetPreDeductBlocksWhenOverLimitAndSettlesAccurately() {
         OrdoProperties props = new OrdoProperties("tok", null, null, null, null);
         AiDailyBudgetService budget = new AiDailyBudgetService(redisTemplate, props);

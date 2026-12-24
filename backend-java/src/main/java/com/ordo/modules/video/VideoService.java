@@ -33,6 +33,7 @@ import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
@@ -55,6 +56,23 @@ public class VideoService {
     private static final Set<String> VALID_AUDIO_MODES = Set.of("cinema_sfx", "beat_sync", "narrated");
     private static final Set<String> VALID_ASPECT_RATIOS = Set.of("16:9", "9:16");
     private static final Set<String> VALID_WORLD_PRESETS = Set.of("nocturne", "fable");
+    private static final Set<String> VALID_CONTENT_TRACKS = Set.of("business_data", "tech_architecture", "thinking_cards");
+
+    private static String resolveContentTrack(Map<String, Object> body, Map<String, Object> project) {
+        if (body != null && body.get("contentTrack") != null) {
+            String candidate = stringVal(body.get("contentTrack")).trim().toLowerCase();
+            if (VALID_CONTENT_TRACKS.contains(candidate)) {
+                return candidate;
+            }
+        }
+        if (project != null && project.get("factBundle") instanceof Map<?, ?> fb) {
+            String stored = stringVal(fb.get("contentTrack")).trim().toLowerCase();
+            if (VALID_CONTENT_TRACKS.contains(stored)) {
+                return stored;
+            }
+        }
+        return "business_data";
+    }
     private static final Set<String> VALID_SCENE_STATUSES = Set.of("DRAFT", "TIMING_READY", "CODE_READY", "QC_WARN", "QC_FAILED", "RENDERED");
     private static final Set<Integer> PHASE12_ALLOWED_FPS = Set.of(30, 60);
     private static final Set<String> ALLOWED_BGM_EXTS = Set.of(".mp3", ".wav", ".m4a", ".ogg", ".flac");
@@ -218,7 +236,7 @@ public class VideoService {
             }
         }
 
-        Map<String, Object> compiled = runWithOptionalLlmGuard(userId, "视频风格编译", hasActiveKey, (llmCfg, traceId) -> {
+        Map<String, Object> compiled = runWithOptionalLlmGuard(userId, "视频风格编译", hasActiveKey, false, Map.of(), null, (llmCfg, traceId) -> {
             if (llmCfg != null) payload.put("llmConfig", llmCfg);
             return pythonVideoClient.compileStyle(payload, traceId);
         });
@@ -397,9 +415,11 @@ public class VideoService {
         record.put("worldPreset", worldPreset);
         record.put("ttsProvider", "edge-tts");
         record.put("voiceId", stringVal(body.get("voiceId")).isBlank() ? "zh-CN-XiaoxiaoNeural" : stringVal(body.get("voiceId")).trim());
+        String contentTrack = resolveContentTrack(body, null);
         record.put("bgmId", bgmId);
         record.put("bgmBpm", bgmBpm);
         record.put("bgmBeatOffsetMs", bgmOffset);
+        record.put("factBundle", Map.of("contentTrack", contentTrack));
 
         repository.insertProject(record);
         return Map.of("ok", true, "project", repository.findProject(userId, projectId).orElseThrow());
@@ -453,10 +473,12 @@ public class VideoService {
                 : (existingMetaphors.isEmpty() ? 0 : 1);
         int regenerateAttempt = existingMetaphors.isEmpty() ? 0 : Math.max(1, existingHistory.size() + 1);
 
+        String contentTrack = resolveContentTrack(body, project);
         Map<String, Object> payload = new LinkedHashMap<>();
         payload.put("userId", userId);
         payload.put("topic", project.get("topic"));
         payload.put("knowledgeMode", km);
+        payload.put("contentTrack", contentTrack);
         payload.put("referenceText", project.getOrDefault("referenceText", ""));
         payload.put("styleName", stringVal(project.get("styleId")).isBlank() ? "" : stringVal(style.get("name")));
         String requestedPreset = body != null && body.get("worldPreset") != null ? stringVal(body.get("worldPreset")).trim().toLowerCase() : "";
@@ -475,7 +497,7 @@ public class VideoService {
         }
 
         boolean useLlm = body == null || body.get("useLlm") == null || Boolean.TRUE.equals(body.get("useLlm"));
-        Map<String, Object> res = runWithOptionalLlmGuard(userId, "视频具象概念策划", useLlm, (llmCfg, traceId) -> {
+        Map<String, Object> res = runWithOptionalLlmGuard(userId, "视频具象概念策划", useLlm, false, Map.of("projectId", projectId), null, (llmCfg, traceId) -> {
             if (llmCfg != null) payload.put("llmConfig", llmCfg);
             return pythonVideoClient.generateConcepts(payload, traceId);
         });
@@ -485,6 +507,7 @@ public class VideoService {
         Map<String, Object> factBundle = new LinkedHashMap<>(
                 res.get("factBundle") instanceof Map<?, ?> fb ? (Map<String, Object>) fb : Map.of()
         );
+        factBundle.put("contentTrack", contentTrack);
         if (!stringVal(res.get("visualBible")).isBlank()) factBundle.put("visualBible", stringVal(res.get("visualBible")));
         if (!stringVal(res.get("oneLineThesis")).isBlank()) factBundle.put("oneLineThesis", stringVal(res.get("oneLineThesis")));
         if (!stringVal(res.get("ahaMoment")).isBlank()) factBundle.put("ahaMoment", stringVal(res.get("ahaMoment")));
@@ -644,11 +667,13 @@ public class VideoService {
                 : (project.get("conceptMetaphors") instanceof List<?> old ? old : List.of());
         String existingBible = project.get("factBundle") instanceof Map<?, ?> fb ? stringVal(fb.get("visualBible")) : "";
 
+        String contentTrack = resolveContentTrack(body, project);
         Map<String, Object> style = resolveStyleForProject(userId, stringVal(project.get("styleId")).trim(), worldPreset);
         Map<String, Object> payload = new LinkedHashMap<>();
         payload.put("userId", userId);
         payload.put("topic", project.get("topic"));
         payload.put("knowledgeMode", km);
+        payload.put("contentTrack", contentTrack);
         payload.put("audioMode", project.get("audioMode"));
         payload.put("aspectRatio", aspectRatio);
         payload.put("worldPreset", worldPreset);
@@ -667,7 +692,7 @@ public class VideoService {
         payload.put("styleMeta", style.getOrDefault("meta", Map.of()));
 
         boolean useLlm = body == null || body.get("useLlm") == null || Boolean.TRUE.equals(body.get("useLlm"));
-        Map<String, Object> res = runWithOptionalLlmGuard(userId, "视频分镜策划", useLlm, (llmCfg, traceId) -> {
+        Map<String, Object> res = runWithOptionalLlmGuard(userId, "视频分镜策划", useLlm, false, Map.of("projectId", projectId), null, (llmCfg, traceId) -> {
             if (llmCfg != null) payload.put("llmConfig", llmCfg);
             return pythonVideoClient.generateStoryboard(payload, traceId);
         });
@@ -686,6 +711,7 @@ public class VideoService {
         Map<String, Object> factBundle = new LinkedHashMap<>(
                 res.get("factBundle") instanceof Map<?, ?> fb ? (Map<String, Object>) fb : Map.of()
         );
+        factBundle.put("contentTrack", contentTrack);
         String visualBible = stringVal(res.get("visualBible"));
         if (!visualBible.isBlank()) {
             factBundle.put("visualBible", visualBible);
@@ -1191,6 +1217,7 @@ public class VideoService {
         payload.put("sceneIndex", Math.max(0, sceneOrder - 1));
         payload.put("totalScenes", Math.max(1, allScenes.size()));
         payload.put("aspectRatio", aspectRatio);
+        payload.put("contentTrack", resolveContentTrack(body, project));
         payload.put("worldPreset", worldPreset);
         payload.put("conceptMetaphors", project.getOrDefault("conceptMetaphors", List.of()));
         payload.put("visualBible", visualBible);
@@ -1209,13 +1236,15 @@ public class VideoService {
         String existingCode = stringVal(scene.get("codeContent")).trim();
         boolean useLlm = body == null || body.get("useLlm") == null || Boolean.TRUE.equals(body.get("useLlm"));
 
-        // Silent first-time project prop library generation for 16:9 cinema (Remotion-style shared hero props)
+        // Motion-graphics V4 skips automatic 2x2 hand-drawn prop library generation by default
+        // (deterministic lib.js charts/cards/icons handle visuals); opt-in via enablePropLibrary=true.
+        boolean enablePropAuto = body != null && Boolean.TRUE.equals(body.get("enablePropLibrary"));
         boolean skipPropAuto = body != null && Boolean.TRUE.equals(body.get("skipPropLibrary"));
-        if ("16:9".equals(aspectRatio) && propLibCode.isBlank() && existingCode.isBlank() && !skipPropAuto) {
+        if (enablePropAuto && "16:9".equals(aspectRatio) && propLibCode.isBlank() && existingCode.isBlank() && !skipPropAuto) {
             if (ownJob) {
                 emitProgress(jobId, "RUNNING", 8, "正在为本片动态精绘 2–4 个共享可动矢量道具组件…", Map.of("sceneId", sceneId));
             }
-            Map<String, Object> generatedProps = tryAutoGenerateProjectPropLibrary(userId, project, allScenes, style, useLlm, lockHeldByBatch);
+            Map<String, Object> generatedProps = tryAutoGenerateProjectPropLibrary(userId, project, allScenes, style, useLlm, lockHeldByBatch, jobId);
             if (generatedProps != null && !stringVal(generatedProps.get("code")).isBlank()) {
                 propLib = generatedProps;
                 propLibCode = stringVal(propLib.get("code")).trim();
@@ -1252,7 +1281,8 @@ public class VideoService {
 
         try {
             checkJobNotCancelled(parentJobId);
-            Map<String, Object> res = runWithOptionalLlmGuard(userId, "视频单段代码生成", useLlm, lockHeldByBatch, (llmCfg, traceId) -> {
+            Map<String, String> sceneLockMeta = buildVideoLockMeta(jobId, projectId, sceneId);
+            Map<String, Object> res = runWithOptionalLlmGuard(userId, "视频单段代码生成", useLlm, lockHeldByBatch, sceneLockMeta, jobId, (llmCfg, traceId) -> {
                 if (llmCfg != null) payload.put("llmConfig", llmCfg);
                 return pythonVideoClient.generateSceneCode(payload, traceId);
             });
@@ -1371,6 +1401,7 @@ public class VideoService {
 
         boolean force = body != null && Boolean.TRUE.equals(body.get("force"));
         boolean useLlm = body == null || body.get("useLlm") == null || Boolean.TRUE.equals(body.get("useLlm"));
+        boolean enablePropLibrary = body != null && Boolean.TRUE.equals(body.get("enablePropLibrary"));
         boolean async = body != null && Boolean.TRUE.equals(body.get("async"));
         String vlmProviderId = body != null ? stringVal(body.get("vlmProviderId")).trim() : "";
         String vlmModel = body != null ? stringVal(body.get("vlmModel")).trim() : "";
@@ -1379,11 +1410,11 @@ public class VideoService {
             String jobId = "vjob_" + UUID.randomUUID().toString().replace("-", "").substring(0, 12);
             String traceId = currentTraceId();
             repository.insertJob(jobId, userId, projectId, sampleOnly ? stringVal(targetScenes.get(0).get("id")) : null, "GENERATE_ALL", 30);
-            emitProgress(jobId, "QUEUED", 2, sampleOnly ? "已创建首段 30 秒样片生成任务…" : "已创建全片生成任务，正在排队启动…", Map.of("projectId", projectId));
+            emitProgress(jobId, "QUEUED", 2, sampleOnly ? "已创建首段样片生成任务…" : "已创建全片生成任务，正在排队启动…", Map.of("projectId", projectId));
             submitTrackedJob(jobId, userId, () -> {
                 MDC.put("traceId", traceId);
                 try {
-                    runGenerateAllScenesInternal(userId, projectId, targetScenes, force, useLlm, vlmProviderId, vlmModel, sampleOnly, jobId);
+                    runGenerateAllScenesInternal(userId, projectId, targetScenes, force, useLlm, vlmProviderId, vlmModel, sampleOnly, enablePropLibrary, jobId);
                 } catch (Exception ex) {
                     if (isJobCancelled(jobId) || isCancelledException(ex)) {
                         markJobCancelled(jobId, Map.of("projectId", projectId));
@@ -1399,7 +1430,7 @@ public class VideoService {
             return Map.of("ok", true, "async", true, "jobId", jobId, "sampleOnly", sampleOnly);
         }
 
-        int generatedCount = runGenerateAllScenesInternal(userId, projectId, targetScenes, force, useLlm, vlmProviderId, vlmModel, sampleOnly, null);
+        int generatedCount = runGenerateAllScenesInternal(userId, projectId, targetScenes, force, useLlm, vlmProviderId, vlmModel, sampleOnly, enablePropLibrary, null);
         return Map.of(
                 "ok", true,
                 "sampleOnly", sampleOnly,
@@ -1417,6 +1448,7 @@ public class VideoService {
             String vlmProviderId,
             String vlmModel,
             boolean sampleOnly,
+            boolean enablePropLibrary,
             String jobId
     ) {
         int total = scenes.size();
@@ -1466,8 +1498,11 @@ public class VideoService {
             checkJobNotCancelled(jobId);
             boolean needOuterLock = useLlm && connectionService != null && lockService != null;
             AiConcurrencyLockService.LockHandle batchLock = needOuterLock
-                    ? lockService.tryAcquire(userId, "视频全片并发生成", 1200L)
+                    ? lockService.tryAcquire(userId, "视频全片并发生成", "video", 1200L, buildVideoLockMeta(jobId, projectId, null))
                     : null;
+            if (batchLock != null && jobId != null && !jobId.isBlank()) {
+                lockService.registerCancelHook(batchLock, () -> cancelRunningVideoJobOnly(userId, jobId));
+            }
             String batchTraceId = currentTraceId();
             ExecutorService batchPool = Executors.newFixedThreadPool(2, r -> {
                 Thread t = new Thread(r, "ordo-video-batch");
@@ -1482,7 +1517,7 @@ public class VideoService {
                 if (project != null) {
                     String aspectRatio = stringVal(project.get("aspectRatio")).isBlank() ? "16:9" : stringVal(project.get("aspectRatio"));
                     String propLibCode = extractPropLibraryCode(project);
-                    if ("16:9".equals(aspectRatio) && propLibCode.isBlank()) {
+                    if (enablePropLibrary && "16:9".equals(aspectRatio) && propLibCode.isBlank()) {
                         checkJobNotCancelled(jobId);
                         if (jobId != null) {
                             repository.updateJobStatus(jobId, "RUNNING", 8, "", Map.of("totalScenes", total));
@@ -1490,7 +1525,7 @@ public class VideoService {
                         }
                         String worldPreset = stringVal(project.get("worldPreset")).isBlank() ? "nocturne" : stringVal(project.get("worldPreset"));
                         Map<String, Object> style = resolveStyleForProject(userId, stringVal(project.get("styleId")).trim(), worldPreset);
-                        tryAutoGenerateProjectPropLibrary(userId, project, scenes, style, useLlm, lockHeldByBatch);
+                        tryAutoGenerateProjectPropLibrary(userId, project, scenes, style, useLlm, lockHeldByBatch, jobId);
                     }
                 }
 
@@ -1942,6 +1977,47 @@ public class VideoService {
                 .orElseThrow(() -> ApiException.notFound("渲染任务不存在。"));
     }
 
+    public Map<String, Object> findActiveJob(long userId) {
+        List<Map.Entry<String, RunningVideoJob>> candidates = new ArrayList<>();
+        for (Map.Entry<String, RunningVideoJob> entry : activeJobs.entrySet()) {
+            RunningVideoJob running = entry.getValue();
+            if (running != null && running.userId == userId && !running.cancelled.get()) {
+                candidates.add(entry);
+            }
+        }
+        candidates.sort((a, b) -> Long.compare(b.getValue().createdAtMs, a.getValue().createdAtMs));
+
+        Map<String, Object> activeJob = null;
+        for (Map.Entry<String, RunningVideoJob> entry : candidates) {
+            Optional<Map<String, Object>> snapOpt = repository.findJob(userId, entry.getKey());
+            if (snapOpt.isEmpty()) continue;
+            Map<String, Object> snap = new LinkedHashMap<>(snapOpt.get());
+            String status = stringVal(snap.get("status"));
+            if ("DONE".equals(status) || "FAILED".equals(status) || "CANCELLED".equals(status)) {
+                continue;
+            }
+            snap.put("taskLabel", videoJobTaskLabel(stringVal(snap.get("jobType"))));
+            activeJob = snap;
+            break;
+        }
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("ok", true);
+        out.put("activeJob", activeJob);
+        return out;
+    }
+
+    private static String videoJobTaskLabel(String jobType) {
+        return switch (jobType == null ? "" : jobType.trim().toUpperCase()) {
+            case "SCENE_CODE" -> "视频单段代码生成";
+            case "GENERATE_ALL" -> "视频全片并发生成";
+            case "PROP_LIBRARY" -> "视频本片专属道具生成";
+            case "PROP_SYNC_SCENES" -> "视频道具同步重绘";
+            case "SCENE_VLM_REFINE" -> "视频VLM看图精修";
+            case "FINAL_MUX" -> "视频成片导出";
+            default -> "视频制作任务";
+        };
+    }
+
     @SuppressWarnings("unchecked")
     public Map<String, Object> handleInternalCallback(String providedToken, String jobId, Map<String, Object> body) {
         if (!verifyInternalToken(providedToken)) {
@@ -2102,7 +2178,7 @@ public class VideoService {
         if (jobId != null) {
             emitProgress(jobId, "RUNNING", 20, "正在精绘本片专属可动矢量道具并渲染 2×2 定妆图…", Map.of("projectId", projectId));
         }
-        Map<String, Object> propLib = generateAndPersistPropLibrary(userId, project, allScenes, style, instruction, preserveExisting, useLlm);
+        Map<String, Object> propLib = generateAndPersistPropLibrary(userId, project, allScenes, style, instruction, preserveExisting, useLlm, false, jobId);
         checkJobNotCancelled(jobId);
 
         Set<String> availablePropNames = extractPropManifestNames(propLib);
@@ -2296,30 +2372,42 @@ public class VideoService {
 
     public Map<String, Object> cancelJob(long userId, String jobId) {
         // Verify job ownership first (strict multi-tenant isolation)
-        Map<String, Object> snap = repository.findJob(userId, jobId)
+        repository.findJob(userId, jobId)
                 .orElseThrow(() -> ApiException.notFound("渲染任务不存在或无权操作。"));
-        RunningVideoJob running = activeJobs.get(jobId);
+        boolean cancelled = cancelRunningVideoJobOnly(userId, jobId);
+        if (lockService != null) {
+            boolean lockCancelled = lockService.cancelActiveForUser(userId);
+            cancelled = cancelled || lockCancelled;
+        }
+        return Map.of("ok", true, "jobId", jobId, "cancelled", cancelled);
+    }
+
+    private boolean cancelRunningVideoJobOnly(long userId, String jobId) {
+        if (jobId == null || jobId.isBlank()) {
+            return false;
+        }
         boolean cancelled = false;
+        RunningVideoJob running = activeJobs.get(jobId);
         if (running != null && running.userId == userId) {
-            running.cancelled.set(true);
+            boolean firstCancel = running.cancelled.compareAndSet(false, true);
             if (running.future != null) {
                 running.future.cancel(true);
             }
             for (Future<?> cf : running.childFutures) {
                 cf.cancel(true);
             }
-            cancelled = true;
+            cancelled = firstCancel || running.cancelled.get();
         }
-        if (lockService != null) {
-            boolean lockCancelled = lockService.cancelActiveForUser(userId);
-            cancelled = cancelled || lockCancelled;
+        Optional<Map<String, Object>> snapOpt = repository.findJob(userId, jobId);
+        if (snapOpt.isPresent()) {
+            Map<String, Object> snap = snapOpt.get();
+            String currentStatus = stringVal(snap.get("status"));
+            if (!"DONE".equals(currentStatus) && !"FAILED".equals(currentStatus) && !"CANCELLED".equals(currentStatus)) {
+                markJobCancelled(jobId, Map.of("projectId", stringVal(snap.get("projectId")), "sceneId", stringVal(snap.get("sceneId"))));
+                cancelled = true;
+            }
         }
-        String currentStatus = stringVal(snap.get("status"));
-        if (!"DONE".equals(currentStatus) && !"FAILED".equals(currentStatus) && !"CANCELLED".equals(currentStatus)) {
-            markJobCancelled(jobId, Map.of("projectId", stringVal(snap.get("projectId")), "sceneId", stringVal(snap.get("sceneId"))));
-            cancelled = true;
-        }
-        return Map.of("ok", true, "jobId", jobId, "cancelled", cancelled);
+        return cancelled;
     }
 
     private void submitTrackedJob(String jobId, long userId, Runnable task) {
@@ -2383,6 +2471,7 @@ public class VideoService {
 
     private static final class RunningVideoJob {
         private final long userId;
+        private final long createdAtMs = System.currentTimeMillis();
         private final AtomicBoolean cancelled = new AtomicBoolean(false);
         private final List<Future<?>> childFutures = new CopyOnWriteArrayList<>();
         private volatile Future<?> future;
@@ -2487,6 +2576,7 @@ public class VideoService {
         payload.put("sceneIndex", Math.max(0, sceneOrder - 1));
         payload.put("totalScenes", Math.max(1, allScenes.size()));
         payload.put("aspectRatio", aspectRatio);
+        payload.put("contentTrack", resolveContentTrack(body, project));
         payload.put("worldPreset", worldPreset);
         payload.put("conceptMetaphors", project.getOrDefault("conceptMetaphors", List.of()));
         payload.put("visualBible", visualBible);
@@ -2513,7 +2603,7 @@ public class VideoService {
         payload.put("vlmConfig", vlmCfg);
 
         boolean useLlm = body == null || body.get("useLlm") == null || Boolean.TRUE.equals(body.get("useLlm"));
-        Map<String, Object> res = runWithOptionalLlmGuard(userId, "视频VLM看图精修", useLlm, (llmCfg, traceId) -> {
+        Map<String, Object> res = runWithOptionalLlmGuard(userId, "视频VLM看图精修", useLlm, false, buildVideoLockMeta(jobId, projectId, sceneId), jobId, (llmCfg, traceId) -> {
             if (llmCfg != null) payload.put("llmConfig", llmCfg);
             return pythonVideoClient.vlmRefineScene(payload, traceId);
         });
@@ -2595,10 +2685,11 @@ public class VideoService {
             List<Map<String, Object>> allScenes,
             Map<String, Object> style,
             boolean useLlm,
-            boolean lockHeldByBatch
+            boolean lockHeldByBatch,
+            String jobId
     ) {
         try {
-            return generateAndPersistPropLibrary(userId, project, allScenes, style, "", false, useLlm, lockHeldByBatch);
+            return generateAndPersistPropLibrary(userId, project, allScenes, style, "", false, useLlm, lockHeldByBatch, jobId);
         } catch (Exception ex) {
             log.warn("Silent auto prop library generation skipped for project={}: {}", project.get("id"), ex.getMessage());
             return null;
@@ -2615,7 +2706,7 @@ public class VideoService {
             boolean preserveExisting,
             boolean useLlm
     ) {
-        return generateAndPersistPropLibrary(userId, project, allScenes, style, instruction, preserveExisting, useLlm, false);
+        return generateAndPersistPropLibrary(userId, project, allScenes, style, instruction, preserveExisting, useLlm, false, null);
     }
 
     @SuppressWarnings("unchecked")
@@ -2627,7 +2718,8 @@ public class VideoService {
             String instruction,
             boolean preserveExisting,
             boolean useLlm,
-            boolean lockHeldByBatch
+            boolean lockHeldByBatch,
+            String jobId
     ) {
         String projectId = stringVal(project.get("id"));
         String worldPreset = stringVal(project.get("worldPreset")).isBlank() ? "nocturne" : stringVal(project.get("worldPreset"));
@@ -2653,7 +2745,7 @@ public class VideoService {
             payload.put("existingCode", stringVal(existingLib.get("code")));
         }
 
-        Map<String, Object> res = runWithOptionalLlmGuard(userId, "视频本片专属道具生成", useLlm, lockHeldByBatch, (llmCfg, traceId) -> {
+        Map<String, Object> res = runWithOptionalLlmGuard(userId, "视频本片专属道具生成", useLlm, lockHeldByBatch, buildVideoLockMeta(jobId, projectId, null), jobId, (llmCfg, traceId) -> {
             if (llmCfg != null) payload.put("llmConfig", llmCfg);
             return pythonVideoClient.generatePropLibrary(payload, traceId);
         });
@@ -2862,6 +2954,20 @@ public class VideoService {
         Map<String, Object> run(Map<String, Object> llmConfig, String traceId);
     }
 
+    private static Map<String, String> buildVideoLockMeta(String jobId, String projectId, String sceneId) {
+        Map<String, String> meta = new LinkedHashMap<>();
+        if (jobId != null && !jobId.isBlank()) {
+            meta.put("jobId", jobId.trim());
+        }
+        if (projectId != null && !projectId.isBlank()) {
+            meta.put("projectId", projectId.trim());
+        }
+        if (sceneId != null && !sceneId.isBlank()) {
+            meta.put("sceneId", sceneId.trim());
+        }
+        return meta;
+    }
+
     @SuppressWarnings("unchecked")
     private Map<String, Object> runWithOptionalLlmGuard(
             long userId,
@@ -2869,7 +2975,7 @@ public class VideoService {
             boolean useLlm,
             VideoLlmRunner runner
     ) {
-        return runWithOptionalLlmGuard(userId, taskLabel, useLlm, false, runner);
+        return runWithOptionalLlmGuard(userId, taskLabel, useLlm, false, Map.of(), null, runner);
     }
 
     @SuppressWarnings("unchecked")
@@ -2878,6 +2984,8 @@ public class VideoService {
             String taskLabel,
             boolean useLlm,
             boolean lockHeldByBatch,
+            Map<String, String> lockMeta,
+            String cancelJobId,
             VideoLlmRunner runner
     ) {
         String traceId = currentTraceId();
@@ -2894,8 +3002,11 @@ public class VideoService {
         Map<String, Object> llmCfg = toLlmPayload(active);
 
         AiConcurrencyLockService.LockHandle lockHandle = (!lockHeldByBatch && lockService != null)
-                ? lockService.tryAcquire(userId, taskLabel, 600L)
+                ? lockService.tryAcquire(userId, taskLabel, "video", 600L, lockMeta)
                 : null;
+        if (lockHandle != null && cancelJobId != null && !cancelJobId.isBlank()) {
+            lockService.registerCancelHook(lockHandle, () -> cancelRunningVideoJobOnly(userId, cancelJobId));
+        }
         AiDailyBudgetService.BudgetReservation reservation = null;
         String dayKey = budgetService != null ? budgetService.currentDbDayKey() : "";
         try {

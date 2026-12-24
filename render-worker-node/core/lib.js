@@ -1861,6 +1861,1341 @@ export function createLib({
     ctx.restore();
   }
 
+  // =========================================================================
+  // Motion Graphics / Editorial Data Primitives (16:9 Bloomberg / Apple / ByteByteGo)
+  // =========================================================================
+
+  function drawEditorialGrid(ctx, { spacing = 64, dot = false, opacity = 0.06, style = defaultStyle } = {}) {
+    const st = style || defaultStyle;
+    const step = clamp(Number(spacing) || 64, 24, 180);
+    const alpha = clamp(Number(opacity) ?? 0.06, 0.01, 0.25);
+    const baseRgb = parseRgbTriplet(st.ink, st.isLight ? '28,25,23' : '226,232,240');
+    const stageBottom = Math.round(H * 0.80);
+    ctx.save();
+    if (dot) {
+      ctx.fillStyle = `rgba(${baseRgb},${alpha.toFixed(3)})`;
+      for (let y = step / 2; y < stageBottom; y += step) {
+        for (let x = step / 2; x < W; x += step) {
+          ctx.beginPath();
+          ctx.arc(x, y, 1.8, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      }
+    } else {
+      ctx.strokeStyle = `rgba(${baseRgb},${alpha.toFixed(3)})`;
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      for (let x = 0; x <= W; x += step) {
+        ctx.moveTo(x + 0.5, 0);
+        ctx.lineTo(x + 0.5, stageBottom);
+      }
+      for (let y = 0; y <= stageBottom; y += step) {
+        ctx.moveTo(0, y + 0.5);
+        ctx.lineTo(W, y + 0.5);
+      }
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  function drawGlassCard(ctx, x, y, w, h, {
+    radius = 22,
+    accentTop = false,
+    accentLeft = false,
+    highlight = false,
+    alpha = 1,
+    style = defaultStyle,
+  } = {}) {
+    const st = style || defaultStyle;
+    const a = clamp01(alpha);
+    if (a <= 0.01 || w <= 0 || h <= 0) return;
+    const accentRgb = parseRgbTriplet(st.accent, st.isLight ? '220,38,38' : '245,158,11');
+    const inkRgb = parseRgbTriplet(st.ink, st.isLight ? '28,25,23' : '248,250,252');
+    ctx.save();
+    ctx.globalAlpha *= a;
+
+    // Soft elevated ground shadow
+    ctx.save();
+    ctx.shadowColor = st.isLight ? 'rgba(28,25,23,0.08)' : 'rgba(0,0,0,0.42)';
+    ctx.shadowBlur = highlight ? 36 : 24;
+    ctx.shadowOffsetY = highlight ? 14 : 10;
+    const grad = ctx.createLinearGradient(x, y, x, y + h);
+    if (st.isLight) {
+      grad.addColorStop(0, highlight ? 'rgba(255,254,250,0.98)' : 'rgba(255,253,248,0.94)');
+      grad.addColorStop(1, highlight ? 'rgba(248,243,233,0.96)' : 'rgba(244,237,224,0.92)');
+    } else {
+      grad.addColorStop(0, highlight ? `rgba(${accentRgb},0.12)` : 'rgba(30,41,59,0.78)');
+      grad.addColorStop(0.32, highlight ? 'rgba(23,32,48,0.90)' : 'rgba(18,26,41,0.82)');
+      grad.addColorStop(1, 'rgba(11,17,29,0.88)');
+    }
+    ctx.fillStyle = grad;
+    drawRoundedRect(ctx, x, y, w, h, radius);
+    ctx.fill();
+    ctx.restore();
+
+    // Fine border & inner top sheen
+    ctx.strokeStyle = highlight ? `rgba(${accentRgb},${st.isLight ? '0.68' : '0.62'})` : `rgba(${inkRgb},${st.isLight ? '0.12' : '0.13'})`;
+    ctx.lineWidth = highlight ? 2.2 : 1.25;
+    drawRoundedRect(ctx, x, y, w, h, radius);
+    ctx.stroke();
+
+    if (!st.isLight) {
+      ctx.strokeStyle = `rgba(255,255,255,${highlight ? '0.16' : '0.07'})`;
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(x + radius, y + 1.5);
+      ctx.lineTo(x + w - radius, y + 1.5);
+      ctx.stroke();
+    }
+
+    if (accentTop) {
+      ctx.fillStyle = st.accent;
+      drawRoundedRect(ctx, x + 28, y + 18, Math.min(72, Math.max(28, w * 0.14)), 5, 3);
+      ctx.fill();
+    }
+    if (accentLeft) {
+      ctx.fillStyle = st.accent;
+      drawRoundedRect(ctx, x + 0.5, y + 26, 6, Math.max(20, h - 52), 3);
+      ctx.fill();
+    }
+    ctx.restore();
+  }
+
+  function drawMinimalIcon(ctx, name, cx, cy, size = 32, { color, strokeWidth = 2.4, style = defaultStyle } = {}) {
+    const st = style || defaultStyle;
+    const stroke = color || st.accent;
+    const s = clamp(Number(size) || 32, 16, 120) / 24;
+    ctx.save();
+    ctx.translate(cx, cy);
+    ctx.scale(s, s);
+    ctx.strokeStyle = stroke;
+    ctx.fillStyle = stroke;
+    ctx.lineWidth = clamp(strokeWidth / s, 1.4, 3.2);
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+
+    const k = String(name || '').trim().toLowerCase();
+    if (k === 'coffee') {
+      ctx.beginPath();
+      ctx.moveTo(-7, -3); ctx.lineTo(5, -3); ctx.lineTo(4, 7); ctx.quadraticCurveTo(-1, 10, -6, 7); ctx.closePath();
+      ctx.stroke();
+      ctx.beginPath(); ctx.arc(5.5, 1.5, 3, -Math.PI / 2, Math.PI / 2); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(-4, -9); ctx.lineTo(-4, -6); ctx.moveTo(0, -10); ctx.lineTo(0, -6); ctx.moveTo(4, -9); ctx.lineTo(4, -6); ctx.stroke();
+    } else if (k === 'coin') {
+      ctx.beginPath(); ctx.arc(0, 0, 9, 0, Math.PI * 2); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(-3, -4); ctx.lineTo(0, -1); ctx.lineTo(3, -4); ctx.moveTo(-4, 0); ctx.lineTo(4, 0); ctx.moveTo(-4, 3); ctx.lineTo(4, 3); ctx.moveTo(0, -1); ctx.lineTo(0, 6); ctx.stroke();
+    } else if (k === 'trend_up') {
+      ctx.beginPath(); ctx.moveTo(-9, 6); ctx.lineTo(-2, -1); ctx.lineTo(2, 3); ctx.lineTo(9, -5); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(4, -5); ctx.lineTo(9, -5); ctx.lineTo(9, 0); ctx.stroke();
+    } else if (k === 'trend_down') {
+      ctx.beginPath(); ctx.moveTo(-9, -5); ctx.lineTo(-2, 2); ctx.lineTo(2, -2); ctx.lineTo(9, 6); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(4, 6); ctx.lineTo(9, 6); ctx.lineTo(9, 1); ctx.stroke();
+    } else if (k === 'store') {
+      ctx.beginPath(); ctx.moveTo(-9, -2); ctx.lineTo(-7, -8); ctx.lineTo(7, -8); ctx.lineTo(9, -2); ctx.closePath(); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(-7, -2); ctx.lineTo(-7, 8); ctx.lineTo(7, 8); ctx.lineTo(7, -2); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(-2, 8); ctx.lineTo(-2, 3); ctx.lineTo(2, 3); ctx.lineTo(2, 8); ctx.stroke();
+    } else if (k === 'users') {
+      ctx.beginPath(); ctx.arc(-3, -4, 3.5, 0, Math.PI * 2); ctx.stroke();
+      ctx.beginPath(); ctx.arc(-3, 9, 6.5, Math.PI * 1.15, Math.PI * 1.85); ctx.stroke();
+      ctx.beginPath(); ctx.arc(5, -3, 2.5, 0, Math.PI * 2); ctx.stroke();
+      ctx.beginPath(); ctx.arc(5, 8, 5, Math.PI * 1.25, Math.PI * 1.85); ctx.stroke();
+    } else if (k === 'clock') {
+      ctx.beginPath(); ctx.arc(0, 0, 9, 0, Math.PI * 2); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(0, -5); ctx.lineTo(0, 0); ctx.lineTo(4, 3); ctx.stroke();
+    } else if (k === 'shield') {
+      ctx.beginPath(); ctx.moveTo(0, -9); ctx.lineTo(8, -5); ctx.lineTo(7, 3); ctx.quadraticCurveTo(0, 10, 0, 10); ctx.quadraticCurveTo(-7, 3, -7, 3); ctx.lineTo(-8, -5); ctx.closePath(); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(-3, 0); ctx.lineTo(-0.5, 2.5); ctx.lineTo(4, -2.5); ctx.stroke();
+    } else if (k === 'cpu') {
+      ctx.beginPath(); drawRoundedRect(ctx, -6, -6, 12, 12, 2); ctx.stroke();
+      ctx.beginPath(); drawRoundedRect(ctx, -2.5, -2.5, 5, 5, 1); ctx.stroke();
+      ctx.beginPath();
+      for (const o of [-3.5, 0, 3.5]) {
+        ctx.moveTo(o, -9.5); ctx.lineTo(o, -6); ctx.moveTo(o, 6); ctx.lineTo(o, 9.5);
+        ctx.moveTo(-9.5, o); ctx.lineTo(-6, o); ctx.moveTo(6, o); ctx.lineTo(9.5, o);
+      }
+      ctx.stroke();
+    } else if (k === 'database') {
+      ctx.beginPath(); ctx.ellipse(0, -6, 8, 3, 0, 0, Math.PI * 2); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(-8, -6); ctx.lineTo(-8, 6); ctx.ellipse(0, 6, 8, 3, 0, Math.PI, 0, true); ctx.lineTo(8, -6); ctx.stroke();
+      ctx.beginPath(); ctx.ellipse(0, 0, 8, 3, 0, 0, Math.PI); ctx.stroke();
+    } else if (k === 'zap') {
+      ctx.beginPath(); ctx.moveTo(1, -9); ctx.lineTo(-6, 1); ctx.lineTo(0, 1); ctx.lineTo(-1, 9); ctx.lineTo(6, -1); ctx.lineTo(0, -1); ctx.closePath(); ctx.stroke();
+    } else {
+      ctx.beginPath(); ctx.arc(0, 0, 8.5, 0, Math.PI * 2); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(-4, 0.5); ctx.lineTo(-1, 3.5); ctx.lineTo(4.5, -3); ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  function drawSourceBadge(ctx, text = '行业测算示意', {
+    x = 1790,
+    y = 90,
+    align = 'right',
+    style = defaultStyle,
+  } = {}) {
+    const st = style || defaultStyle;
+    const clean = String(text || '').trim();
+    if (!clean) return;
+    const safe = safeRect();
+    const inkRgb = parseRgbTriplet(st.ink, st.isLight ? '28,25,23' : '248,250,252');
+    const clampedY = clamp(y, safe.y + 4, 790);
+    ctx.save();
+    ctx.font = font(20, 600, 'sans');
+    const tw = Math.ceil(ctx.measureText(clean).width);
+    const padX = 16;
+    const pillW = tw + padX * 2 + 12;
+    const pillH = 34;
+    let pillX = x;
+    if (align === 'right') pillX = x - pillW;
+    else if (align === 'center') pillX = x - pillW / 2;
+    pillX = clamp(pillX, safe.x + 8, safe.right - pillW - 8);
+
+    ctx.fillStyle = st.isLight ? 'rgba(28,25,23,0.06)' : `rgba(${inkRgb},0.08)`;
+    ctx.strokeStyle = st.isLight ? 'rgba(28,25,23,0.16)' : `rgba(${inkRgb},0.20)`;
+    ctx.lineWidth = 1;
+    drawRoundedRect(ctx, pillX, clampedY, pillW, pillH, 17);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.fillStyle = st.accent;
+    ctx.beginPath();
+    ctx.arc(pillX + 14, clampedY + pillH / 2, 3.5, 0, Math.PI * 2);
+    ctx.fill();
+
+    drawWrappedText(ctx, clean, pillX + 26, clampedY + 6, tw + 12, {
+      fontSize: 20,
+      weight: 600,
+      family: 'sans',
+      color: st.muted,
+      maxLines: 1,
+      id: `src_badge_${Math.round(clampedY)}`,
+    });
+    ctx.restore();
+  }
+
+  function drawBigMetric(ctx, x, y, w, h, {
+    value = 0,
+    prefix = '',
+    suffix = '',
+    decimals = 1,
+    label = '',
+    delta = '',
+    deltaPositive = true,
+    note = '',
+    icon = '',
+    highlight = false,
+    progress = 1,
+    style = defaultStyle,
+  } = {}) {
+    const st = style || defaultStyle;
+    const p = clamp01(progress);
+    if (p <= 0.01) return;
+    const ep = easeOutExpo(p);
+    const numVal = Number(value);
+    const shownVal = Number.isFinite(numVal)
+      ? `${prefix}${(numVal * ep).toFixed(Math.max(0, Math.min(3, decimals)))}${suffix}`
+      : `${prefix}${String(value)}${suffix}`;
+
+    const lift = Math.min(Math.round((1 - easeOutCubic(p)) * 18), Math.max(0, Math.round(h * 0.08)));
+    const cardY = y + lift;
+    const cardH = Math.max(48, h - lift);
+    const isUltraCompact = h < 130;
+    const isMedium = h >= 130 && h < 215;
+
+    drawGlassCard(ctx, x, cardY, w, cardH, { highlight, accentTop: h >= 145, alpha: clamp01(p * 1.6), style: st });
+
+    const padX = Math.max(20, Math.round(w * 0.065));
+    const innerW = Math.max(60, w - padX * 2);
+    ctx.save();
+    ctx.globalAlpha *= clamp01(p * 1.5);
+
+    if (isUltraCompact) {
+      // Horizontal split inside compact cards (e.g. h=96): label/delta on left, big value on right, zero overlap
+      const valSize = clamp(Math.round(Math.min(cardH * 0.44, innerW * 0.16)), 26, 46);
+      const valBoxW = Math.min(innerW * 0.52, Math.max(110, shownVal.length * valSize * 0.66 + 14));
+      const leftW = Math.max(80, innerW - valBoxW - 14);
+      const hasSub = Boolean((delta || note) && cardH >= 74);
+      const lblSize = clamp(Math.round(cardH * 0.21), 16, 22);
+      const subSize = clamp(Math.round(cardH * 0.175), 14, 18);
+      const lblY = hasSub
+        ? cardY + Math.max(10, Math.round((cardH - lblSize - subSize - 10) / 2))
+        : cardY + Math.round((cardH - lblSize) / 2);
+
+      if (label) {
+        drawWrappedText(ctx, label, x + padX, lblY, leftW, {
+          fontSize: lblSize,
+          weight: 700,
+          family: 'sans',
+          color: st.ink,
+          maxLines: 1,
+          id: `bm_lbl_${Math.round(x)}_${Math.round(y)}`,
+        });
+      }
+      if (hasSub) {
+        const subText = delta || note;
+        const subCol = delta
+          ? (deltaPositive ? (st.isLight ? '#047857' : '#34D399') : (st.isLight ? '#B91C1C' : '#F87171'))
+          : st.muted;
+        drawWrappedText(ctx, subText, x + padX, lblY + lblSize + 8, leftW, {
+          fontSize: subSize,
+          weight: delta ? 700 : 500,
+          family: 'sans',
+          color: subCol,
+          maxLines: 1,
+          id: `bm_sub_${Math.round(x)}_${Math.round(y)}`,
+        });
+      }
+      drawWrappedText(ctx, shownVal, x + w - padX, cardY + Math.round((cardH - valSize) / 2), valBoxW, {
+        fontSize: valSize,
+        weight: 800,
+        family: 'mono',
+        color: highlight ? st.accent : st.ink,
+        align: 'right',
+        maxLines: 1,
+        id: `bm_val_${Math.round(x)}_${Math.round(y)}`,
+      });
+      ctx.restore();
+      return;
+    }
+
+    if (icon) {
+      drawMinimalIcon(ctx, icon, x + w - padX - 20, cardY + (isMedium ? 36 : 54), isMedium ? 28 : 34, {
+        color: highlight ? st.accent : st.muted,
+        style: st,
+      });
+    }
+    const lblSize = isMedium ? 21 : 26;
+    const lblY = cardY + (isMedium ? 20 : 38);
+    if (label) {
+      drawWrappedText(ctx, label, x + padX, lblY, icon ? innerW - 52 : innerW, {
+        fontSize: lblSize,
+        weight: 600,
+        family: 'sans',
+        color: st.muted,
+        maxLines: 1,
+        id: `bm_lbl_${Math.round(x)}_${Math.round(y)}`,
+      });
+    }
+
+    const numSize = isMedium
+      ? clamp(Math.round(Math.min(cardH * 0.31, innerW / Math.max(3.6, shownVal.length * 0.62))), 34, 62)
+      : clamp(Math.round(Math.min(cardH * 0.34, innerW / Math.max(3.6, shownVal.length * 0.62))), 50, 122);
+    const numY = Math.max(lblY + lblSize + 10, cardY + Math.round(cardH * (isMedium ? 0.33 : 0.34)));
+    drawWrappedText(ctx, shownVal, x + padX, numY, innerW, {
+      fontSize: numSize,
+      weight: 800,
+      family: 'mono',
+      color: highlight ? st.accent : st.ink,
+      maxLines: 1,
+      id: `bm_val_${Math.round(x)}_${Math.round(y)}`,
+    });
+
+    const minBottomY = numY + numSize + 12;
+    const maxBottomY = cardY + cardH - 42;
+    if (minBottomY <= maxBottomY) {
+      const bottomY = Math.min(maxBottomY, numY + numSize + (isMedium ? 12 : 20));
+      if (delta) {
+        const badgeCol = deltaPositive ? (st.isLight ? '#047857' : '#34D399') : (st.isLight ? '#B91C1C' : '#F87171');
+        const badgeBg = deltaPositive
+          ? (st.isLight ? 'rgba(4,120,87,0.10)' : 'rgba(52,211,153,0.14)')
+          : (st.isLight ? 'rgba(185,28,28,0.10)' : 'rgba(248,113,113,0.15)');
+        const dSize = isMedium ? 18 : 21;
+        ctx.font = font(dSize, 700, 'sans');
+        const dw = Math.min(innerW, Math.ceil(ctx.measureText(delta).width) + 26);
+        const bh = isMedium ? 30 : 36;
+        ctx.fillStyle = badgeBg;
+        drawRoundedRect(ctx, x + padX, bottomY, dw, bh, 10);
+        ctx.fill();
+        drawWrappedText(ctx, delta, x + padX + 13, bottomY + Math.round((bh - dSize) / 2), innerW - 20, {
+          fontSize: dSize,
+          weight: 700,
+          family: 'sans',
+          color: badgeCol,
+          maxLines: 1,
+          id: `bm_dlt_${Math.round(x)}_${Math.round(y)}`,
+        });
+      } else if (note) {
+        drawWrappedText(ctx, note, x + padX, bottomY + 2, innerW, {
+          fontSize: isMedium ? 19 : 22,
+          weight: 500,
+          family: 'sans',
+          color: st.muted,
+          maxLines: 1,
+          id: `bm_note_${Math.round(x)}_${Math.round(y)}`,
+        });
+      }
+    }
+    ctx.restore();
+  }
+
+  function drawCostBreakdownBar(ctx, x, y, w, h, items = [], {
+    title = '',
+    totalLabel = '',
+    unit = '元',
+    progress = 1,
+    highlightLast = true,
+    footnote = '',
+    style = defaultStyle,
+  } = {}) {
+    const st = style || defaultStyle;
+    const list = Array.isArray(items) ? items.slice(0, 6).filter((it) => it && Number(it.value) > 0) : [];
+    if (!list.length) return;
+    const p = clamp01(progress);
+    if (p <= 0.01) return;
+
+    drawGlassCard(ctx, x, y, w, h, { alpha: clamp01(p * 1.5), style: st });
+
+    const padX = Math.max(24, Math.min(44, Math.round(w * 0.03)));
+    const innerW = Math.max(120, w - padX * 2);
+    const accentRgb = parseRgbTriplet(st.accent, st.isLight ? '220,38,38' : '245,158,11');
+    const mutedRgb = parseRgbTriplet(st.muted, st.isLight ? '87,83,78' : '148,163,184');
+    const palette = st.isLight
+      ? ['#57534E', '#78716C', '#44403C', '#A8A29E', '#292524', st.accent]
+      : ['#334155', '#475569', '#64748B', '#3B82F6', '#0EA5E9', st.accent];
+
+    // Strict box-budget layout: never overflows [y, y + h] even when caller passes compact h=150
+    const padTop = h >= 280 ? 26 : (h >= 200 ? 16 : 10);
+    const padBot = h >= 280 ? 16 : 8;
+    const hasHeader = Boolean(title || totalLabel);
+    const titleSize = h >= 280 ? 30 : (h >= 200 ? 22 : 18);
+    const totalSize = h >= 280 ? 26 : (h >= 200 ? 20 : 17);
+    const headerH = hasHeader ? titleSize + (h >= 240 ? 20 : 10) : 0;
+
+    if (title) {
+      drawWrappedText(ctx, title, x + padX, y + padTop, innerW * 0.64, {
+        fontSize: titleSize,
+        weight: 700,
+        family: 'sans',
+        color: st.ink,
+        maxLines: 1,
+        id: `cb_title_${Math.round(y)}`,
+      });
+    }
+    if (totalLabel) {
+      drawWrappedText(ctx, totalLabel, x + w - padX, y + padTop + Math.max(0, Math.round((titleSize - totalSize) / 2)), innerW * 0.34, {
+        fontSize: totalSize,
+        weight: 700,
+        family: 'mono',
+        color: st.accent,
+        align: 'right',
+        maxLines: 1,
+        id: `cb_total_${Math.round(y)}`,
+      });
+    }
+
+    const showFootnote = Boolean(footnote && h >= 255);
+    const footH = showFootnote ? 40 : 0;
+    const midTop = y + padTop + headerH;
+    const midBottom = y + h - padBot - footH;
+    const midH = Math.max(40, midBottom - midTop);
+
+    // 3 density tiers strictly constrained inside [midTop, midBottom]
+    let barH;
+    let legendGap;
+    let legendTier; // 'spacious' (3 lines) | 'medium' (2 lines) | 'compact' (1 line)
+    if (midH >= 195) {
+      legendTier = 'spacious';
+      barH = clamp(Math.round(midH * 0.36), 48, 92);
+      legendGap = 24;
+    } else if (midH >= 115) {
+      legendTier = 'medium';
+      barH = clamp(Math.round(midH * 0.40), 30, 52);
+      legendGap = 12;
+    } else {
+      legendTier = 'compact';
+      barH = clamp(Math.round(midH * 0.46), 22, 42);
+      legendGap = 8;
+    }
+    const barY = midTop + 2;
+    const total = list.reduce((sum, it) => sum + Number(it.value || 0), 0) || 1;
+    const segGap = 6;
+    const availW = innerW - segGap * (list.length - 1);
+
+    // Track background
+    ctx.save();
+    ctx.fillStyle = st.isLight ? 'rgba(28,25,23,0.06)' : 'rgba(255,255,255,0.06)';
+    drawRoundedRect(ctx, x + padX, barY, innerW, barH, Math.min(16, Math.round(barH / 3)));
+    ctx.fill();
+
+    let curX = x + padX;
+    const segmentsMeta = [];
+    list.forEach((it, idx) => {
+      const share = Number(it.value) / total;
+      const fullSegW = Math.max(18, Math.round(availW * share));
+      const delay = idx * 0.08;
+      const segP = easeOutExpo(clamp01((p - delay) / 0.52));
+      const isHighlight = Boolean(it.highlight) || (highlightLast && idx === list.length - 1);
+      const col = it.color || (isHighlight ? st.accent : palette[idx % (palette.length - 1)]);
+
+      if (segP > 0.02) {
+        ctx.fillStyle = col;
+        drawRoundedRect(ctx, curX, barY, Math.max(10, fullSegW * segP), barH, Math.min(12, Math.round(barH / 3)));
+        ctx.fill();
+        if (isHighlight && segP > 0.5) {
+          ctx.strokeStyle = `rgba(${accentRgb},0.85)`;
+          ctx.lineWidth = 2.5;
+          drawRoundedRect(ctx, curX, barY, Math.max(10, fullSegW * segP), barH, Math.min(12, Math.round(barH / 3)));
+          ctx.stroke();
+        }
+      }
+      segmentsMeta.push({ it, idx, segX: curX, segW: fullSegW, share, col, isHighlight, segP });
+      curX += fullSegW + segGap;
+    });
+    ctx.restore();
+
+    // Clean legend grid strictly clamped inside [barY + barH + legendGap, midBottom]
+    const legendTop = barY + barH + legendGap;
+    const colW = Math.floor(innerW / list.length);
+    const hasLegendRoom = legendTop + 18 <= midBottom;
+    if (hasLegendRoom) {
+      segmentsMeta.forEach(({ it, idx, share, col, isHighlight, segP }) => {
+        if (segP <= 0.05) return;
+        const lx = x + padX + idx * colW;
+        const lw = Math.max(40, colW - 14);
+        const valNum = Number(it.value);
+        const rawLabel = String(it.label || `项${idx + 1}`).trim();
+        const valStr = it.display || (unit === '元' || unit === '¥' ? `¥${valNum.toFixed(1)}` : `${valNum.toFixed(1)}${unit}`);
+        const pctStr = `${Math.round(share * 100)}%`;
+
+        ctx.save();
+        ctx.globalAlpha *= clamp01(segP * 1.3);
+        ctx.fillStyle = col;
+        const dotSize = legendTier === 'compact' ? 10 : 14;
+        drawRoundedRect(ctx, lx, legendTop + (legendTier === 'compact' ? 5 : 6), dotSize, dotSize, 3);
+        ctx.fill();
+        const tx = lx + dotSize + 8;
+        const tw = Math.max(24, lw - dotSize - 8);
+
+        if (legendTier === 'spacious') {
+          drawWrappedText(ctx, rawLabel, tx, legendTop, tw, {
+            fontSize: 22,
+            weight: isHighlight ? 700 : 600,
+            family: 'sans',
+            color: isHighlight ? st.accent : st.ink,
+            maxLines: 1,
+            id: `cb_lbl_${idx}`,
+          });
+          if (legendTop + 62 <= midBottom) {
+            drawWrappedText(ctx, valStr, tx, legendTop + 34, tw, {
+              fontSize: 28,
+              weight: 800,
+              family: 'mono',
+              color: isHighlight ? st.accent : st.ink,
+              maxLines: 1,
+              id: `cb_val_${idx}`,
+            });
+          }
+          if (legendTop + 94 <= midBottom) {
+            drawWrappedText(ctx, pctStr, tx, legendTop + 72, tw, {
+              fontSize: 19,
+              weight: 600,
+              family: 'mono',
+              color: st.muted,
+              maxLines: 1,
+              id: `cb_pct_${idx}`,
+            });
+          }
+        } else if (legendTier === 'medium') {
+          drawWrappedText(ctx, rawLabel, tx, legendTop, tw, {
+            fontSize: 18,
+            weight: isHighlight ? 700 : 600,
+            family: 'sans',
+            color: isHighlight ? st.accent : st.ink,
+            maxLines: 1,
+            id: `cb_lbl_${idx}`,
+          });
+          if (legendTop + 44 <= midBottom) {
+            const labelHasNum = /\d/.test(rawLabel);
+            drawWrappedText(ctx, labelHasNum ? pctStr : `${valStr} · ${pctStr}`, tx, legendTop + 25, tw, {
+              fontSize: 18,
+              weight: 700,
+              family: 'mono',
+              color: isHighlight ? st.accent : st.muted,
+              maxLines: 1,
+              id: `cb_val_${idx}`,
+            });
+          }
+        } else {
+          // Ultra compact single line: avoid duplicating numeric value when label already contains it
+          const compactTxt = /\d/.test(rawLabel) ? rawLabel : `${rawLabel} ${valStr}`;
+          drawWrappedText(ctx, compactTxt, tx, legendTop + 1, tw, {
+            fontSize: 16,
+            weight: isHighlight ? 700 : 600,
+            family: 'sans',
+            color: isHighlight ? st.accent : st.ink,
+            maxLines: 1,
+            id: `cb_lbl_${idx}`,
+          });
+        }
+        ctx.restore();
+      });
+    }
+
+    if (showFootnote) {
+      ctx.fillStyle = `rgba(${mutedRgb},0.22)`;
+      ctx.fillRect(x + padX, y + h - 46, innerW, 1);
+      drawWrappedText(ctx, footnote, x + padX, y + h - 35, innerW, {
+        fontSize: 19,
+        weight: 500,
+        family: 'sans',
+        color: st.muted,
+        maxLines: 1,
+        id: `cb_foot_${Math.round(y)}`,
+      });
+    }
+  }
+
+  function drawKpiCompareCards(ctx, x, y, w, h, {
+    left = {},
+    right = {},
+    vsLabel = 'VS',
+    progress = 1,
+    footnote = '',
+    style = defaultStyle,
+  } = {}) {
+    const st = style || defaultStyle;
+    const p = clamp01(progress);
+    if (p <= 0.01) return;
+
+    const gap = 64;
+    const cardW = Math.floor((w - gap) / 2);
+    const showFootnote = Boolean(footnote && h >= 280);
+    const cardH = showFootnote ? h - 48 : h;
+    const leftP = easeOutQuart(clamp01(p / 0.62));
+    const rightP = easeOutQuart(clamp01((p - 0.16) / 0.68));
+    const cols = [
+      { x: x - Math.round((1 - leftP) * 28), data: left, highlight: false, a: leftP, tag: 'l' },
+      { x: x + cardW + gap + Math.round((1 - rightP) * 28), data: right, highlight: true, a: rightP, tag: 'r' },
+    ];
+    const compactCard = cardH < 380;
+
+    cols.forEach(({ x: cx, data, highlight, a, tag }) => {
+      if (a <= 0.02) return;
+      drawGlassCard(ctx, cx, y, cardW, cardH, { highlight, accentTop: highlight && cardH >= 200, alpha: a, style: st });
+      const padX = compactCard ? 28 : 38;
+      const innerW = cardW - padX * 2;
+      ctx.save();
+      ctx.globalAlpha *= a;
+
+      if (data.icon && cardH >= 180) {
+        drawMinimalIcon(ctx, data.icon, cx + cardW - padX - 22, y + (compactCard ? 42 : 58), compactCard ? 30 : 38, { color: highlight ? st.accent : st.muted, style: st });
+      }
+      if (data.tag) {
+        drawWrappedText(ctx, String(data.tag), cx + padX, y + (compactCard ? 22 : 40), innerW - 56, {
+          fontSize: compactCard ? 18 : 21,
+          weight: 700,
+          family: 'mono',
+          color: highlight ? st.accent : st.muted,
+          maxLines: 1,
+          id: `kc_${tag}_tag`,
+        });
+      }
+      if (data.title) {
+        drawWrappedText(ctx, String(data.title), cx + padX, y + (compactCard ? 48 : 76), innerW - 56, {
+          fontSize: compactCard ? 28 : 38,
+          weight: 800,
+          family: 'sans',
+          color: st.ink,
+          maxLines: 1,
+          id: `kc_${tag}_title`,
+        });
+      }
+      const metSize = compactCard ? clamp(Math.round(cardH * 0.16), 36, 56) : 72;
+      const metY = y + (compactCard ? 94 : 148);
+      if (data.metric !== undefined && data.metric !== '') {
+        drawWrappedText(ctx, String(data.metric), cx + padX, metY, innerW, {
+          fontSize: metSize,
+          weight: 800,
+          family: 'mono',
+          color: highlight ? st.accent : st.ink,
+          maxLines: 1,
+          id: `kc_${tag}_met`,
+        });
+      }
+      const subY = metY + metSize + 10;
+      if (data.metricSub && subY + 26 <= y + cardH - 12) {
+        drawWrappedText(ctx, String(data.metricSub), cx + padX, subY, innerW, {
+          fontSize: compactCard ? 18 : 22,
+          weight: 600,
+          family: 'sans',
+          color: st.muted,
+          maxLines: 1,
+          id: `kc_${tag}_sub`,
+        });
+      }
+
+      const points = Array.isArray(data.points) ? data.points.slice(0, 4) : [];
+      const divY = Math.max(subY + 34, y + (compactCard ? Math.round(cardH * 0.56) : 286));
+      if (points.length && divY + 42 <= y + cardH - 12) {
+        const inkRgb = parseRgbTriplet(st.ink, st.isLight ? '28,25,23' : '248,250,252');
+        ctx.fillStyle = `rgba(${inkRgb},0.10)`;
+        ctx.fillRect(cx + padX, divY, innerW, 1);
+
+        const availPtsH = (y + cardH - 16) - (divY + 18);
+        const rowGap = clamp(Math.floor(availPtsH / Math.max(1, points.length)), 34, 68);
+        points.forEach((pt, idx) => {
+          const py = divY + (compactCard ? 14 : 26) + idx * rowGap;
+          if (py + 26 > y + cardH - 10) return;
+          if (typeof pt === 'object' && pt !== null) {
+            drawWrappedText(ctx, String(pt.label || ''), cx + padX, py, innerW * 0.56, {
+              fontSize: 25,
+              weight: 500,
+              family: 'sans',
+              color: st.muted,
+              maxLines: 1,
+              id: `kc_${tag}_pl_${idx}`,
+            });
+            drawWrappedText(ctx, String(pt.value || ''), cx + cardW - padX, py, innerW * 0.42, {
+              fontSize: 26,
+              weight: 700,
+              family: 'mono',
+              color: highlight ? st.accent : st.ink,
+              align: 'right',
+              maxLines: 1,
+              id: `kc_${tag}_pv_${idx}`,
+            });
+          } else {
+            ctx.fillStyle = highlight ? st.accent : st.muted;
+            ctx.beginPath();
+            ctx.arc(cx + padX + 8, py + 14, 4.5, 0, Math.PI * 2);
+            ctx.fill();
+            drawWrappedText(ctx, String(pt), cx + padX + 24, py, innerW - 24, {
+              fontSize: 24,
+              weight: 500,
+              family: 'sans',
+              color: st.ink,
+              maxLines: 1,
+              id: `kc_${tag}_pt_${idx}`,
+            });
+          }
+        });
+      }
+      ctx.restore();
+    });
+
+    // Center VS badge
+    const vsP = spring(clamp01((p - 0.14) / 0.45));
+    if (vsP > 0.05 && vsLabel) {
+      const vcx = x + w / 2;
+      const vcy = y + cardH / 2;
+      ctx.save();
+      ctx.translate(vcx, vcy);
+      ctx.scale(vsP, vsP);
+      ctx.fillStyle = st.accent;
+      ctx.beginPath();
+      ctx.arc(0, 0, 34, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = st.isLight ? '#FBF8F1' : '#0B1221';
+      ctx.lineWidth = 5;
+      ctx.stroke();
+      drawWrappedText(ctx, String(vsLabel), 0, -13, 60, {
+        fontSize: 24,
+        weight: 800,
+        family: 'mono',
+        color: st.isLight ? '#FFFFFF' : '#0B1221',
+        align: 'center',
+        maxLines: 1,
+        id: 'kc_vs',
+      });
+      ctx.restore();
+    }
+
+    if (showFootnote) {
+      drawWrappedText(ctx, footnote, x + w / 2, y + h - 32, w, {
+        fontSize: 20,
+        weight: 500,
+        family: 'sans',
+        color: st.muted,
+        align: 'center',
+        maxLines: 1,
+        id: `kc_foot_${Math.round(y)}`,
+      });
+    }
+  }
+
+  function drawDataBars(ctx, x, y, w, h, items = [], {
+    title = '',
+    orientation = 'horizontal',
+    unit = '',
+    progress = 1,
+    footnote = '',
+    style = defaultStyle,
+  } = {}) {
+    const st = style || defaultStyle;
+    const list = Array.isArray(items) ? items.slice(0, 6) : [];
+    if (!list.length) return;
+    const p = clamp01(progress);
+    if (p <= 0.01) return;
+
+    drawGlassCard(ctx, x, y, w, h, { alpha: clamp01(p * 1.5), style: st });
+    const padX = 44;
+    const innerW = w - padX * 2;
+    const accentRgb = parseRgbTriplet(st.accent, st.isLight ? '220,38,38' : '245,158,11');
+    const inkRgb = parseRgbTriplet(st.ink, st.isLight ? '28,25,23' : '248,250,252');
+    const maxVal = Math.max(0.001, ...list.map((it) => Number(it.value) || 0));
+
+    let contentTop = y + 32;
+    if (title) {
+      drawWrappedText(ctx, title, x + padX, contentTop, innerW, {
+        fontSize: 32,
+        weight: 700,
+        family: 'sans',
+        color: st.ink,
+        maxLines: 1,
+        id: `db_title_${Math.round(y)}`,
+      });
+      contentTop += 62;
+    }
+    const contentBottom = footnote ? y + h - 56 : y + h - 34;
+    const contentH = Math.max(120, contentBottom - contentTop);
+
+    if (orientation === 'vertical') {
+      const colGap = 28;
+      const barW = Math.min(120, Math.floor((innerW - colGap * (list.length - 1)) / list.length));
+      const totalUsedW = barW * list.length + colGap * (list.length - 1);
+      const startX = x + padX + Math.round((innerW - totalUsedW) / 2);
+      const baselineY = contentBottom - 44;
+      const maxBarH = contentH - 102;
+
+      ctx.save();
+      ctx.strokeStyle = `rgba(${inkRgb},0.16)`;
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.moveTo(x + padX, baselineY);
+      ctx.lineTo(x + w - padX, baselineY);
+      ctx.stroke();
+      ctx.restore();
+
+      list.forEach((it, idx) => {
+        const bp = easeOutExpo(clamp01((p - idx * 0.09) / 0.56));
+        const val = Number(it.value) || 0;
+        const bh = Math.max(8, Math.round(maxBarH * (val / maxVal) * bp));
+        const bx = startX + idx * (barW + colGap);
+        const by = baselineY - bh;
+
+        ctx.save();
+        if (it.highlight) {
+          const grad = ctx.createLinearGradient(0, by, 0, baselineY);
+          grad.addColorStop(0, st.accent);
+          grad.addColorStop(1, `rgba(${accentRgb},0.42)`);
+          ctx.fillStyle = grad;
+        } else {
+          ctx.fillStyle = st.isLight ? 'rgba(87,83,78,0.55)' : 'rgba(148,163,184,0.42)';
+        }
+        drawRoundedRect(ctx, bx, by, barW, bh, 12);
+        ctx.fill();
+        ctx.restore();
+
+        const shown = it.display || `${(val * bp).toFixed(val % 1 ? 1 : 0)}${unit}`;
+        drawWrappedText(ctx, shown, bx + barW / 2, by - 36, barW + 24, {
+          fontSize: 24,
+          weight: 800,
+          family: 'mono',
+          color: it.highlight ? st.accent : st.ink,
+          align: 'center',
+          maxLines: 1,
+          id: `dbv_v_${idx}`,
+        });
+        drawWrappedText(ctx, String(it.label || ''), bx + barW / 2, baselineY + 12, barW + 22, {
+          fontSize: 22,
+          weight: 600,
+          family: 'sans',
+          color: it.highlight ? st.ink : st.muted,
+          align: 'center',
+          maxLines: 1,
+          id: `dbv_l_${idx}`,
+        });
+      });
+    } else {
+      const rowH = Math.floor(contentH / list.length);
+      const barH = clamp(Math.round(rowH * 0.36), 20, 32);
+      list.forEach((it, idx) => {
+        const bp = easeOutExpo(clamp01((p - idx * 0.09) / 0.56));
+        const val = Number(it.value) || 0;
+        const ry = contentTop + idx * rowH;
+        const ratio = clamp((val / maxVal) * bp, 0.02, 1);
+
+        drawWrappedText(ctx, String(it.label || `指标${idx + 1}`), x + padX, ry, innerW * 0.62, {
+          fontSize: 25,
+          weight: it.highlight ? 700 : 600,
+          family: 'sans',
+          color: it.highlight ? st.accent : st.ink,
+          maxLines: 1,
+          id: `dbh_l_${idx}`,
+        });
+        const shown = it.display || `${(val * bp).toFixed(val % 1 ? 1 : 0)}${unit}`;
+        drawWrappedText(ctx, shown, x + w - padX, ry, innerW * 0.34, {
+          fontSize: 26,
+          weight: 800,
+          family: 'mono',
+          color: it.highlight ? st.accent : st.muted,
+          align: 'right',
+          maxLines: 1,
+          id: `dbh_v_${idx}`,
+        });
+
+        const ty = ry + 36;
+        ctx.save();
+        ctx.fillStyle = st.isLight ? 'rgba(28,25,23,0.08)' : 'rgba(255,255,255,0.08)';
+        drawRoundedRect(ctx, x + padX, ty, innerW, barH, barH / 2);
+        ctx.fill();
+        ctx.fillStyle = it.highlight ? st.accent : (st.isLight ? '#78716C' : '#64748B');
+        drawRoundedRect(ctx, x + padX, ty, Math.max(barH, Math.round(innerW * ratio)), barH, barH / 2);
+        ctx.fill();
+        ctx.restore();
+      });
+    }
+
+    if (footnote && h >= 240) {
+      drawWrappedText(ctx, footnote, x + padX, y + h - 38, innerW, {
+        fontSize: 20,
+        weight: 500,
+        family: 'sans',
+        color: st.muted,
+        maxLines: 1,
+        id: `db_foot_${Math.round(y)}`,
+      });
+    }
+  }
+
+  function drawEditorialChart(ctx, x, y, w, h, seriesOrPoints = [], {
+    title = '',
+    labels = [],
+    unit = '',
+    areaFill = true,
+    showEndpoints = true,
+    annotation = null,
+    progress = 1,
+    footnote = '',
+    style = defaultStyle,
+  } = {}) {
+    const st = style || defaultStyle;
+    const p = clamp01(progress);
+    if (p <= 0.01) return;
+
+    const seriesList = Array.isArray(seriesOrPoints) && seriesOrPoints.length > 0 && typeof seriesOrPoints[0] === 'object' && Array.isArray(seriesOrPoints[0].values)
+      ? seriesOrPoints.slice(0, 2)
+      : [{ name: '', values: Array.isArray(seriesOrPoints) && seriesOrPoints.length >= 2 ? seriesOrPoints.map(Number) : [10, 8, 6.2, 4.9, 4.1], highlight: true }];
+
+    const allVals = seriesList.flatMap((s) => s.values.map(Number).filter(Number.isFinite));
+    if (!allVals.length) return;
+    const minV = Math.min(...allVals);
+    const maxV = Math.max(minV + 0.5, ...allVals);
+    const padRange = (maxV - minV) * 0.16;
+    const yLo = minV - padRange * 0.4;
+    const yHi = maxV + padRange;
+
+    drawGlassCard(ctx, x, y, w, h, { alpha: clamp01(p * 1.5), style: st });
+
+    const padX = 56;
+    const innerW = w - padX * 2;
+    const inkRgb = parseRgbTriplet(st.ink, st.isLight ? '28,25,23' : '248,250,252');
+    const accentRgb = parseRgbTriplet(st.accent, st.isLight ? '220,38,38' : '245,158,11');
+
+    let plotTop = y + 36;
+    if (title) {
+      drawWrappedText(ctx, title, x + padX, plotTop, innerW * 0.65, {
+        fontSize: 32,
+        weight: 700,
+        family: 'sans',
+        color: st.ink,
+        maxLines: 1,
+        id: `ec_title_${Math.round(y)}`,
+      });
+      if (seriesList.length > 1) {
+        let legX = x + w - padX;
+        for (let i = seriesList.length - 1; i >= 0; i--) {
+          const s = seriesList[i];
+          const col = s.highlight ? st.accent : (st.isLight ? '#57534E' : '#94A3B8');
+          const lbl = String(s.name || `曲线${i + 1}`);
+          ctx.font = font(21, 600, 'sans');
+          const lw = Math.ceil(ctx.measureText(lbl).width);
+          legX -= lw;
+          drawWrappedText(ctx, lbl, legX, plotTop + 6, lw + 16, {
+            fontSize: 21,
+            weight: 600,
+            family: 'sans',
+            color: col,
+            maxLines: 1,
+            id: `ec_leg_${i}`,
+          });
+          ctx.fillStyle = col;
+          drawRoundedRect(ctx, legX - 24, plotTop + 14, 16, 6, 3);
+          ctx.fill();
+          legX -= 46;
+        }
+      }
+      plotTop += 70;
+    }
+
+    const plotBottom = footnote ? y + h - 98 : y + h - 68;
+    const plotLeft = x + padX + 58;
+    const plotW = w - padX * 2 - 110;
+    const plotH = Math.max(150, plotBottom - plotTop);
+
+    // Subtle horizontal grid & Y ticks
+    ctx.save();
+    for (let g = 0; g <= 3; g++) {
+      const ratio = g / 3;
+      const gy = Math.round(plotTop + plotH * ratio);
+      ctx.strokeStyle = `rgba(${inkRgb},${g === 3 ? '0.20' : '0.09'})`;
+      ctx.lineWidth = g === 3 ? 1.5 : 1;
+      ctx.beginPath();
+      ctx.moveTo(plotLeft, gy + 0.5);
+      ctx.lineTo(plotLeft + plotW, gy + 0.5);
+      ctx.stroke();
+
+      const tickVal = yHi - (yHi - yLo) * ratio;
+      const tickStr = `${tickVal.toFixed(Math.abs(tickVal) < 10 ? 1 : 0)}`;
+      drawWrappedText(ctx, tickStr, plotLeft - 14, gy - 12, 54, {
+        fontSize: 19,
+        weight: 600,
+        family: 'mono',
+        color: st.muted,
+        align: 'right',
+        maxLines: 1,
+        id: `ec_yt_${g}`,
+      });
+    }
+    ctx.restore();
+
+    const maxLen = Math.max(...seriesList.map((s) => s.values.length));
+    const mapX = (i) => plotLeft + (maxLen <= 1 ? plotW / 2 : (plotW * i) / (maxLen - 1));
+    const mapY = (v) => plotTop + plotH - ((v - yLo) / (yHi - yLo)) * plotH;
+
+    // X-axis labels
+    if (Array.isArray(labels) && labels.length) {
+      labels.slice(0, maxLen).forEach((lbl, i) => {
+        drawWrappedText(ctx, String(lbl), mapX(i), plotBottom + 14, 150, {
+          fontSize: 21,
+          weight: 600,
+          family: 'mono',
+          color: st.muted,
+          align: 'center',
+          maxLines: 1,
+          id: `ec_xl_${i}`,
+        });
+      });
+    }
+
+    seriesList.forEach((s, sIdx) => {
+      const vals = s.values.map(Number);
+      const pts = vals.map((v, i) => ({ x: mapX(i), y: mapY(v), v }));
+      if (pts.length < 2) return;
+      const isHi = s.highlight !== false && (sIdx === seriesList.length - 1 || s.highlight === true);
+      const strokeCol = isHi ? st.accent : (st.isLight ? '#78716C' : '#94A3B8');
+      const totalSegs = pts.length - 1;
+      const drawFloat = easeOutCubic(p) * totalSegs;
+
+      const drawn = [pts[0]];
+      for (let i = 0; i < totalSegs; i++) {
+        const sp = clamp01(drawFloat - i);
+        if (sp <= 0) break;
+        drawn.push({
+          x: lerp(pts[i].x, pts[i + 1].x, sp),
+          y: lerp(pts[i].y, pts[i + 1].y, sp),
+          v: lerp(pts[i].v, pts[i + 1].v, sp),
+        });
+      }
+
+      if (areaFill && isHi && drawn.length >= 2) {
+        const aGrad = ctx.createLinearGradient(0, plotTop, 0, plotBottom);
+        aGrad.addColorStop(0, `rgba(${accentRgb},${st.isLight ? '0.20' : '0.28'})`);
+        aGrad.addColorStop(1, `rgba(${accentRgb},0.0)`);
+        ctx.save();
+        ctx.fillStyle = aGrad;
+        ctx.beginPath();
+        ctx.moveTo(drawn[0].x, plotBottom);
+        drawn.forEach((pt) => ctx.lineTo(pt.x, pt.y));
+        ctx.lineTo(drawn[drawn.length - 1].x, plotBottom);
+        ctx.closePath();
+        ctx.fill();
+        ctx.restore();
+      }
+
+      ctx.save();
+      ctx.strokeStyle = strokeCol;
+      ctx.lineWidth = isHi ? 5 : 3.2;
+      ctx.lineJoin = 'round';
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(drawn[0].x, drawn[0].y);
+      for (let i = 1; i < drawn.length; i++) ctx.lineTo(drawn[i].x, drawn[i].y);
+      ctx.stroke();
+
+      const last = drawn[drawn.length - 1];
+      ctx.fillStyle = st.isLight ? '#FBF8F1' : '#0B1221';
+      ctx.strokeStyle = strokeCol;
+      ctx.lineWidth = 4;
+      ctx.beginPath();
+      ctx.arc(last.x, last.y, 9, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.restore();
+
+      if (showEndpoints && p > 0.3) {
+        const endLabel = `${last.v.toFixed(Math.abs(last.v) < 10 ? 1 : 0)}${unit}`;
+        drawWrappedText(ctx, endLabel, last.x + 18, last.y - 14, 120, {
+          fontSize: 23,
+          weight: 800,
+          family: 'mono',
+          color: strokeCol,
+          maxLines: 1,
+          id: `ec_ev_${sIdx}`,
+        });
+      }
+
+      // Optional inflection annotation on the primary highlighted series
+      if (isHi && annotation && Number.isInteger(annotation.index) && annotation.index >= 0 && annotation.index < pts.length) {
+        const target = pts[annotation.index];
+        const ap = clamp01((drawFloat - annotation.index + 0.3) / 0.6);
+        if (ap > 0.05 && annotation.text) {
+          ctx.save();
+          ctx.globalAlpha *= ap;
+          ctx.strokeStyle = st.accent;
+          ctx.lineWidth = 2;
+          ctx.setLineDash([5, 5]);
+          ctx.beginPath();
+          ctx.moveTo(target.x, target.y - 12);
+          ctx.lineTo(target.x, target.y - 46);
+          ctx.stroke();
+          ctx.setLineDash([]);
+          const boxW = Math.min(260, Math.max(120, String(annotation.text).length * 22 + 28));
+          const bx = clamp(target.x - boxW / 2, plotLeft, plotLeft + plotW - boxW);
+          const by = Math.max(plotTop + 4, target.y - 84);
+          ctx.fillStyle = st.isLight ? 'rgba(255,253,248,0.96)' : 'rgba(15,23,42,0.92)';
+          ctx.strokeStyle = st.accent;
+          ctx.lineWidth = 1.6;
+          drawRoundedRect(ctx, bx, by, boxW, 38, 10);
+          ctx.fill();
+          ctx.stroke();
+          drawWrappedText(ctx, String(annotation.text), bx + boxW / 2, by + 7, boxW - 18, {
+            fontSize: 20,
+            weight: 700,
+            family: 'sans',
+            color: st.accent,
+            align: 'center',
+            maxLines: 1,
+            id: `ec_ann_${sIdx}`,
+          });
+          ctx.restore();
+        }
+      }
+    });
+
+    if (footnote && h >= 240) {
+      drawWrappedText(ctx, footnote, x + padX, y + h - 38, innerW, {
+        fontSize: 20,
+        weight: 500,
+        family: 'sans',
+        color: st.muted,
+        maxLines: 1,
+        id: `ec_foot_${Math.round(y)}`,
+      });
+    }
+  }
+
+  function drawArchFlow(ctx, x, y, w, h, nodes = [], edges = [], {
+    title = '',
+    activeIndex = -1,
+    progress = 1,
+    t = 0,
+    footnote = '',
+    style = defaultStyle,
+  } = {}) {
+    const st = style || defaultStyle;
+    const list = Array.isArray(nodes) ? nodes.slice(0, 5) : [];
+    if (!list.length) return;
+    const p = clamp01(progress);
+    if (p <= 0.01) return;
+
+    drawGlassCard(ctx, x, y, w, h, { alpha: clamp01(p * 1.4), style: st });
+    const padX = 48;
+    const innerW = w - padX * 2;
+    let topY = y + 32;
+    if (title) {
+      drawWrappedText(ctx, title, x + padX, topY, innerW, {
+        fontSize: 32,
+        weight: 700,
+        family: 'sans',
+        color: st.ink,
+        maxLines: 1,
+        id: `af_title_${Math.round(y)}`,
+      });
+      topY += 68;
+    }
+
+    const gap = Math.max(46, Math.round(innerW * 0.045));
+    const nodeW = Math.floor((innerW - gap * (list.length - 1)) / list.length);
+    const nodeH = clamp(Math.round((h - 190) * 0.72), 160, 230);
+    const nodeY = topY + Math.round(((footnote ? y + h - 56 : y + h - 36) - topY - nodeH) / 2);
+    const centers = [];
+
+    list.forEach((n, i) => {
+      const np = spring(clamp01((p - i * 0.12) / 0.5));
+      const nx = x + padX + i * (nodeW + gap);
+      const isActive = activeIndex === i || Boolean(n.highlight);
+      centers.push({ x: nx, y: nodeY, w: nodeW, h: nodeH, cx: nx + nodeW / 2, cy: nodeY + nodeH / 2 });
+      if (np <= 0.04) return;
+      ctx.save();
+      ctx.globalAlpha *= clamp01(np * 1.3);
+      drawGlassCard(ctx, nx, nodeY + Math.round((1 - np) * 18), nodeW, nodeH, {
+        radius: 18,
+        highlight: isActive,
+        accentTop: isActive,
+        style: st,
+      });
+      drawMinimalIcon(ctx, n.icon || 'cpu', nx + nodeW / 2, nodeY + 58 + Math.round((1 - np) * 18), 34, {
+        color: isActive ? st.accent : st.ink,
+        style: st,
+      });
+      drawWrappedText(ctx, String(n.title || `节点${i + 1}`), nx + nodeW / 2, nodeY + 96 + Math.round((1 - np) * 18), nodeW - 24, {
+        fontSize: 25,
+        weight: 700,
+        family: 'sans',
+        color: isActive ? st.accent : st.ink,
+        align: 'center',
+        maxLines: 1,
+        id: `af_nt_${i}`,
+      });
+      if (n.sub) {
+        drawWrappedText(ctx, String(n.sub), nx + nodeW / 2, nodeY + 136 + Math.round((1 - np) * 18), nodeW - 24, {
+          fontSize: 19,
+          weight: 500,
+          family: 'mono',
+          color: st.muted,
+          align: 'center',
+          maxLines: 2,
+          id: `af_ns_${i}`,
+        });
+      }
+      ctx.restore();
+    });
+
+    const linkPairs = Array.isArray(edges) && edges.length
+      ? edges
+      : list.slice(0, -1).map((_, i) => ({ from: i, to: i + 1 }));
+    linkPairs.forEach((e, idx) => {
+      const a = centers[e.from];
+      const b = centers[e.to];
+      if (!a || !b || p < 0.28 + idx * 0.08) return;
+      const x1 = a.x + a.w + 4;
+      const y1 = a.cy;
+      const x2 = b.x - 4;
+      const y2 = b.cy;
+      drawArrow(ctx, x1, y1, x2, y2, { color: st.accent, width: 3.5, headSize: 12, dashed: [8, 6], dashOffset: -t * 36 });
+      const pulse = (t * 0.9 + idx * 0.37) % 1;
+      ctx.save();
+      ctx.fillStyle = st.accent;
+      ctx.beginPath();
+      ctx.arc(lerp(x1, x2, pulse), lerp(y1, y2, pulse), 5.5, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    });
+
+    if (footnote && h >= 240) {
+      drawWrappedText(ctx, footnote, x + padX, y + h - 38, innerW, {
+        fontSize: 20,
+        weight: 500,
+        family: 'sans',
+        color: st.muted,
+        maxLines: 1,
+        id: `af_foot_${Math.round(y)}`,
+      });
+    }
+  }
+
+  function drawKeyPointList(ctx, x, y, w, h, items = [], {
+    title = '',
+    activeIndex = -1,
+    progress = 1,
+    footnote = '',
+    style = defaultStyle,
+  } = {}) {
+    const st = style || defaultStyle;
+    const list = Array.isArray(items) ? items.slice(0, 5) : [];
+    if (!list.length) return;
+    const p = clamp01(progress);
+    if (p <= 0.01) return;
+
+    drawGlassCard(ctx, x, y, w, h, { alpha: clamp01(p * 1.4), style: st });
+    const padX = 48;
+    const innerW = w - padX * 2;
+    let topY = y + 34;
+    if (title) {
+      drawWrappedText(ctx, title, x + padX, topY, innerW, {
+        fontSize: 34,
+        weight: 800,
+        family: 'sans',
+        color: st.ink,
+        maxLines: 1,
+        id: `kp_title_${Math.round(y)}`,
+      });
+      topY += 68;
+    }
+
+    const availH = (footnote ? y + h - 56 : y + h - 30) - topY;
+    const rowH = Math.floor(availH / list.length);
+    const inkRgb = parseRgbTriplet(st.ink, st.isLight ? '28,25,23' : '248,250,252');
+
+    list.forEach((it, idx) => {
+      const rp = easeOutQuart(clamp01((p - idx * 0.14) / 0.55));
+      if (rp <= 0.02) return;
+      const ry = topY + idx * rowH + Math.round((1 - rp) * 16);
+      const isActive = activeIndex === idx;
+      ctx.save();
+      ctx.globalAlpha *= rp;
+      if (idx > 0) {
+        ctx.fillStyle = `rgba(${inkRgb},0.08)`;
+        ctx.fillRect(x + padX, ry - 10, innerW, 1);
+      }
+      ctx.fillStyle = isActive ? st.accent : (st.isLight ? 'rgba(28,25,23,0.10)' : 'rgba(255,255,255,0.10)');
+      drawRoundedRect(ctx, x + padX, ry + 6, 46, 46, 12);
+      ctx.fill();
+      drawWrappedText(ctx, String(idx + 1).padStart(2, '0'), x + padX + 23, ry + 16, 40, {
+        fontSize: 22,
+        weight: 800,
+        family: 'mono',
+        color: isActive ? (st.isLight ? '#FFFFFF' : '#0B1221') : st.accent,
+        align: 'center',
+        maxLines: 1,
+        id: `kp_num_${idx}`,
+      });
+      const itemTitle = typeof it === 'string' ? it : String(it.title || '');
+      const itemSub = typeof it === 'object' && it !== null ? String(it.sub || '') : '';
+      drawWrappedText(ctx, itemTitle, x + padX + 68, ry + 4, innerW - 72, {
+        fontSize: 29,
+        weight: 700,
+        family: 'sans',
+        color: isActive ? st.accent : st.ink,
+        maxLines: 1,
+        id: `kp_t_${idx}`,
+      });
+      if (itemSub) {
+        drawWrappedText(ctx, itemSub, x + padX + 68, ry + 42, innerW - 72, {
+          fontSize: 22,
+          weight: 500,
+          family: 'sans',
+          color: st.muted,
+          maxLines: 1,
+          id: `kp_s_${idx}`,
+        });
+      }
+      ctx.restore();
+    });
+
+    if (footnote && h >= 240) {
+      drawWrappedText(ctx, footnote, x + padX, y + h - 38, innerW, {
+        fontSize: 20,
+        weight: 500,
+        family: 'sans',
+        color: st.muted,
+        maxLines: 1,
+        id: `kp_foot_${Math.round(y)}`,
+      });
+    }
+  }
+
   return Object.freeze({
     W,
     H,
@@ -1930,6 +3265,17 @@ export function createLib({
     drawCinemaCaption,
     drawCinemaSubtitle,
     drawSubtitleOverlay,
+    drawEditorialGrid,
+    drawGlassCard,
+    drawMinimalIcon,
+    drawSourceBadge,
+    drawBigMetric,
+    drawCostBreakdownBar,
+    drawKpiCompareCards,
+    drawDataBars,
+    drawEditorialChart,
+    drawArchFlow,
+    drawKeyPointList,
     setHideSubtitles,
     isHideSubtitles,
     ...(createCanvas ? { createCanvas: safeCreateCanvas } : {}),

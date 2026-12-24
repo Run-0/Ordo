@@ -270,13 +270,16 @@ public class VideoRepository {
     }
 
     public void insertProject(Map<String, Object> p) {
+        Object fbObj = p.get("factBundle");
+        String factBundleJson = fbObj instanceof Map<?, ?> m ? toJson(m) : "{}";
         jdbcTemplate.update(
                 """
                 INSERT INTO video_projects (
                     id, user_id, item_id, title, topic, reference_text, knowledge_mode,
                     style_id, audio_mode, burn_subtitles, target_fps, aspect_ratio,
-                    world_preset, tts_provider, voice_id, bgm_id, bgm_bpm, bgm_beat_offset_ms, status
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'DRAFT')
+                    world_preset, tts_provider, voice_id, bgm_id, bgm_bpm, bgm_beat_offset_ms,
+                    fact_bundle_json, status
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?::jsonb, 'DRAFT')
                 """,
                 p.get("id"),
                 p.get("userId"),
@@ -295,7 +298,8 @@ public class VideoRepository {
                 p.get("voiceId"),
                 p.get("bgmId"),
                 p.get("bgmBpm"),
-                p.get("bgmBeatOffsetMs")
+                p.get("bgmBeatOffsetMs"),
+                factBundleJson
         );
     }
 

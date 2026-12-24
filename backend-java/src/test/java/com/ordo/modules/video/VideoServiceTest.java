@@ -975,7 +975,7 @@ class VideoServiceTest {
         com.ordo.guard.AiConcurrencyLockService mockLock = mock(com.ordo.guard.AiConcurrencyLockService.class);
         com.ordo.guard.AiConcurrencyLockService.LockHandle fakeHandle =
                 new com.ordo.guard.AiConcurrencyLockService.LockHandle(1L, 1001L, "tok-batch", "2026-12-23T00:00:00Z");
-        when(mockLock.tryAcquire(eq(1L), anyString(), anyLong())).thenReturn(fakeHandle);
+        when(mockLock.tryAcquire(eq(1L), anyString(), eq("video"), anyLong(), anyMap())).thenReturn(fakeHandle);
 
         service.setConnectionService(mockConn);
         service.setLockService(mockLock);
@@ -1013,11 +1013,163 @@ class VideoServiceTest {
             assertThat(res.get("generatedCount")).isEqualTo(3);
             assertThat(maxObserved.get()).isEqualTo(2);
             // Outer Redisson lock acquired ONCE for the whole batch and released cleanly!
-            verify(mockLock, org.mockito.Mockito.times(1)).tryAcquire(eq(1L), anyString(), eq(1200L));
+            verify(mockLock, org.mockito.Mockito.times(1)).tryAcquire(eq(1L), anyString(), eq("video"), eq(1200L), anyMap());
             verify(mockLock, org.mockito.Mockito.times(1)).release(fakeHandle);
         } finally {
             service.setConnectionService(null);
             service.setLockService(null);
         }
+    }
+
+    @Test
+    void findActiveJobIsTenantIsolatedAndRegistersLockCancelHook() throws Exception {
+        Map<String, Object> proj = new LinkedHashMap<>();
+        proj.put("id", "vproj_hook");
+        proj.put("aspectRatio", "16:9");
+        proj.put("worldPreset", "nocturne");
+        proj.put("styleId", "style_builtin_paper");
+        proj.put("sampleApproved", true);
+        proj.put("audioMode", "cinema_sfx");
+        proj.put("burnSubtitles", true);
+        proj.put("factBundle", Map.of("propLibrary", Map.of("code", "export default {};")));
+
+        Map<String, Object> s1 = new LinkedHashMap<>();
+        s1.put("id", "vsc_hook_1");
+        s1.put("projectId", "vproj_hook");
+        s1.put("sceneOrder", 1);
+        s1.put("codeContent", "");
+        s1.put("durationSec", 10.0);
+        s1.put("status", "TIMING_READY");
+
+        Map<String, Object> s2 = new LinkedHashMap<>(s1);
+        s2.put("id", "vsc_hook_2");
+        s2.put("sceneOrder", 2);
+
+        when(repository.findProject(1L, "vproj_hook")).thenReturn(Optional.of(proj));
+        when(repository.listScenes(1L, "vproj_hook")).thenReturn(List.of(s1, s2));
+        when(repository.findScene(1L, "vsc_hook_1")).thenReturn(Optional.of(s1));
+        when(repository.findScene(1L, "vsc_hook_2")).thenReturn(Optional.of(s2));
+        when(repository.findStyleAccessible(1L, "style_builtin_paper")).thenReturn(Optional.of(Map.of(
+                "id", "style_builtin_paper",
+                "slug", "paper",
+                "compiledStyleMarkdown", "# paper",
+                "meta", Map.of()
+        )));
+
+        com.ordo.modules.connection.service.ConnectionService mockConn = mock(com.ordo.modules.connection.service.ConnectionService.class);
+        when(mockConn.resolveActiveLlmConfig(1L)).thenReturn(
+                new com.ordo.modules.connection.service.ConnectionService.ResolvedLlmConfig(
+                        "openai", "OpenAI", "https://api.example.com/v1", "gpt-4o-mini", "sk-test"
+                )
+        );
+        com.ordo.guard.AiConcurrencyLockService mockLock = mock(com.ordo.guard.AiConcurrencyLockService.class);
+        com.ordo.guard.AiConcurrencyLockService.LockHandle fakeHandle =
+                new com.ordo.guard.AiConcurrencyLockService.LockHandle(1L, 1002L, "tok-hook", "2026-12-24T00:00:00Z");
+        java.util.concurrent.atomic.AtomicReference<Runnable> cancelHookRef = new java.util.concurrent.atomic.AtomicReference<>();
+        when(mockLock.tryAcquire(eq(1L), anyString(), eq("video"), eq(1200L), anyMap())).thenReturn(fakeHandle);
+        org.mockito.Mockito.doAnswer(inv -> {
+            cancelHookRef.set(inv.getArgument(1));
+            return null;
+        }).when(mockLock).registerCancelHook(eq(fakeHandle), any(Runnable.class));
+
+        service.setConnectionService(mockConn);
+        service.setLockService(mockLock);
+
+        java.util.concurrent.CountDownLatch entered = new java.util.concurrent.CountDownLatch(1);
+        java.util.concurrent.CountDownLatch interrupted = new java.util.concurrent.CountDownLatch(1);
+        when(pythonVideoClient.generateSceneCode(anyMap(), anyString())).thenAnswer(inv -> {
+            entered.countDown();
+            try {
+                Thread.sleep(10_000L);
+            } catch (InterruptedException ie) {
+                interrupted.countDown();
+                Thread.currentThread().interrupt();
+            }
+            return Map.of("code", "export default {}", "status", "CODE_READY", "qcReport", Map.of());
+        });
+
+        try {
+            Map<String, Object> started = service.generateAllScenes(1L, "vproj_hook", Map.of("useLlm", true, "async", true));
+            String jobId = String.valueOf(started.get("jobId"));
+            when(repository.findJob(1L, jobId)).thenReturn(Optional.of(Map.of(
+                    "id", jobId,
+                    "userId", 1L,
+                    "projectId", "vproj_hook",
+                    "sceneId", "",
+                    "jobType", "GENERATE_ALL",
+                    "status", "RUNNING",
+                    "progress", 15,
+                    "createdAt", "2026-12-24T04:00:00Z"
+            )));
+
+            assertThat(entered.await(3, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
+            assertThat(cancelHookRef.get()).isNotNull();
+
+            // Owner sees active job with Chinese taskLabel
+            Map<String, Object> ownerActive = service.findActiveJob(1L);
+            assertThat(ownerActive.get("ok")).isEqualTo(true);
+            Map<String, Object> activeJob = (Map<String, Object>) ownerActive.get("activeJob");
+            assertThat(activeJob).isNotNull();
+            assertThat(activeJob.get("id")).isEqualTo(jobId);
+            assertThat(activeJob.get("taskLabel")).isEqualTo("视频全片并发生成");
+
+            // Another tenant cannot see user 1's job
+            Map<String, Object> otherActive = service.findActiveJob(2L);
+            assertThat(otherActive.get("ok")).isEqualTo(true);
+            assertThat(otherActive.get("activeJob")).isNull();
+
+            // Triggering the lock's cancel hook stops the video job cleanly without recursion
+            cancelHookRef.get().run();
+            assertThat(interrupted.await(3, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
+            assertThat(service.findActiveJob(1L).get("activeJob")).isNull();
+        } finally {
+            service.setConnectionService(null);
+            service.setLockService(null);
+        }
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void createAndGenerateSkipsAutoPropLibraryByDefaultAndForwardsContentTrack() {
+        Map<String, Object> proj = new LinkedHashMap<>();
+        proj.put("id", "vproj_mg");
+        proj.put("topic", "9.9元咖啡怎么赚钱");
+        proj.put("knowledgeMode", "NONE");
+        proj.put("aspectRatio", "16:9");
+        proj.put("worldPreset", "nocturne");
+        proj.put("styleId", "style_builtin_swiss");
+        proj.put("audioMode", "cinema_sfx");
+        proj.put("burnSubtitles", true);
+        proj.put("factBundle", Map.of("contentTrack", "business_data"));
+
+        Map<String, Object> sc = new LinkedHashMap<>();
+        sc.put("id", "vsc_mg_1");
+        sc.put("projectId", "vproj_mg");
+        sc.put("sceneOrder", 1);
+        sc.put("codeContent", "");
+        sc.put("durationSec", 18.0);
+        sc.put("status", "TIMING_READY");
+
+        when(repository.findProject(1L, "vproj_mg")).thenReturn(Optional.of(proj));
+        when(repository.listScenes(1L, "vproj_mg")).thenReturn(List.of(sc));
+        when(repository.findScene(1L, "vsc_mg_1")).thenReturn(Optional.of(sc));
+        when(repository.findStyleAccessible(1L, "style_builtin_swiss")).thenReturn(Optional.of(Map.of(
+                "id", "style_builtin_swiss",
+                "slug", "ordo-swiss-cinema",
+                "compiledStyleMarkdown", "# spec",
+                "meta", Map.of()
+        )));
+        when(pythonVideoClient.generateSceneCode(anyMap(), anyString())).thenReturn(Map.of(
+                "code", "export default { render(){} }",
+                "status", "CODE_READY",
+                "qcReport", Map.of("passed", true)
+        ));
+
+        service.regenerateSceneCode(1L, "vsc_mg_1", Map.of("useLlm", false));
+
+        verify(pythonVideoClient, org.mockito.Mockito.never()).generatePropLibrary(anyMap(), anyString());
+        org.mockito.ArgumentCaptor<Map<String, Object>> cap = org.mockito.ArgumentCaptor.forClass(Map.class);
+        verify(pythonVideoClient).generateSceneCode(cap.capture(), anyString());
+        assertThat(cap.getValue().get("contentTrack")).isEqualTo("business_data");
     }
 }

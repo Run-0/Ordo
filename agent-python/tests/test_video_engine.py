@@ -416,9 +416,10 @@ def test_v3_16x9_cinema_concepts_storyboard_blind_vlm_and_sfx_mux(tmp_path: Path
     assert c_body["worldPreset"] == "nocturne"
     assert len(c_body["conceptMetaphors"]) >= 1
 
-    # 2. Static PPT gate catches forbidden terms & micro-cuts
+    # 2. Static pacing gate catches short micro-cuts (motion graphics cards/charts are now allowed!)
     bad_errs = validate_cinema_storyboard([{"durationSec": 4.0, "subtitles": [{"text": "灰色框与卡片"}], "visualStage": "柱状图卡"}])
-    assert len(bad_errs) >= 2
+    assert len(bad_errs) == 2
+    assert validate_cinema_storyboard([{"durationSec": 14.0, "subtitles": [{"text": "售价 9.9"}, {"text": "净利 0.4"}], "visualStage": "成本拆解卡片与柱状图"}]) == []
 
     # 3. Node 1B 16:9 cinema storyboard + 6 sampleTimes
     sb = run_storyboard_pipeline(
@@ -628,6 +629,117 @@ def test_batch1_json_extract_byte_budget_skip_concepts_and_infra_error(tmp_path:
         )
     assert exc_infra.value.status_code == 503
     assert exc_infra.value.code == "RENDER_WORKER_UNAVAILABLE"
+
+
+def test_motion_graphics_business_data_coffee_concepts_and_templates():
+    import json
+    from app.video.workflows.scene_templates import generate_deterministic_cinema_16x9_code
+    from app.video.workflows.storyboard_graph import run_concepts_pipeline, run_storyboard_pipeline
+
+    concepts = run_concepts_pipeline(
+        topic="9.9元咖啡怎么赚钱",
+        knowledge_mode="NONE",
+        content_track="business_data",
+    )
+    assert concepts["worldPreset"] == "nocturne"
+    assert len(concepts["conceptMetaphors"]) == 3
+    assert "行业测算示意" in json.dumps(concepts, ensure_ascii=False)
+
+    sb = run_storyboard_pipeline(
+        topic="9.9元咖啡怎么赚钱",
+        knowledge_mode="NONE",
+        content_track="business_data",
+        aspect_ratio="16:9",
+        world_preset=concepts["worldPreset"],
+        concept_metaphors=concepts["conceptMetaphors"],
+        visual_bible=concepts["visualBible"],
+        scene_count=3,
+    )
+    assert len(sb["scenes"]) == 3
+    assert sb["scenes"][0]["drawMode"] == "cost_breakdown"
+    assert sb["scenes"][1]["drawMode"] == "compare_cards"
+    assert sb["scenes"][2]["drawMode"] == "trend_chart"
+
+    c0 = generate_deterministic_cinema_16x9_code(scene=sb["scenes"][0], style_meta={}, scene_index=0, content_track="business_data")
+    c1 = generate_deterministic_cinema_16x9_code(scene=sb["scenes"][1], style_meta={}, scene_index=1, content_track="business_data")
+    c2 = generate_deterministic_cinema_16x9_code(scene=sb["scenes"][2], style_meta={}, scene_index=2, content_track="business_data")
+    c_tech = generate_deterministic_cinema_16x9_code(scene=sb["scenes"][0], style_meta={}, scene_index=0, content_track="tech_architecture")
+    c_think = generate_deterministic_cinema_16x9_code(scene=sb["scenes"][0], style_meta={}, scene_index=0, content_track="thinking_cards")
+
+    assert "drawCostBreakdownBar" in c0 and "drawBigMetric" in c0 and "drawSourceBadge" in c0
+    assert "drawKpiCompareCards" in c1
+    assert "drawEditorialChart" in c2
+    assert "drawArchFlow" in c_tech
+    assert "drawKeyPointList" in c_think
+
+
+def test_layout_fix_instruction_unlocks_reposition_and_normal_edit_stays_locked(monkeypatch, tmp_path: Path):
+    from app.llm.client import LlmChatResult, LlmConfig
+    from app.video.workflows.scene_code_graph import generate_scene_code_with_qc
+
+    captured_prompts: list[str] = []
+
+    async def fake_chat_stream(self, messages, *, on_delta=None, task_label="AI", max_output_tokens=None, temperature=None):
+        captured_prompts.append(messages[0]["content"] + "\n" + messages[1]["content"])
+        return LlmChatResult(
+            content="```js\nexport default { render(ctx, t, d, lib) {} };\n```",
+            finish_reason="stop",
+            usage={"prompt_tokens": 50, "completion_tokens": 20, "total_tokens": 70},
+            estimated_cny=0.001,
+            request_id="req-lf",
+            provider="OpenAI",
+            model="gpt-4o-mini",
+            latency_ms=5,
+        )
+
+    class FakeRenderClient:
+        def run_qc(self, **kwargs):
+            p = tmp_path / "cs.png"
+            p.write_bytes(b"png")
+            return {
+                "qcReport": {"passed": True, "issues": [], "warnings": []},
+                "sfxEvents": [],
+                "keyframes": [],
+                "contactSheetPath": str(p),
+                "blindContactSheetPath": str(p),
+                "previewClipPath": "",
+            }
+
+    monkeypatch.setattr("app.llm.client.AsyncLlmClient.chat_stream", fake_chat_stream)
+    llm_cfg = LlmConfig(
+        provider_id="OpenAI",
+        provider_name="Mock",
+        base_url="https://api.example.com/v1",
+        model="gpt-4o-mini",
+        api_key="sk-test",
+        check_balance=False,
+    )
+    base_scene = {"sceneOrder": 1, "keyword": "成本", "durationSec": 14.0, "subtitles": []}
+    existing = "export default { render(ctx, t, d, lib) { lib.drawGlassCard(ctx, 100, 100, 1700, 700); } };"
+
+    # 1. Overlap / layout defect -> unlocks repositioning and anti-nesting guidance
+    generate_scene_code_with_qc(
+        scene=base_scene,
+        existing_code=existing,
+        instruction="t=10.10s 时文字「¥0.5」与「毛利率」发生重叠",
+        work_dir=tmp_path / "w1",
+        llm_config=llm_cfg,
+        render_client=FakeRenderClient(),
+    )
+    assert "布局硬伤修复授权" in captured_prompts[-1]
+    assert "禁止卡片套娃" in captured_prompts[-1]
+
+    # 2. Normal copy tweak -> keeps strict partial edit lock
+    generate_scene_code_with_qc(
+        scene=base_scene,
+        existing_code=existing,
+        instruction="把标题文案改成更口语一点",
+        work_dir=tmp_path / "w2",
+        llm_config=llm_cfg,
+        render_client=FakeRenderClient(),
+    )
+    assert "局部精修模式铁律" in captured_prompts[-1]
+    assert "布局硬伤修复授权" not in captured_prompts[-1]
 
 
 def test_batch3_narrated_template_no_kb_copy_and_silent_sfx_skip(tmp_path: Path, monkeypatch):
@@ -1337,7 +1449,7 @@ def test_concepts_regenerate_avoids_previous_honors_preset_and_preserves_locked_
     assert len(captured) == 1
     # Hardcoded "白瓷碗与双色磁针" anchor must be gone from system prompt
     assert "白瓷碗与双色磁针" not in captured[0]["sys"]
-    assert "重新构思防重复铁律" in captured[0]["sys"]
+    assert "重新规划防重复铁律" in captured[0]["sys"]
     assert "不要磁针和白瓷碗" in captured[0]["user"]
     assert "avoidMetaphors" in captured[0]["user"]
     assert "lockedMetaphors" in captured[0]["user"]

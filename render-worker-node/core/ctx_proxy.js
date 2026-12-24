@@ -41,6 +41,18 @@ function parseFontSize(fontStr) {
   return m ? Number(m[1]) : 32;
 }
 
+const CJK_FALLBACK_RE = /(?:Noto Sans SC|Noto Serif SC|Microsoft YaHei|SimHei)/i;
+export function ensureCjkFontFallback(fontValue) {
+  if (typeof fontValue !== 'string') return fontValue;
+  const trimmed = fontValue.trim().replace(/;+$/, '');
+  if (!trimmed || CJK_FALLBACK_RE.test(trimmed)) return fontValue;
+  // Insert "Noto Sans SC" before trailing generic family when present so CJK glyphs never render as tofu boxes
+  if (/\b(?:monospace|sans-serif|serif)\s*$/i.test(trimmed)) {
+    return trimmed.replace(/(\b(?:monospace|sans-serif|serif)\s*)$/i, '"Noto Sans SC", $1');
+  }
+  return `${trimmed}, "Noto Sans SC"`;
+}
+
 export function wrapContextForTextCapture(realCtx, onRecordBox) {
   const recordRawDraw = (method, text, x, y, maxWidth) => {
     const clean = String(text ?? '').trim();
@@ -101,6 +113,10 @@ export function wrapContextForTextCapture(realCtx, onRecordBox) {
       return typeof val === 'function' ? val.bind(target) : val;
     },
     set(target, prop, value) {
+      if (prop === 'font' && typeof value === 'string') {
+        target[prop] = ensureCjkFontFallback(value);
+        return true;
+      }
       target[prop] = value;
       return true;
     },

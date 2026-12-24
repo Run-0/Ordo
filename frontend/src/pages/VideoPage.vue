@@ -133,8 +133,8 @@
       <div class="vp-create-card ios-card">
         <div class="vp-create-head">
           <div class="vp-create-title-row">
-            <h2 class="vp-create-title">{{ wb.l('新建 16:9 代码短片', 'New 16:9 Code Film') }}</h2>
-            <span class="vp-pill">1920×1080 · 无旁白字幕</span>
+            <h2 class="vp-create-title">{{ wb.l('新建 16:9 信息动效短片', 'New 16:9 Motion Graphics') }}</h2>
+            <span class="vp-pill">1920×1080 · 排版 + 图表 + 动效</span>
           </div>
           <div class="vp-create-head-actions">
             <n-select
@@ -158,25 +158,45 @@
         </div>
 
         <div class="vp-create-grid">
-          <!-- 左：选题与正文 -->
+          <!-- 左：模板选择、选题与正文 -->
           <div class="vp-col-main">
+            <div class="vp-field">
+              <label>内容模板</label>
+              <div id="video-track-picker" class="vp-track-grid" role="radiogroup" aria-label="内容模板">
+                <button
+                  v-for="opt in contentTrackOptions"
+                  :key="opt.value"
+                  type="button"
+                  role="radio"
+                  :aria-checked="createForm.contentTrack === opt.value"
+                  class="vp-track-card"
+                  :class="{ active: createForm.contentTrack === opt.value }"
+                  :disabled="busy"
+                  @click="createForm.contentTrack = opt.value"
+                >
+                  <strong>{{ opt.label }}</strong>
+                  <span>{{ opt.desc }}</span>
+                </button>
+              </div>
+            </div>
+
             <div class="vp-field">
               <label for="video-topic-input">视频选题</label>
               <n-input
                 v-model:value="createForm.topic"
                 :input-props="{ id: 'video-topic-input', maxlength: 200 }"
-                placeholder="如：为什么随机叠加反而长出钟形曲线？"
+                :placeholder="activeTrackPlaceholder"
                 :disabled="busy"
               />
             </div>
 
             <div class="vp-field vp-field-grow">
-              <label>参考正文（选填）</label>
+              <label>参考正文或数据（选填）</label>
               <n-input
                 v-model:value="createForm.referenceText"
                 type="textarea"
-                :autosize="{ minRows: 7, maxRows: 12 }"
-                placeholder="粘贴提纲、核心机制段落或数据"
+                :autosize="{ minRows: 6, maxRows: 11 }"
+                placeholder="粘贴提纲、关键数据或成本项；留空时将按『行业测算示意』生成演示数据"
                 :disabled="busy"
               />
             </div>
@@ -266,7 +286,7 @@
                 :disabled="!canCreateProject || busy"
                 @click="createAndFindConcepts"
               >
-                第一步：找日常具象形象
+                第一步：规划论点与图表
               </n-button>
               <n-button
                 id="video-quick-storyboard-btn"
@@ -277,7 +297,7 @@
                 :disabled="!canCreateProject || busy"
                 @click="createAndGenerateStoryboard"
               >
-                跳过形象确认，直接生成分镜
+                跳过规划确认，直接生成分镜
               </n-button>
             </div>
           </div>
@@ -296,7 +316,7 @@
             @click="studioStep = 'concepts'"
           >
             <span v-if="conceptMetaphorsDraft.length > 0 && studioStep !== 'concepts'" class="vp-step-dot" aria-hidden="true" />
-            <span>找具象形象</span>
+            <span>论点与图表</span>
           </button>
           <button
             type="button"
@@ -335,19 +355,22 @@
       <div v-if="isLandscapeCinema && (studioStep === 'concepts' || scenes.length === 0)" class="vp-concepts-panel ios-card">
         <div class="vp-concepts-head">
           <div>
-            <h2 class="vp-create-title">{{ activeProject.title || activeProject.topic }}</h2>
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+              <h2 class="vp-create-title">{{ activeProject.title || activeProject.topic }}</h2>
+              <span class="vp-pill">{{ activeProjectTrackLabel }}</span>
+            </div>
             <p v-if="conceptsMeta.oneLineThesis" class="vp-thesis-line">{{ conceptsMeta.oneLineThesis }}</p>
           </div>
           <div class="vp-concepts-actions">
             <n-select
               v-model:value="conceptsWorldPreset"
               size="small"
-              style="width: 176px;"
+              style="width: 196px;"
               :options="worldPresetOptions"
               :disabled="busy"
             />
             <n-button id="video-regen-concepts-btn" size="small" secondary :loading="busyAction === 'concepts'" :disabled="busy" @click="runGenerateConcepts">
-              重新找形象
+              重新规划
             </n-button>
             <n-button size="small" secondary :loading="busyAction === 'save_concepts'" :disabled="busy" @click="runSaveConcepts">
               保存修改
@@ -360,7 +383,7 @@
               :disabled="busy"
               @click="confirmConceptsAndStoryboard"
             >
-              确认形象，生成连续分镜 →
+              确认规划，生成连续分镜 →
             </n-button>
           </div>
         </div>
@@ -372,7 +395,7 @@
             size="small"
             clearable
             :disabled="busy"
-            placeholder="可选：告诉 AI 想要什么新脑洞（如「不要磁针，换成厨房/机械/日常排队类比」）；留空点「重新找形象」也会自动避开前几版"
+            placeholder="可选：告诉 AI 重点拆解方向（如「重点对比传统店与快取店的面积和人效差」）；留空点「重新规划」也会切换视角"
             @keyup.enter="runGenerateConcepts"
           />
           <span v-if="lockedConceptCount > 0" class="vp-concepts-lock-pill">
@@ -381,7 +404,7 @@
         </div>
 
         <div v-if="conceptHistoryList.length > 0" id="video-concepts-history-bar" class="vp-concepts-history-bar">
-          <span class="vp-concepts-history-label">形象方案版本：</span>
+          <span class="vp-concepts-history-label">规划版本：</span>
           <span class="vp-concepts-ver-pill active">当前 v{{ currentConceptVersion }}</span>
           <button
             v-for="(hist, hIdx) in conceptHistoryList"
@@ -401,11 +424,11 @@
 
         <div class="vp-concepts-bible-row">
           <div class="vp-field">
-            <label>视觉圣经（贯通全片的核心道具与演进主线）</label>
+            <label>全片视觉基调与数据口径</label>
             <n-input v-model:value="conceptsVisualBible" type="textarea" :autosize="{ minRows: 2, maxRows: 4 }" size="small" />
           </div>
           <div v-if="conceptsMeta.ahaMoment" class="vp-aha-box">
-            <strong>「哦——」核心揭晓瞬间：</strong>{{ conceptsMeta.ahaMoment }}
+            <strong>核心反转 / 关键结论：</strong>{{ conceptsMeta.ahaMoment }}
           </div>
         </div>
 
@@ -432,23 +455,23 @@
               </div>
             </div>
             <div class="vp-field">
-              <label>抽象概念</label>
-              <n-input v-model:value="item.concept" size="small" placeholder="要讲的核心概念" />
+              <label>核心拆解维度</label>
+              <n-input v-model:value="item.concept" size="small" placeholder="本段要讲清楚的论点" />
             </div>
             <div class="vp-field">
-              <label>日常具象物体（禁止卡片/方块）</label>
-              <n-input v-model:value="item.everydayMetaphor" size="small" placeholder="如：7 层高尔顿钉板与 200 颗滚落钢珠" />
+              <label>推荐视觉模块</label>
+              <n-input v-model:value="item.everydayMetaphor" size="small" placeholder="如：大数字滚动 + 横向成本拆解条 / 双栏对比卡" />
             </div>
             <div class="vp-field">
-              <label>视觉结构特征</label>
-              <n-input v-model:value="item.visualAnchor" size="small" placeholder="玻璃漏斗、金属菱形钉阵、量筒" />
+              <label>数据与结构清单</label>
+              <n-input v-model:value="item.visualAnchor" size="small" placeholder="咖啡豆 ¥1.8、房租人工 ¥3.5、净利 ¥0.4（行业测算示意）" />
             </div>
             <div class="vp-field">
-              <label>外行秒懂原因</label>
+              <label>观众看懂的反转点</label>
               <n-input v-model:value="item.whyItClicks" type="textarea" :autosize="{ minRows: 2, maxRows: 3 }" size="small" />
             </div>
           </article>
-          <button type="button" class="vp-metaphor-add" :disabled="busy" @click="addMetaphor">+ 添加具象概念</button>
+          <button type="button" class="vp-metaphor-add" :disabled="busy" @click="addMetaphor">+ 添加信息模块</button>
         </div>
       </div>
 
@@ -1424,8 +1447,8 @@
             </template>
           </div>
 
-          <!-- 右栏：本片专属可动道具库 -->
-          <div v-if="activeProject && isLandscapeCinema" id="video-props-card" class="vp-settings-col vp-props-col">
+          <!-- 右栏：历史项目已生成的专属道具库（新信息动效项目默认使用确定性组件库，不再自动生成手绘道具） -->
+          <div v-if="activeProject && isLandscapeCinema && activePropLibrary.ready" id="video-props-card" class="vp-settings-col vp-props-col">
             <div class="vp-budget-row">
               <div>
                 <div class="vp-budget-title">本片专属可动道具库</div>
@@ -1743,6 +1766,7 @@ const styleFileInputRef = ref(null);
 
 const useKnowledgeBase = ref(false);
 const createForm = reactive({
+  contentTrack: 'business_data',
   topic: '',
   referenceText: '',
   styleId: '',
@@ -1792,9 +1816,21 @@ const audioModeOptions = [
   { label: '纯音乐 BPM 踩点', value: 'beat_sync' },
   { label: 'AI 口播旁白', value: 'narrated' },
 ];
+const contentTrackOptions = [
+  { label: '商业与数据对比', value: 'business_data', desc: '大数字 · 瀑布拆解 · 对比卡', placeholder: '如：9.9 元咖啡到底怎么赚钱？' },
+  { label: '技术与原理拆解', value: 'tech_architecture', desc: '架构流 · 数据包 · 延迟曲线', placeholder: '如：Redis 缓存击穿是怎么发生的？' },
+  { label: '思维模型与干货', value: 'thinking_cards', desc: '大字排版 · 编号清单 · 对照', placeholder: '如：费曼学习法三步走' },
+];
+const activeTrackPlaceholder = computed(() => (
+  contentTrackOptions.find((o) => o.value === createForm.contentTrack)?.placeholder || '输入视频选题'
+));
+const activeProjectTrackLabel = computed(() => {
+  const tr = String(activeProject.value?.factBundle?.contentTrack || 'business_data').toLowerCase();
+  return contentTrackOptions.find((o) => o.value === tr)?.label || '商业与数据对比';
+});
 const worldPresetOptions = [
-  { label: '夜曲 · 深空机制（推荐科普）', value: 'nocturne' },
-  { label: '寓言 · 暖纸舞台（推荐人文）', value: 'fable' },
+  { label: '深空金融终端风（默认）', value: 'nocturne' },
+  { label: '经济学人暖纸杂志风', value: 'fable' },
 ];
 const beatCountOptions = [
   { label: '4 拍', value: 4 },
@@ -1956,7 +1992,7 @@ function isCancelledError(err) {
   return Boolean(err?.cancelled || err?.code === 'USER_CANCELLED');
 }
 
-function beginSyncVideoProgress(message) {
+function beginSyncVideoProgress(message, meta = {}) {
   videoAbortController = new AbortController();
   jobProgress.active = true;
   jobProgress.percent = 0;
@@ -1964,6 +2000,14 @@ function beginSyncVideoProgress(message) {
   jobProgress.jobId = '';
   jobProgress.indeterminate = true;
   jobProgress.cancelling = false;
+  props.wb.registerVideoTask?.({
+    label: meta.label || '视频制作任务',
+    jobId: '',
+    projectId: meta.projectId !== undefined ? meta.projectId : (activeProjectId.value || ''),
+    sceneId: meta.sceneId || '',
+    startedAt: meta.startedAt || Date.now(),
+    onCancel: stopActiveVideoTask,
+  });
   return videoAbortController.signal;
 }
 
@@ -1975,6 +2019,7 @@ function endVideoProgress() {
   jobProgress.indeterminate = false;
   jobProgress.cancelling = false;
   videoAbortController = null;
+  props.wb.clearVideoTask?.();
 }
 
 async function stopActiveVideoTask() {
@@ -2369,11 +2414,12 @@ function formatSceneStatus(st) {
 async function bootstrapVideoStudio() {
   if (props.wb.authRequired?.value) return;
   try {
-    const [stRes, bgmRes, projRes, voiceRes] = await Promise.all([
+    const [stRes, bgmRes, projRes, voiceRes, activeRes] = await Promise.all([
       props.wb.request('/api/video/styles').catch(() => ({ styles: [], knowledgeSourceCount: 0 })),
       props.wb.request('/api/video/bgm').catch(() => ({ tracks: [] })),
       props.wb.request('/api/video/projects').catch(() => ({ projects: [], knowledgeSourceCount: 0 })),
       props.wb.request('/api/tts/voices').catch(() => ({ voices: [] })),
+      props.wb.request('/api/video/jobs/active').catch(() => ({ activeJob: null })),
     ]);
     styles.value = stRes.styles || [];
     knowledgeSourceCount.value = Number(stRes.knowledgeSourceCount ?? projRes.knowledgeSourceCount ?? 0);
@@ -2382,8 +2428,57 @@ async function bootstrapVideoStudio() {
     if (Array.isArray(voiceRes.voices) && voiceRes.voices.length) {
       voices.value = voiceRes.voices;
     }
+    if (activeRes?.activeJob?.id) {
+      void resumeRecoveredVideoJob(activeRes.activeJob, { focusTarget: false });
+    }
   } catch (err) {
     errorMsg.value = err.message;
+  }
+}
+
+async function resumeRecoveredVideoJob(activeJob, { focusTarget = false } = {}) {
+  const jobId = String(activeJob?.id || '').trim();
+  if (!jobId) return;
+  if (jobProgress.active && jobProgress.jobId === jobId) return;
+
+  const projectId = String(activeJob.projectId || '').trim();
+  const sceneId = String(activeJob.sceneId || '').trim();
+  const taskLabel = String(activeJob.taskLabel || '视频制作任务').trim();
+  const parsedStart = activeJob.createdAt ? Date.parse(activeJob.createdAt) : NaN;
+  const startedAt = Number.isFinite(parsedStart) ? parsedStart : Date.now();
+
+  if (projectId && (focusTarget || !activeProjectId.value)) {
+    await loadProjectDetail(projectId, { preserveError: true, targetSceneId: sceneId });
+  }
+
+  let succeeded = false;
+  try {
+    await awaitVideoJob(jobId, `${taskLabel}进行中…`, {
+      label: taskLabel,
+      projectId,
+      sceneId,
+      startedAt,
+      recovered: true,
+    });
+    succeeded = true;
+    props.wb.notify?.({ type: 'success', title: `${taskLabel}已完成，已为你同步最新结果` });
+  } catch (err) {
+    if (isCancelledError(err)) {
+      props.wb.notify?.({ type: 'info', title: '已停止生成，原有画面已保留' });
+    } else {
+      errorMsg.value = err.message;
+    }
+  } finally {
+    endVideoProgress();
+    try {
+      const projRes = await props.wb.request('/api/video/projects').catch(() => null);
+      if (projRes?.projects) projects.value = projRes.projects;
+      if (projectId && activeProjectId.value === projectId) {
+        await loadProjectDetail(projectId, { preserveError: !succeeded, targetSceneId: sceneId });
+      }
+    } catch {
+      // ignore refresh error
+    }
   }
 }
 
@@ -2501,7 +2596,7 @@ function removeMetaphor(idx) {
   conceptMetaphorsDraft.value.splice(idx, 1);
 }
 
-async function loadProjectDetail(projectId, { preserveError = false } = {}) {
+async function loadProjectDetail(projectId, { preserveError = false, targetSceneId = '' } = {}) {
   if (!projectId) return;
   if (!preserveError) errorMsg.value = '';
   try {
@@ -2510,7 +2605,8 @@ async function loadProjectDetail(projectId, { preserveError = false } = {}) {
     activeProject.value = data.project;
     syncConceptsFromProject(data.project);
     scenes.value = data.scenes || [];
-    activeSceneId.value = scenes.value[0]?.id || '';
+    const matchedTarget = targetSceneId && scenes.value.some((s) => s.id === targetSceneId);
+    activeSceneId.value = matchedTarget ? targetSceneId : (scenes.value[0]?.id || '');
     exportFps.value = data.project?.targetFps === 30 ? 30 : 60;
     const hasFullVideo = Boolean(data.project?.outputVideoUrl || data.project?.previewVideoUrl);
     if (scenes.value.length === 0) {
@@ -2522,7 +2618,10 @@ async function loadProjectDetail(projectId, { preserveError = false } = {}) {
     } else {
       studioStep.value = 'storyboard';
     }
-    previewTab.value = hasFullVideo ? 'full' : 'scene';
+    if (matchedTarget && (studioStep.value === 'concepts' || studioStep.value === 'storyboard')) {
+      studioStep.value = 'sample';
+    }
+    previewTab.value = (matchedTarget || !hasFullVideo) ? 'scene' : 'full';
   } catch (err) {
     errorMsg.value = err.message;
   }
@@ -2542,6 +2641,7 @@ async function createBaseProject() {
       burnSubtitles: createForm.audioMode === 'narrated' ? createForm.burnSubtitles : false,
       targetFps: exportFps.value,
       aspectRatio: '16:9',
+      contentTrack: createForm.contentTrack,
       worldPreset: 'nocturne',
       bgmId: createForm.bgmId || '',
       bgmBpm: createForm.bgmBpm,
@@ -2566,7 +2666,10 @@ async function createAndFindConcepts() {
     scenes.value = [];
     studioStep.value = 'concepts';
 
-    const signal = beginSyncVideoProgress('正在调用模型寻找日常具象形象…');
+    const signal = beginSyncVideoProgress('正在调用模型寻找日常具象形象…', {
+      label: '视频具象概念策划',
+      projectId: proj.id,
+    });
     const res = await props.wb.request(`/api/video/projects/${proj.id}/concepts`, {
       method: 'POST',
       body: { knowledgeMode: proj.knowledgeMode },
@@ -2609,7 +2712,11 @@ async function runGenerateConcepts() {
     const signal = beginSyncVideoProgress(
       lockedCards.length > 0
         ? `正在保留 ${lockedCards.length} 张锁定卡片，为其换一套全新具象形象…`
-        : '正在避开历史方案，重新构思全新日常具象形象…'
+        : '正在避开历史方案，重新构思全新日常具象形象…',
+      {
+        label: '视频具象概念策划',
+        projectId: activeProject.value.id,
+      }
     );
     const res = await props.wb.request(`/api/video/projects/${activeProject.value.id}/concepts`, {
       method: 'POST',
@@ -2698,7 +2805,10 @@ async function confirmConceptsAndStoryboard() {
         conceptMetaphors: conceptMetaphorsDraft.value,
       },
     });
-    const signal = beginSyncVideoProgress('正在调用模型策划连续段落分镜…');
+    const signal = beginSyncVideoProgress('正在调用模型策划连续段落分镜…', {
+      label: '视频分镜策划',
+      projectId: activeProject.value.id,
+    });
     const sb = await props.wb.request(`/api/video/projects/${activeProject.value.id}/storyboard`, {
       method: 'POST',
       body: {
@@ -2751,7 +2861,10 @@ async function createAndGenerateStoryboard() {
     scenes.value = [];
     studioStep.value = 'concepts';
 
-    const signal = beginSyncVideoProgress('正在调用模型策划分镜剧本…');
+    const signal = beginSyncVideoProgress('正在调用模型策划分镜剧本…', {
+      label: '视频分镜策划',
+      projectId: proj.id,
+    });
     const sb = await props.wb.request(`/api/video/projects/${proj.id}/storyboard`, {
       method: 'POST',
       body: {
@@ -2802,7 +2915,10 @@ async function handleStoryboardAction() {
   errorMsg.value = '';
   busyAction.value = 'storyboard';
   try {
-    const signal = beginSyncVideoProgress('正在重新策划分镜剧本…');
+    const signal = beginSyncVideoProgress('正在重新策划分镜剧本…', {
+      label: '视频分镜策划',
+      projectId: activeProject.value.id,
+    });
     const sb = await props.wb.request(`/api/video/projects/${activeProject.value.id}/storyboard`, {
       method: 'POST',
       body: {
@@ -2940,7 +3056,12 @@ async function runRegenerateSceneCode(preserveExistingCode = true, instructionOv
         res.jobId,
         preserveExistingCode && ins
           ? '正在局部微调代码、质检并生成 30fps 预览…'
-          : '正在生成本段代码、6 帧拼图与 30fps 预览…'
+          : '正在生成本段代码、6 帧拼图与 30fps 预览…',
+        {
+          label: preserveExistingCode && ins ? '视频单段代码精修' : '视频单段代码生成',
+          projectId,
+          sceneId,
+        }
       );
       await loadProjectDetail(projectId, { preserveError: false });
       activeSceneId.value = sceneId;
@@ -2991,7 +3112,11 @@ async function runPreviewSceneOnly(previewFps = 30) {
   clearErrorState();
   busyAction.value = 'preview_only';
   try {
-    const signal = beginSyncVideoProgress(`正在 0 Token 重渲 ${previewFps}fps 预览片…`);
+    const signal = beginSyncVideoProgress(`正在 0 Token 重渲 ${previewFps}fps 预览片…`, {
+      label: '视频预览重渲染',
+      projectId: activeProject.value?.id || '',
+      sceneId,
+    });
     const res = await props.wb.request(`/api/video/scenes/${sceneId}/preview-only`, {
       method: 'POST',
       body: { previewFps },
@@ -3042,7 +3167,10 @@ async function runRegenerateProjectProps() {
     if (res.async && res.jobId) {
       settingsDrawerOpen.value = false;
       propSheetModalOpen.value = false;
-      const jobOut = await awaitVideoJob(res.jobId, '正在精绘本片专属矢量道具并智能同步到视频…');
+      const jobOut = await awaitVideoJob(res.jobId, '正在精绘本片专属矢量道具并智能同步到视频…', {
+        label: '视频本片专属道具生成',
+        projectId,
+      });
       payload = jobOut || {};
     }
     succeeded = true;
@@ -3101,7 +3229,10 @@ async function runSyncPropsToScenes(sceneIdsOverride = null) {
       },
     });
     if (res.async && res.jobId) {
-      await awaitVideoJob(res.jobId, `正在为 ${targetIds.length} 个旧段落接入新道具并重绘预览…`);
+      await awaitVideoJob(res.jobId, `正在为 ${targetIds.length} 个旧段落接入新道具并重绘预览…`, {
+        label: '视频道具同步重绘',
+        projectId,
+      });
     }
     succeeded = true;
     propSyncUnlinkedScenes.value = [];
@@ -3174,7 +3305,11 @@ async function runVlmRefineScene(focusOverride = null) {
     });
     let finalRes = res;
     if (res.async && res.jobId) {
-      finalRes = (await awaitVideoJob(res.jobId, 'VLM 正在审阅 6 帧无字幕拼图并定点精修造型与构图…')) || res;
+      finalRes = (await awaitVideoJob(res.jobId, 'VLM 正在审阅 6 帧无字幕拼图并定点精修造型与构图…', {
+        label: '视频VLM看图精修',
+        projectId,
+        sceneId,
+      })) || res;
       await loadProjectDetail(projectId, { preserveError: false });
       activeSceneId.value = sceneId;
     } else if (res.scene) {
@@ -3288,7 +3423,7 @@ async function runDeleteSceneVersion(target = 'history', historyIndex = 0) {
   }
 }
 
-async function awaitVideoJob(jobId, fallbackMsg = '任务执行中…') {
+async function awaitVideoJob(jobId, fallbackMsg = '任务执行中…', meta = {}) {
   videoAbortController = new AbortController();
   const signal = videoAbortController.signal;
   jobProgress.active = true;
@@ -3297,6 +3432,15 @@ async function awaitVideoJob(jobId, fallbackMsg = '任务执行中…') {
   jobProgress.jobId = jobId;
   jobProgress.indeterminate = false;
   jobProgress.cancelling = false;
+  props.wb.registerVideoTask?.({
+    label: meta.label || '视频制作任务',
+    jobId,
+    projectId: meta.projectId !== undefined ? meta.projectId : (activeProjectId.value || ''),
+    sceneId: meta.sceneId || '',
+    startedAt: meta.startedAt || Date.now(),
+    recovered: Boolean(meta.recovered),
+    onCancel: stopActiveVideoTask,
+  });
 
   let terminalStatus = '';
   let terminalError = '';
@@ -3391,7 +3535,11 @@ async function runGenerateFirstSample() {
       body: { sampleOnly: true, force: false, async: true, ...buildVlmBodyFields() },
     });
     if (res.async && res.jobId) {
-      await awaitVideoJob(res.jobId, '正在生成第 1 段 30 秒样片代码、6 帧拼图与预览…');
+      await awaitVideoJob(res.jobId, '正在生成第 1 段 30 秒样片代码、6 帧拼图与预览…', {
+        label: '视频首段样片生成',
+        projectId,
+        sceneId: scenes.value[0]?.id || '',
+      });
     }
     succeeded = true;
   } catch (err) {
@@ -3441,7 +3589,10 @@ async function runGenerateAllScenes() {
       body: { force: false, async: true, ...buildVlmBodyFields() },
     });
     if (res.async && res.jobId) {
-      await awaitVideoJob(res.jobId, '正在生成剩余段落并无损瞬拼整片预览…');
+      await awaitVideoJob(res.jobId, '正在生成剩余段落并无损瞬拼整片预览…', {
+        label: '视频全片并发生成',
+        projectId,
+      });
     } else if (Array.isArray(res.scenes)) {
       scenes.value = res.scenes;
     }
@@ -3548,7 +3699,10 @@ async function runRenderProject(fpsOverride) {
       body: { fps: targetFps, async: true, ...buildVlmBodyFields() },
     });
     if (res.async && res.jobId) {
-      await awaitVideoJob(res.jobId, `正在导出 ${targetFps}fps MP4 成片…`);
+      await awaitVideoJob(res.jobId, `正在导出 ${targetFps}fps MP4 成片…`, {
+        label: '视频成片导出',
+        projectId: activeProject.value.id,
+      });
     }
     await loadProjectDetail(activeProject.value.id);
     previewTab.value = 'full';
@@ -3652,7 +3806,10 @@ async function runImportStyle() {
   errorMsg.value = '';
   busyAction.value = 'compile_style';
   try {
-    const signal = beginSyncVideoProgress('正在调用模型编译自定义风格…');
+    const signal = beginSyncVideoProgress('正在调用模型编译自定义风格…', {
+      label: '视频风格编译',
+      projectId: activeProjectId.value || '',
+    });
     const res = await props.wb.request('/api/video/styles/import', {
       method: 'POST',
       body: {
@@ -3723,6 +3880,46 @@ async function useImportedStyle() {
   styleModalOpen.value = false;
 }
 
+watch(() => props.wb.videoReturnRequest?.value, async (req) => {
+  if (!req) return;
+  if (req.projectId && activeProjectId.value !== req.projectId) {
+    await loadProjectDetail(req.projectId, { preserveError: true, targetSceneId: req.sceneId || '' });
+  } else if (req.sceneId && activeSceneId.value !== req.sceneId && scenes.value.some((s) => s.id === req.sceneId)) {
+    activeSceneId.value = req.sceneId;
+    if (studioStep.value === 'concepts' || studioStep.value === 'storyboard') {
+      studioStep.value = 'sample';
+    }
+    previewTab.value = 'scene';
+  }
+  if (req.jobId && !jobProgress.active) {
+    try {
+      const snap = await props.wb.request(`/api/video/jobs/${encodeURIComponent(req.jobId)}`);
+      const job = snap?.job;
+      if (job && !['DONE', 'FAILED', 'CANCELLED'].includes(job.status)) {
+        void resumeRecoveredVideoJob({
+          ...job,
+          taskLabel: req.label || job.taskLabel || '视频制作任务',
+        }, { focusTarget: false });
+      }
+    } catch {
+      // ignore if job no longer exists
+    }
+  }
+});
+
+watch(() => props.wb.videoTaskFinishedSeq?.value, async (seq, prev) => {
+  if (!seq || seq === prev) return;
+  try {
+    const projRes = await props.wb.request('/api/video/projects').catch(() => null);
+    if (projRes?.projects) projects.value = projRes.projects;
+    if (activeProjectId.value) {
+      await loadProjectDetail(activeProjectId.value, { preserveError: true });
+    }
+  } catch {
+    // ignore refresh error
+  }
+});
+
 onMounted(() => {
   bootstrapVideoStudio();
 });
@@ -3756,6 +3953,35 @@ onMounted(() => {
   flex-wrap: wrap;
 }
 .vp-select-project { width: 240px; max-width: 54vw; }
+.vp-track-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+.vp-track-card {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 3px;
+  padding: 9px 11px;
+  border-radius: 10px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 0.16s ease, background 0.16s ease;
+}
+.vp-track-card strong { font-size: 13px; font-weight: 650; }
+.vp-track-card span { font-size: 11.5px; color: var(--text-muted); }
+.vp-track-card.active {
+  border-color: var(--accent-border);
+  background: var(--accent-soft);
+}
+.vp-track-card.active strong { color: var(--accent-text); }
+@media (max-width: 640px) {
+  .vp-track-grid { grid-template-columns: 1fr; }
+}
 .vp-btn-meta {
   margin-left: 6px;
   padding: 1px 6px;

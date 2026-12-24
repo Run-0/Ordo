@@ -337,7 +337,11 @@ export function evaluateReadcheck({
               code: 'TEXT_OVERLAP',
               at: Number(sample.t.toFixed(2)),
               texts: [a.text.slice(0, 16), b.text.slice(0, 16)],
-              message: `t=${sample.t.toFixed(2)}s 时文字「${a.text.slice(0, 14)}」与「${b.text.slice(0, 14)}」发生重叠。`,
+              boxes: [
+                { text: a.text.slice(0, 16), x: a.x, y: a.y, w: a.w, h: a.h },
+                { text: b.text.slice(0, 16), x: b.x, y: b.y, w: b.w, h: b.h },
+              ],
+              message: `t=${sample.t.toFixed(2)}s 时文字「${a.text.slice(0, 14)}」(box=${a.x},${a.y},${a.w}x${a.h}) 与「${b.text.slice(0, 14)}」(box=${b.x},${b.y},${b.w}x${b.h}) 发生重叠，请拉大组件纵向间距或调整高度 h 避免重合。`,
             });
             break;
           }

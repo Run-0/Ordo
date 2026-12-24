@@ -22,27 +22,29 @@ def generate_deterministic_cinema_16x9_code(
     audio_mode: str = "cinema_sfx",
     scene_index: int = 0,
     instruction: str = "",
+    content_track: str = "business_data",
 ) -> str:
     """
-    Ordo V3 16:9 Pure-Caption Cinema deterministic fallback / mock / style try-on generator.
-    Draws wide concrete procedural visual mechanisms strictly inside 0%-78% stage
-    with zero PPT cards, continuous camera zoom, and bottom 80%-95% cinema subtitles.
+    Ordo V4 16:9 Motion Graphics deterministic template generator.
+    Uses Bloomberg / Apple Keynote / ByteByteGo editorial components from core/lib.js,
+    consumes semantic style tokens (0-Token reskin across dark & paper themes),
+    keeps all visuals inside y: 48..824, and reserves y: 864..1026 for cinema subtitles.
     """
     subtitles = scene.get("subtitles") or []
     if not isinstance(subtitles, list) or not subtitles:
-        nar = str(scene.get("narration") or scene.get("keyword") or "核心机制可视化演绎").strip()
+        nar = str(scene.get("narration") or scene.get("keyword") or "核心数据拆解").strip()
         dur = float(scene.get("durationSec") or 14.0)
         subtitles = [
-            {"startSec": 0.3, "endSec": min(dur * 0.35, 3.6), "text": nar[:20], "mode": "center_blank", "drawMode": "blank"},
-            {"startSec": min(dur * 0.38, 4.0), "endSec": max(dur * 0.78, dur - 2.6), "text": nar[:22], "mode": "bottom", "drawMode": "concrete_action"},
+            {"startSec": 0.2, "endSec": min(dur * 0.28, 3.0), "text": nar[:20], "mode": "center_blank", "drawMode": "blank"},
+            {"startSec": min(dur * 0.32, 3.4), "endSec": max(dur * 0.80, dur - 2.2), "text": nar[:22], "mode": "bottom", "drawMode": "cost_breakdown"},
         ]
     subs_json = json.dumps(subtitles, ensure_ascii=False)
     is_fable = str(world_preset or "").lower() == "fable"
-    default_bg = ["#FBF8F1", "#F4EDE0", "#ECE3D2"] if is_fable else ["#080E1A", "#111C30", "#060A13"]
+    default_bg = ["#FBF8F1", "#F4EDE0", "#EFE6D5"] if is_fable else ["#0B1221", "#162238", "#090E1A"]
     bg_stops = style_meta.get("bgStops") or default_bg
     accent = style_meta.get("accent") or ("#DC2626" if is_fable else "#F59E0B")
-    stroke_col = style_meta.get("textPrimary") or ("#1C1917" if is_fable else "#E2E8F0")
-    muted_col = style_meta.get("textSecondary") or ("#57534E" if is_fable else "#64748B")
+    ink_col = style_meta.get("textPrimary") or ("#1C1917" if is_fable else "#F8FAFC")
+    muted_col = style_meta.get("textSecondary") or ("#57534E" if is_fable else "#94A3B8")
     subtitle_draw_line = (
         "    lib.drawCinemaSubtitle(ctx, SUBTITLES, t, style);"
         if str(audio_mode or "cinema_sfx").strip().lower() != "narrated"
@@ -53,146 +55,203 @@ def generate_deterministic_cinema_16x9_code(
         if isinstance(s, dict) and s.get("mode") != "center_blank" and s.get("drawMode") != "blank":
             first_non_blank = float(s.get("startSec", 0.0))
             break
+    intro_start = max(0.0, first_non_blank - 0.18)
+    track = str(content_track or "business_data").strip().lower()
+    if track not in ("business_data", "tech_architecture", "thinking_cards"):
+        track = "business_data"
+    title_txt = _js_str(scene.get("keyword") or "核心拆解")
+    source_tag = _js_str("知识库资料" if str(scene.get("factVerificationTag") or "") == "知识库证据已关联" else "行业测算示意")
+
+    if track == "tech_architecture":
+        body_js = f"""      // Tech Architecture: Dynamic Flow + Latency Trend
+      const flowP = clamp01((t - introStart) / 2.2);
+      lib.drawArchFlow(ctx, 130, 142, 1660, 328, [
+        {{ title: '客户端请求', sub: '10k QPS 突发', icon: 'users' }},
+        {{ title: 'API 网关', sub: '限流与路由', icon: 'shield' }},
+        {{ title: 'Redis 缓存', sub: '命中率 94%', icon: 'zap', highlight: true }},
+        {{ title: 'PostgreSQL', sub: '主库稳态 12%', icon: 'database' }}
+      ], [{{ from: 0, to: 1 }}, {{ from: 1, to: 2 }}, {{ from: 2, to: 3 }}], {{
+        title: {title_txt},
+        activeIndex: Math.floor(t * 0.9) % 4,
+        progress: flowP,
+        t,
+        footnote: '脉冲数据点演示缓存拦截核心流量，防止压垮底层数据库',
+        style
+      }});
+      const chartP = seg(t, introStart + 1.2, duration * 0.80);
+      lib.drawEditorialChart(ctx, 130, 496, 1660, 312, [
+        {{ name: '无缓存 P99 (ms)', values: [42, 118, 280, 620, 980], highlight: false }},
+        {{ name: '有缓存 P99 (ms)', values: [18, 22, 27, 34, 41], highlight: true }}
+      ], {{
+        title: '高并发场景响应延迟对比',
+        labels: ['1k', '3k', '5k', '8k', '10k'],
+        unit: 'ms',
+        annotation: {{ index: 3, text: '延迟降低 18 倍' }},
+        progress: chartP,
+        style
+      }});"""
+    elif track == "thinking_cards":
+        body_js = f"""      // Thinking Cards: Editorial Numbered Playbook
+      const listP = seg(t, introStart, duration * 0.72);
+      lib.drawKeyPointList(ctx, 190, 142, 1540, 664, [
+        {{ title: '先把问题用一句话说清楚', sub: '去掉修饰词，只保留「给谁看 + 解决什么矛盾」' }},
+        {{ title: '用真实数字或对比建立反差', sub: '读者对抽象道理无感，但对 9.9 元 vs 0.4 元立刻停下来' }},
+        {{ title: '只保留 1 个核心杠杆结论', sub: '删掉次要支线，让观众看完能复述给朋友听' }},
+        {{ title: '结尾留出 2 秒视觉定格', sub: '让画面和数字自己说话，强化记忆与截屏收藏率' }}
+      ], {{
+        title: {title_txt},
+        activeIndex: Math.min(3, Math.floor(Math.max(0, t - introStart) / Math.max(1.2, (duration - introStart) / 4))),
+        progress: listP,
+        footnote: '高信息密度排版模板 · 可直接替换为你的方法论步骤',
+        style
+      }});"""
+    else:
+        seg_idx = scene_index % 3
+        if seg_idx == 0:
+            body_js = f"""      // Business Data Seg 1: Big Metric Roll + Horizontal Cost Waterfall Bar (9.9 Coffee Benchmark)
+      const heroP = seg(t, introStart, introStart + 2.2);
+      const barP = seg(t, introStart + 1.0, Math.min(duration * 0.84, introStart + 6.8));
+
+      lib.drawBigMetric(ctx, 130, 140, 520, 276, {{
+        value: 9.9,
+        prefix: '¥',
+        decimals: 1,
+        label: '单杯券后零售价',
+        note: '用户一眼感知的锚点价格',
+        icon: 'coffee',
+        progress: heroP,
+        style
+      }});
+      lib.drawBigMetric(ctx, 700, 140, 520, 276, {{
+        value: 9.5,
+        prefix: '¥',
+        decimals: 1,
+        label: '综合成本与费用',
+        delta: '占售价 96%',
+        deltaPositive: false,
+        icon: 'coin',
+        progress: seg(t, introStart + 0.35, introStart + 2.6),
+        style
+      }});
+      lib.drawBigMetric(ctx, 1270, 140, 520, 276, {{
+        value: 0.4,
+        prefix: '¥',
+        decimals: 1,
+        label: '单杯留存净利',
+        delta: '净利率约 4%',
+        deltaPositive: true,
+        highlight: true,
+        icon: 'trend_up',
+        progress: seg(t, introStart + 0.7, introStart + 3.0),
+        style
+      }});
+
+      lib.drawCostBreakdownBar(ctx, 130, 444, 1660, 368, [
+        {{ label: '咖啡豆', value: 1.8 }},
+        {{ label: '奶与糖浆', value: 2.1 }},
+        {{ label: '杯材包装', value: 0.9 }},
+        {{ label: '房租人工', value: 3.5 }},
+        {{ label: '营销拉新', value: 1.2 }},
+        {{ label: '净利', value: 0.4, highlight: true }}
+      ], {{
+        title: '9.9 元单杯成本构成拆解（示意模型）',
+        totalLabel: '合计 ¥9.9 / 杯',
+        unit: '¥',
+        progress: barP,
+        highlightLast: true,
+        footnote: '注：仅用于商业模型可视化演示，非特定品牌财报数据',
+        style
+      }});"""
+        elif seg_idx == 1:
+            body_js = f"""      // Business Data Seg 2: Side-by-Side Business Model KPI Compare Cards
+      const cmpP = seg(t, introStart, Math.min(duration * 0.80, introStart + 4.8));
+      lib.drawKpiCompareCards(ctx, 130, 142, 1660, 668, {{
+        left: {{
+          tag: 'TRADITIONAL MODEL',
+          title: '传统堂食咖啡店',
+          metric: '¥32',
+          metricSub: '高客单价覆盖大面积空间租金',
+          icon: 'store',
+          points: [
+            {{ label: '门店面积', value: '120 ㎡' }},
+            {{ label: '日均出杯', value: '180 杯' }},
+            {{ label: '单店员工', value: '6 人' }},
+            {{ label: '单杯固定成本', value: '¥8.5' }}
+          ]
+        }},
+        right: {{
+          tag: 'HIGH-TURNOVER MODEL',
+          title: '9.9 快取效率模型',
+          metric: '¥9.9',
+          metricSub: '砍掉座位溢价，靠周转摊薄租金',
+          icon: 'zap',
+          points: [
+            {{ label: '门店面积', value: '28 ㎡' }},
+            {{ label: '日均出杯', value: '560 杯' }},
+            {{ label: '单店员工', value: '2.5 人' }},
+            {{ label: '单杯固定成本', value: '¥2.9' }}
+          ]
+        }},
+        vsLabel: 'VS',
+        progress: cmpP,
+        footnote: '行业测算示意 · 核心胜负手在于面积周转与人效比',
+        style
+      }});"""
+        else:
+            body_js = f"""      // Business Data Seg 3: Scale Economy & Breakeven Curve
+      const chartP = seg(t, introStart, Math.min(duration * 0.78, introStart + 5.6));
+      lib.drawEditorialChart(ctx, 130, 142, 1660, 668, [
+        {{ name: '传统店固定成本/杯', values: [11.2, 8.8, 7.2, 6.2, 5.5, 5.0], highlight: false }},
+        {{ name: '快取店固定成本/杯', values: [5.4, 3.8, 2.7, 2.1, 1.8, 1.6], highlight: true }}
+      ], {{
+        title: '日销杯数爬坡 vs 单杯固定成本变化',
+        labels: ['150杯', '250杯', '350杯', '450杯', '550杯', '650杯'],
+        unit: '元',
+        areaFill: true,
+        showEndpoints: true,
+        annotation: {{ index: 2, text: '盈亏拐点 ~350杯' }},
+        progress: chartP,
+        footnote: '行业测算示意 · 房租人工刚性不变，销量越高单杯成本越薄',
+        style
+      }});"""
 
     return f"""const SUBTITLES = {subs_json};
-const SEED = {202607 + scene_index * 131};
-const RNG = (() => {{
-  let a = SEED >>> 0;
-  return () => {{
-    a = (a + 0x6d2b79f5) | 0;
-    let t = Math.imul(a ^ (a >>> 15), 1 | a);
-    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  }};
-}})();
-
-// Precompute deterministic physics beads for Galton/wave mechanism
-const BEADS = Array.from({{ length: 42 }}, (_, i) => {{
-  const dirs = Array.from({{ length: 6 }}, () => (RNG() > 0.5 ? 1 : -1));
-  return {{
-    delay: {max(0.2, first_non_blank - 0.1):.2f} + i * 0.14,
-    dirs,
-    bin: dirs.reduce((s, d) => s + d, 0),
-    r: 8 + (i % 3) * 1.5,
-  }};
-}});
 
 export default {{
   render(ctx, t, duration, lib, beats = [], style = lib.style) {{
     const bg = (style && style.bgStops) ? style.bgStops : {json.dumps(list(bg_stops))};
     const accent = (style && style.accent) ? style.accent : {_js_str(accent)};
-    const ink = (style && style.ink) ? style.ink : {_js_str(stroke_col)};
+    const ink = (style && style.ink) ? style.ink : {_js_str(ink_col)};
     const muted = (style && style.muted) ? style.muted : {_js_str(muted_col)};
-    lib.drawGradientSky(ctx, bg, 180);
 
-    const introStart = {max(0.0, first_non_blank - 0.2):.2f};
-    const stageAlpha = easeOutQuart(seg(t, introStart, introStart + 0.65));
-    const camZoom = lerp(1.55, 1.0, easeInOutCubic(seg(t, introStart, Math.min(duration * 0.68, introStart + 6.5))));
-    const panY = lerp(-12, 0, easeInOutCubic(seg(t, introStart, Math.min(duration * 0.68, introStart + 6.5))));
+    lib.drawGradientSky(ctx, bg, 180);
+    lib.drawEditorialGrid(ctx, {{ spacing: 72, opacity: style && style.isLight ? 0.065 : 0.055, style }});
+    lib.drawRadialGlow(ctx, lib.W * 0.5, 340, 560, accent, style && style.isLight ? 0.09 : 0.14);
+
+    const introStart = {intro_start:.2f};
+    const stageAlpha = easeOutQuart(seg(t, introStart, introStart + 0.5));
+    const camZoom = lerp(1.035, 1.0, easeInOutCubic(seg(t, introStart, Math.min(duration * 0.72, introStart + 7.5))));
 
     if (stageAlpha > 0.01) {{
       ctx.save();
       ctx.globalAlpha = stageAlpha;
-      // Anchor zoom pivot near the Galton floor so close-ups never push the board into the 80%-95% subtitle band
-      lib.withCamera(ctx, {{ zoom: camZoom, panY, pivotX: lib.W * 0.5, pivotY: 700 }}, () => {{
-        lib.drawRadialGlow(ctx, lib.W * 0.5, 440, 340, accent, 0.22);
-
-        // Glass funnel + structural frame strictly inside y: 90..780 (0%-72%)
-        ctx.strokeStyle = muted;
-        ctx.lineWidth = 3;
-        ctx.beginPath();
-        ctx.moveTo(lib.W * 0.44, 96);
-        ctx.lineTo(lib.W * 0.485, 168);
-        ctx.moveTo(lib.W * 0.56, 96);
-        ctx.lineTo(lib.W * 0.515, 168);
-        ctx.stroke();
-
-        // 6-row metallic diamond pegboard spanning ~52% of 1920px width
-        const startY = 205;
-        const rowGap = 64;
-        const colGap = 112;
-        for (let r = 0; r < 6; r++) {{
-          const cnt = r + 3;
-          for (let c = 0; c < cnt; c++) {{
-            const px = lib.W * 0.5 + (c - (cnt - 1) / 2) * colGap;
-            const py = startY + r * rowGap;
-            ctx.fillStyle = ink;
-            ctx.beginPath();
-            ctx.moveTo(px, py - 9);
-            ctx.lineTo(px + 9, py);
-            ctx.lineTo(px, py + 9);
-            ctx.lineTo(px - 9, py);
-            ctx.closePath();
-            ctx.fill();
-          }}
-        }}
-
-        // Floor shelf + graduated glass cylinders (bottom strictly at y = 760 < 78% of 1080)
-        const floorY = 760;
-        const binCounts = new Map();
-        for (const b of BEADS) {{
-          const age = t - b.delay;
-          if (age < 0) continue;
-          const fallDur = 1.9;
-          const u = clamp01(age / fallDur);
-          if (u < 1) {{
-            const stepF = u * 6;
-            const row = Math.floor(stepF);
-            const frac = stepF - row;
-            let xOff = 0;
-            for (let k = 0; k < row; k++) xOff += b.dirs[k] * (colGap * 0.5);
-            const nextShift = (b.dirs[row] || 0) * (colGap * 0.5) * easeOutQuad(frac);
-            const bx = lib.W * 0.5 + xOff + nextShift;
-            const by = 150 + u * (floorY - 175) - Math.sin(frac * Math.PI) * 18;
-            lib.drawRadialGlow(ctx, bx, by, 26, accent, 0.35);
-            ctx.fillStyle = accent;
-            ctx.beginPath();
-            ctx.arc(bx, by, b.r, 0, Math.PI * 2);
-            ctx.fill();
-          }} else {{
-            const k = b.bin;
-            const cur = binCounts.get(k) || 0;
-            binCounts.set(k, cur + 1);
-            const bx = lib.W * 0.5 + k * (colGap * 0.5);
-            const by = floorY - 12 - cur * 18;
-            ctx.fillStyle = accent;
-            ctx.beginPath();
-            ctx.arc(bx, Math.max(560, by), b.r * 0.9, 0, Math.PI * 2);
-            ctx.fill();
-          }}
-        }}
-
-        ctx.strokeStyle = muted;
-        ctx.lineWidth = 3;
-        ctx.beginPath();
-        ctx.moveTo(lib.W * 0.16, floorY);
-        ctx.lineTo(lib.W * 0.84, floorY);
-        ctx.stroke();
-
-        // Gaussian bell envelope reveal via drawPathProgress
-        const curvePts = [];
-        for (let i = 0; i <= 40; i++) {{
-          const u = i / 40;
-          const x = lerp(lib.W * 0.17, lib.W * 0.83, u);
-          const z = (u - 0.5) * 4.4;
-          const y = floorY - 14 - Math.exp(-0.5 * z * z) * 340;
-          curvePts.push([x, y]);
-        }}
-        const curveP = easeInOutCubic(seg(t, Math.max(introStart + 1.4, duration * 0.48), duration * 0.88));
-        lib.drawPathProgress(ctx, curvePts, curveP, {{ stroke: accent, lineWidth: 5 }});
+      lib.withCamera(ctx, {{ zoom: camZoom, pivotX: lib.W * 0.5, pivotY: 420 }}, () => {{
+        lib.drawSourceBadge(ctx, {source_tag}, {{ x: 1790, y: 90, align: 'right', style }});
+{body_js}
       }});
       ctx.restore();
     }}
 
 {subtitle_draw_line}
-    lib.drawVignette(ctx, style && style.isLight ? 0.14 : 0.34);
+    lib.drawVignette(ctx, style && style.isLight ? 0.10 : 0.28);
   }},
   sfxEvents(duration) {{
+    const start = {intro_start:.2f};
     return [
-      {{ at: Math.min(duration * 0.28, 3.5), type: 'click', gain: 0.45 }},
-      {{ at: Math.min(duration * 0.42, 5.2), type: 'riser', gain: 0.38 }},
-      {{ at: Math.min(duration * 0.65, Math.max(1.5, duration - 4.0)), type: 'reveal', gain: 0.48 }},
-      {{ at: Math.max(0.5, duration - 1.8), type: 'bass_drop', gain: 0.42 }},
+      {{ at: Math.min(duration - 0.5, start + 0.25), type: 'click', gain: 0.44 }},
+      {{ at: Math.min(duration - 0.5, start + 1.15), type: 'whoosh', gain: 0.36 }},
+      {{ at: Math.min(duration - 0.5, Math.max(start + 2.2, duration * 0.58)), type: 'reveal', gain: 0.46 }},
+      {{ at: Math.max(0.5, duration - 1.5), type: 'bass_drop', gain: 0.40 }},
     ];
   }}
 }};

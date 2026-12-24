@@ -127,7 +127,28 @@ const AI_TASK_PRESETS = {
     label: 'AI 创作处理',
     steps: ['按定位检索并读取关联资料切片', '围绕真实依据组织正文与引文标注', '校验格式并准备人工审校结果'],
   },
+  video: {
+    page: 'video',
+    label: '视频制作任务',
+    steps: ['调用模型或渲染引擎生成视频画面', '执行自动质检与音画合成', '同步最新预览与成片结果'],
+  },
 };
+
+function resolveAiTaskPage(pageHint, taskLabel) {
+  const hint = typeof pageHint === 'string' ? pageHint.trim() : '';
+  if (hint && Object.hasOwn(AI_TASK_PRESETS, hint)) {
+    return hint;
+  }
+  const clean = typeof taskLabel === 'string' ? taskLabel.trim() : '';
+  if (!clean) return '';
+  if (clean === '视频分镜脚本') return 'studio';
+  if (clean.startsWith('视频')) return 'video';
+  if (clean.includes('选题')) return 'planning';
+  if (clean.includes('想法')) return 'idea';
+  if (clean.includes('起草') || clean.includes('微调') || clean.includes('核查')) return 'studio';
+  if (clean.includes('诊断')) return 'diagnose';
+  return '';
+}
 
 export function useWorkbench() {
   const state = ref(null);
@@ -334,16 +355,34 @@ export function useWorkbench() {
     steps: [],
     startedAt: 0,
     elapsedSec: 0,
+    jobId: '',
+    projectId: '',
+    sceneId: '',
+    source: '', // 'workbench' | 'video' | 'lock'
   });
+  const videoReturnRequest = ref(null);
+  const videoTaskFinishedSeq = ref(0);
   let aiElapsedTimer = null;
   let aiLockPollTimer = null;
   let activeAiAbortController = null;
+  let activeVideoCancelHandler = null;
 
   function stopLockPolling() {
     if (aiLockPollTimer) {
       window.clearInterval(aiLockPollTimer);
       aiLockPollTimer = null;
     }
+  }
+
+  function startAiElapsedTimer() {
+    if (aiElapsedTimer) {
+      window.clearInterval(aiElapsedTimer);
+      aiElapsedTimer = null;
+    }
+    aiTask.elapsedSec = Math.max(0, Math.floor((Date.now() - aiTask.startedAt) / 1000));
+    aiElapsedTimer = window.setInterval(() => {
+      aiTask.elapsedSec = Math.max(0, Math.floor((Date.now() - aiTask.startedAt) / 1000));
+    }, 1000);
   }
 
   function stopAiTask() {
@@ -354,12 +393,96 @@ export function useWorkbench() {
     aiTask.active = false;
     aiTask.recovered = false;
     aiTask.cancelling = false;
+    aiTask.page = '';
     aiTask.subTask = '';
+    aiTask.jobId = '';
+    aiTask.projectId = '';
+    aiTask.sceneId = '';
+    aiTask.source = '';
     activeAiAbortController = null;
+    activeVideoCancelHandler = null;
+  }
+
+  function registerVideoTask({ label = '视频制作任务', jobId = '', projectId = '', sceneId = '', startedAt = Date.now(), onCancel = null, recovered = false } = {}) {
+    stopLockPolling();
+    const preset = AI_TASK_PRESETS.video;
+    aiTask.page = 'video';
+    aiTask.subTask = '';
+    aiTask.source = 'video';
+    aiTask.label = label || preset.label;
+    aiTask.steps = [...preset.steps];
+    aiTask.startedAt = Number.isFinite(startedAt) ? startedAt : Date.now();
+    aiTask.recovered = Boolean(recovered);
+    aiTask.cancelling = false;
+    aiTask.jobId = jobId ? String(jobId) : '';
+    aiTask.projectId = projectId ? String(projectId) : '';
+    aiTask.sceneId = sceneId ? String(sceneId) : '';
+    activeVideoCancelHandler = typeof onCancel === 'function' ? onCancel : null;
+    aiTask.active = true;
+    startAiElapsedTimer();
+  }
+
+  function updateVideoTask({ label, jobId, projectId, sceneId } = {}) {
+    if (!aiTask.active || aiTask.source !== 'video') return;
+    if (typeof label === 'string' && label.trim()) aiTask.label = label.trim();
+    if (jobId !== undefined) aiTask.jobId = jobId ? String(jobId) : '';
+    if (projectId !== undefined) aiTask.projectId = projectId ? String(projectId) : '';
+    if (sceneId !== undefined) aiTask.sceneId = sceneId ? String(sceneId) : '';
+  }
+
+  function clearVideoTask() {
+    if (aiTask.source !== 'video') return;
+    activeVideoCancelHandler = null;
+    stopLockPolling();
+    stopAiTask();
+  }
+
+  async function returnToActiveAiTask() {
+    if (!aiTask.page) return false;
+    const target = {
+      page: aiTask.page,
+      jobId: aiTask.jobId,
+      projectId: aiTask.projectId,
+      sceneId: aiTask.sceneId,
+      label: aiTask.label,
+    };
+    const moved = await navigate(target.page);
+    if (moved && target.page === 'video' && (target.projectId || target.sceneId || target.jobId)) {
+      videoReturnRequest.value = { seq: Date.now(), ...target };
+    }
+    return moved;
   }
 
   async function cancelActiveAiTask() {
-    if (!aiTask.active && !activeAiAbortController) return;
+    if (!aiTask.active && !activeAiAbortController && !activeVideoCancelHandler) return;
+    if (activeVideoCancelHandler) {
+      aiTask.cancelling = true;
+      const handler = activeVideoCancelHandler;
+      try {
+        await handler();
+      } catch {
+        // Best-effort cancel handled by video page
+      }
+      return;
+    }
+    if (aiTask.recovered && aiTask.page === 'video' && aiTask.jobId) {
+      aiTask.cancelling = true;
+      const targetJobId = aiTask.jobId;
+      try {
+        await request(`/api/video/jobs/${encodeURIComponent(targetJobId)}/cancel`, { method: 'POST', body: {}, timeoutMs: 8000 });
+      } catch {
+        try {
+          await request('/api/ai/cancel', { method: 'POST', body: {}, timeoutMs: 8000 });
+        } catch {
+          // Best-effort backend cancel
+        }
+      }
+      stopLockPolling();
+      stopAiTask();
+      void loadConnectionStatus();
+      showToast('已停止后台视频任务，原有画面已保留');
+      return;
+    }
     aiTask.cancelling = true;
     const ctrl = activeAiAbortController;
     activeAiAbortController = null;
@@ -379,23 +502,35 @@ export function useWorkbench() {
     }
   }
 
-  function startAiTask({ page: targetPage, subTask = '', label, steps, startedAt = Date.now(), recovered = false } = {}) {
-    if (aiElapsedTimer) {
-      window.clearInterval(aiElapsedTimer);
-      aiElapsedTimer = null;
-    }
-    const preset = AI_TASK_PRESETS[targetPage] || AI_TASK_PRESETS.diagnose;
-    aiTask.page = targetPage || preset.page;
+  function startAiTask({
+    page: targetPage,
+    subTask = '',
+    label,
+    steps,
+    startedAt = Date.now(),
+    recovered = false,
+    jobId = '',
+    projectId = '',
+    sceneId = '',
+    source = 'workbench',
+  } = {}) {
+    const resolvedPage = resolveAiTaskPage(targetPage, label);
+    const preset = resolvedPage ? AI_TASK_PRESETS[resolvedPage] : null;
+    aiTask.page = resolvedPage;
     aiTask.subTask = subTask || '';
-    aiTask.label = label || preset.label;
-    aiTask.steps = Array.isArray(steps) && steps.length ? [...steps] : [...preset.steps];
+    aiTask.source = source || 'workbench';
+    aiTask.label = label || preset?.label || 'AI 任务';
+    aiTask.steps = Array.isArray(steps) && steps.length
+      ? [...steps]
+      : (preset ? [...preset.steps] : ['正在后台处理中…']);
     aiTask.startedAt = Number.isFinite(startedAt) ? startedAt : Date.now();
     aiTask.recovered = Boolean(recovered);
-    aiTask.elapsedSec = Math.max(0, Math.floor((Date.now() - aiTask.startedAt) / 1000));
+    aiTask.cancelling = false;
+    aiTask.jobId = jobId ? String(jobId) : '';
+    aiTask.projectId = projectId ? String(projectId) : '';
+    aiTask.sceneId = sceneId ? String(sceneId) : '';
     aiTask.active = true;
-    aiElapsedTimer = window.setInterval(() => {
-      aiTask.elapsedSec = Math.max(0, Math.floor((Date.now() - aiTask.startedAt) / 1000));
-    }, 1000);
+    startAiElapsedTimer();
   }
 
   const aiConnection = new AiConnectionStatus(
@@ -403,26 +538,38 @@ export function useWorkbench() {
       connectionView.value = aiConnection.view();
       connectionData.value = aiConnection.data;
       const lockInfo = connectionView.value?.lockInfo;
-      if (!aiTask.active && lockInfo?.kind === 'active') {
-        const preset = AI_TASK_PRESETS[lockInfo.page] || AI_TASK_PRESETS.diagnose;
+      if (aiTask.active && aiTask.source === 'video' && lockInfo?.kind === 'active') {
+        if (!aiTask.jobId && lockInfo.jobId) aiTask.jobId = String(lockInfo.jobId);
+        if (!aiTask.projectId && lockInfo.projectId) aiTask.projectId = String(lockInfo.projectId);
+        if (!aiTask.sceneId && lockInfo.sceneId) aiTask.sceneId = String(lockInfo.sceneId);
+      } else if (!aiTask.active && lockInfo?.kind === 'active') {
+        const resolvedPage = resolveAiTaskPage(lockInfo.page, lockInfo.taskLabel);
+        const preset = resolvedPage ? AI_TASK_PRESETS[resolvedPage] : null;
         const parsedStart = lockInfo.startedAt ? Date.parse(lockInfo.startedAt) : NaN;
         startAiTask({
-          page: lockInfo.page || preset.page,
-          label: lockInfo.taskLabel || preset.label,
-          steps: preset.steps,
+          page: resolvedPage,
+          label: lockInfo.taskLabel || preset?.label || 'AI 任务',
+          steps: preset ? preset.steps : ['正在后台处理中…'],
           startedAt: Number.isFinite(parsedStart) ? parsedStart : Date.now(),
           recovered: true,
+          jobId: lockInfo.jobId || '',
+          projectId: lockInfo.projectId || '',
+          sceneId: lockInfo.sceneId || '',
+          source: 'lock',
         });
         if (!aiLockPollTimer) {
           aiLockPollTimer = window.setInterval(() => {
             if (!aiConnection.loading) void aiConnection.refresh();
           }, 2000);
         }
-      } else if (aiTask.recovered && lockInfo?.kind !== 'active') {
+      } else if (aiTask.recovered && aiTask.source === 'lock' && lockInfo?.kind !== 'active') {
         stopLockPolling();
         const prevPage = aiTask.page;
         stopAiTask();
-        if (state.value) {
+        if (prevPage === 'video') {
+          videoTaskFinishedSeq.value += 1;
+          showToast('后台视频任务已完成，已为你同步最新结果');
+        } else if (state.value) {
           void (async () => {
             try {
               state.value = validateState(await request('/api/state'));
@@ -1351,6 +1498,12 @@ export function useWorkbench() {
     connectionData,
     activeModelLabel,
     aiTask,
+    videoReturnRequest,
+    videoTaskFinishedSeq,
+    registerVideoTask,
+    updateVideoTask,
+    clearVideoTask,
+    returnToActiveAiTask,
     cancelActiveAiTask,
     formatElapsed,
     remoteBalanceText,

@@ -122,6 +122,7 @@ class SceneCodeState(TypedDict, total=False):
     scene_index: int
     total_scenes: int
     aspect_ratio: str
+    content_track: str
     world_preset: str
     concept_metaphors: list[dict[str, Any]]
     visual_bible: str
@@ -420,22 +421,22 @@ def _default_vlm_review(
         client = AsyncLlmClient(vlm_config)
         if is_blind_16x9:
             sys_prompt = (
-                "你是 16:9 无旁白科普短片导演，正在做“遮住字幕盲测审片 + 物品造型精修审计”。\n"
+                "你是 16:9 信息动效短片视觉总监（对标 Bloomberg / Apple 发布会 / ByteByteGo），正在做“6 帧无字幕拼图排版与可读性审计”。\n"
                 "图中已叠加仅用于审片的极淡坐标锚点参考线（蓝虚线为 x=220/960/1700 与 y=420 中心线，红虚线为 y=840 底部字幕警戒线），"
-                "切勿把参考线误判为画面缺陷，而是借助它们给出精确的坐标与缩放修正指令。\n"
-                "请看这张按段落关键时刻抽取的 6 帧无字幕拼图，对照分镜意图严格排查五个硬问题：\n"
-                "1. 【具象度与造型精细度】遮住字幕，你能一眼认出屏上画的是什么具体物体吗？有没有退化成粗糙方块/歪斜矩形/像红薯一样的畸形椭圆（尤其是手部、家电、器皿的结构轮廓是否完整、有无分层明暗与高光）？\n"
-                "2. 【构图居中与防裁切】主体是否自然居中在舞台区（x≈960, y: 40..840）？有没有严重偏心挤在左/右半边、导致另一侧大面积空白，或者物体被画布边缘意外截断？\n"
-                "3. 【动词发生】相邻几帧之间，分镜要求的动作变化与推拉运镜是否真实可见？\n"
-                "4. 【主体比例与防叠加撑爆】常规镜头主体宽度宜占 40%–65%；若某帧因特写已经把主体底边大面积压过 y=840 红虚线，必须要求收敛镜头 zoom 或局部 scale 并上移主体（严禁在已很大的特写上继续盲目要求放大，防止多层缩放叠加撑爆舞台）。\n"
-                "5. 【纯画节奏】无字幕揭晓帧是否干净有力？\n\n"
-                "严重度分级与聚焦铁律（严禁罗列一长串枝节要求导致代码改散）：\n"
-                "- `critical`：仅用于明显硬伤（核心主体缺失或严重畸形看不出是什么、主体严重偏心被裁切、关键动词全程完全静止）；存在 `critical` 才设 `passed: false`。\n"
-                "- `warn`：仅剩轻微细节/光影润色建议时，直接设 `passed: true` 放行，避免无休止返工。\n"
-                "- `defects` 最多只列 **Top 3 最优先核心问题**（按优先级排序），让代码模型一次改到位。\n\n"
+                "切勿把参考线误判为画面缺陷，而是借助它们给出精确的坐标与间距修正指令。\n"
+                "请看这 6 帧无字幕拼图，对照分镜意图严格排查五个硬问题：\n"
+                "1. 【排版对齐与层级】标题、大数字、图表、对比卡、角标是否整齐对齐且留白充足？有无拥挤、截断或廉价简笔画？\n"
+                "2. 【数值可读与对比度】深浅底上文字与数字对比度是否足够清晰？有无文字互相重叠或超出安全区？\n"
+                "3. 【字幕带隔离】内容底边是否控制在 y <= 840 红虚线以上，不侵入底部 80%–95% 字幕带？\n"
+                "4. 【动效推进】相邻帧之间，大数字滚动、成本条分段展开、折线轨迹显影或对比卡片入场是否清晰可见？\n"
+                "5. 【数据口径角标】若为测算数据，角落是否安静标明口径说明而不喧宾夺主？\n\n"
+                "严重度分级与聚焦铁律：\n"
+                "- `critical`：仅用于硬伤（文字重叠/裁切/低对比度看不清、严重侵入字幕带、全程完全静止、主体空屏）；存在 `critical` 才设 `passed: false`。\n"
+                "- `warn`：仅剩轻微间距或配色润色建议时，直接设 `passed: true` 放行。\n"
+                "- `defects` 最多只列 **Top 3 最优先核心问题**。\n\n"
                 "严格输出 JSON：\n"
                 "{\"passed\": true|false, \"severity\": \"none\"|\"warn\"|\"critical\", "
-                "\"defects\": [{\"frame\": \"02\", \"issue\": \"具体造型/构图毛病（<=40字）\", \"fixInstruction\": \"精确坐标/比例/zoom上限/SVG Path2D 分层结构修改指令\"}], "
+                "\"defects\": [{\"frame\": \"02\", \"issue\": \"具体排版/数据可读性问题（<=40字）\", \"fixInstruction\": \"精确坐标/字号/间距/lib组件修改指令\"}], "
                 "\"feedback\": \"汇总给下一轮代码生成的精简修改清单（<=200字）\"}"
             )
             sub_brief = [
@@ -543,9 +544,33 @@ def _build_scene_code_graph(
             base_code = str(state.get("existing_code") or "").strip() if attempt == 1 else str(state.get("code") or "").strip()
             force_whole = bool(state.get("force_whole_output"))
             is_partial_intent = bool(base_code and (instruction.strip() or feedback.strip()))
+            fix_hint_blob = f"{instruction}\n{feedback}"
+            is_layout_fix_intent = bool(
+                is_partial_intent
+                and any(
+                    kw in fix_hint_blob
+                    for kw in (
+                        "重叠",
+                        "TEXT_OVERLAP",
+                        "超出安全区",
+                        "SAFE_AREA_OVERFLOW",
+                        "字幕带",
+                        "SUBTITLE_BAND_POLLUTION",
+                        "裁切",
+                        "HERO_EDGE_CLIPPED",
+                    )
+                )
+            )
             partial_rules = ""
             if is_partial_intent:
-                if force_whole:
+                if is_layout_fix_intent:
+                    partial_rules = (
+                        "\n\n【布局硬伤修复授权（整文件输出）】\n"
+                        "- 检测到本次修复清单包含文字重叠 / 超安全区 / 压字幕带 / 裁切等布局硬伤。\n"
+                        "- 明确授权你：移除多余的外层套娃 `drawGlassCard`，并重新合理分配本屏各组件的纵向坐标 `y` 与高度 `h`（推荐范围 `y: 120..820`，上下模块间距 `>= 28px`，`drawBigMetric` 建议 `h >= 220`、`drawCostBreakdownBar` 建议 `h >= 320`）。\n"
+                        "- 保留原分段主题、数据口径、文案与配色 Token，直接输出一个完整可运行的 ```js ... ``` ES Module 代码块（勿只原地微挪 10–20px）。"
+                    )
+                elif force_whole:
                     partial_rules = (
                         "\n\n【局部精修模式铁律（整文件输出）】\n"
                         "- 严禁推倒重画：未提及的时间区间、舞台布局、道具几何、镜头节奏与配色必须原样保留。\n"
@@ -561,49 +586,61 @@ def _build_scene_code_graph(
                     )
 
             if aspect_ratio == "16:9":
+                content_track = str(state.get("content_track") or "business_data").strip().lower()
+                track_prompt_tip = {
+                    "business_data": "本片赛道为【商业与数据对比】：优先使用 `lib.drawBigMetric`（大数字滚动）+ `lib.drawCostBreakdownBar`（横向成本瀑布条）+ `lib.drawKpiCompareCards`（双栏商业模式对比卡）+ `lib.drawDataBars` + `lib.drawEditorialChart`（趋势折线图与拐点气泡），含估算数字时务必在右上角调用 `lib.drawSourceBadge(ctx, '行业测算示意', { style })`。",
+                    "tech_architecture": "本片赛道为【技术与原理拆解】：优先使用 `lib.drawArchFlow`（架构节点与脉冲数据流）+ `lib.drawKpiCompareCards`（方案性能对比）+ `lib.drawEditorialChart`（延迟/吞吐曲线）+ `lib.drawDataBars`。",
+                    "thinking_cards": "本片赛道为【思维模型与干货卡片】：优先使用 `lib.drawKineticHeadline`（大字开篇）+ `lib.drawKeyPointList`（编号要点清单）+ `lib.drawKpiCompareCards`（误区 vs 正确做法）。",
+                }.get(content_track, "优先使用 `lib` 内置信息动效图表与排版组件。")
                 base_system_prompt = (
-                    "你是抖音 #Vibe知识大赏（16:9 纯无旁白代码知识短片）的顶级 Canvas 2D 动画导演工程师。\n"
-                    "只输出一个可直接运行的紧凑 ES Module 代码块（严禁代码外任何解释；目标 180–360 行精炼确定性 Canvas 2D + SVG Path2D 代码，给核心道具留足轮廓、明暗与结构细节，勿展开冗长字面量数组、用循环和公式计算点阵与轨迹）：\n"
+                    "你是 16:9 信息动效短片（对标 Bloomberg / Apple 发布会 / ByteByteGo）的顶级 Canvas 2D 动效工程师。\n"
+                    "只输出一个可直接运行的紧凑 ES Module 代码块（严禁代码外任何解释；目标 120–240 行清晰确定性代码）：\n"
                     "```js\n"
                     "export default {\n"
                     "  render(ctx, t, duration, lib, beats = [], style = lib.style) { ... },\n"
-                    "  sfxEvents(duration, beats = []) { return [{ at: 4.55, type: 'click', gain: 0.48 }]; }\n"
+                    "  sfxEvents(duration, beats = []) { return [{ at: 3.4, type: 'click', gain: 0.45 }]; }\n"
                     "};\n"
                     "```\n\n"
-                    "【16:9 纯无旁白电影铁律】\n"
-                    "1. 画布尺寸为 `lib.W = 1920`, `lib.H = 1080`：\n"
-                    "   - 纵向 **0%–78%（y: 40..840）**、横向居中 **x ≈ 960（安全横坐标 220..1700）** 是纯粹的视觉舞台，常规全景下主体物理道具宽度占画幅 **40%–65%**，绝不可偏心挤在某一侧或被画布左右边缘意外裁切。\n"
-                    "   - 纵向 **80%–95%（y: 864..1026）** 严禁绘制底座、刻度、标签或让主体大面积沉底，仅在 `render` 最后调用 `lib.drawCinemaSubtitle(ctx, null, t, style)` 输出单行极简电影字幕（渲染器已注入字幕时间轴与柔和护底，勿在代码里重复定义 `SUBTITLES` 数组；`narrated` 模式勿调用）。\n"
-                    "   - **防多层缩放叠加撑爆舞台**：修改道具尺寸或加特写时，必须联动核查 `lib.withCamera` 的 `zoom` 与内部 `ctx.scale`，严禁在大尺寸道具上叠加 `zoom > 2.0` 与额外 `push scale` 相乘导致主体大面积冲破 `y = 840`；特写运镜请锚定 `pivotY <= 440` 并适度收敛总倍率。\n"
-                    "2. **高精矢量精绘工艺（严禁 PPT 卡片与粗糙简笔画）**：\n"
-                    "   - 禁止 `drawStageChrome`、`drawStepHeader`、`drawComparePanel`、`drawFlowChain`、`drawMetricBars`、`drawTrendLine`、`drawCalloutCard`、`drawParallaxStage`、`drawSilhouetteFigure`。\n"
-                    "   - 若上下文提供了 `<project_prop_library>`，**必须优先调用 `lib.props.函数名(ctx, x, y, size, state, style)` 绘制对应核心主角**，保持全片造型一致。\n"
-                    "   - 其余配角与自绘物体，优先使用 **`lib.drawSvgLayers(ctx, [0,0,200,200], layers, x, y, w, h)`** 或 **`lib.drawSvgPath(ctx, d, opts)`** / `new Path2D(d)`，按「落地柔影 + 贝塞尔精准轮廓与主材质 + 内部受光/背光结构细节 + 统一墨线描边与高光」4 层精绘；严禁用粗糙单矩形糊弄家电、严禁用两团椭圆糊弄手部（画手必须有清晰手掌与五指轮廓）。\n"
-                    "3. **消费语义配色 Token（支持 0-Token 换肤）**：背景使用 `lib.drawGradientSky(ctx, style.bgStops, 180)`，高光/强调色使用 `style.accent`，主墨/线框使用 `style.ink`，次级辅助线使用 `style.muted`。\n"
-                    "4. **连续运镜与真实物理**：\n"
-                    "   - 使用 `lib.withCamera(ctx, { zoom, panX, panY, tilt, pivotX, pivotY }, () => { ... })` 实现 0.25x–4.0x 平滑大幅推拉（如 2.1x 特写拉远至 1.0x 全景），段内绝不硬切。\n"
-                    "   - 在 `render` 内按 `subtitles` 时间轴用简洁区块注释划分阶段（如 `// [SEG 1: 0.0s-3.5s]`），方便后续局部微调精准定位。\n"
-                    "   - 所有粒子、弹跳、折叠、波纹必须基于确定性随机 `lib.mulberry32(seed)` 在模块顶层预计算轨迹，保证任意 `t` 完全确定、零闪烁。\n"
-                    "   - 字幕出现后 0.3s 内画面必须有清晰对应的动作变化；无字幕空档期保留核心揭示动效（如 `lib.drawPathProgress(ctx, points, progress, { stroke: style.accent, lineWidth: 5 })` 曲线显影）。\n"
-                    "   - 纯数学缓动已内置全局与 `lib`：`clamp01`, `clamp`, `lerp`, `invLerp`, `remap`, `smoothstep`, `seg`, `easeInQuad`, `easeOutQuad`, `easeInOutQuad`, `easeOutCubic`, `easeInOutCubic`, `easeOutQuart`, `easeOutExpo`, `easeOutBack`, `spring`。\n"
-                    "5. **声音事件精准对齐**：在 `sfxEvents(duration)` 中按画面精确时刻注册拟音：`click`（碰撞/落点）、`riser`（拉镜/推进）、`reveal`（曲线或结构揭晓）、`bass_drop`（核心结论落定）、`whoosh`（快速位移）。提问留白句不加嘈杂音效。\n"
-                    "6. **高性能渲染铁律（防超时）**：若画面有大量静态重复元素（如满碗米粒、密集点阵、纹理底图），必须在模块顶层用 `lib.createCanvas(lib.W, lib.H)` 离屏预渲染一次，在 `render(t)` 里直接 `ctx.drawImage` 复用；严禁在每帧循环里高频开启 `shadowBlur` 或重复创建上百个渐变，确保单帧绘制 < 60ms。\n"
-                    "7. **安全红线**：严禁 import/require/window/document/fetch/Math.random()/setTimeout/手写 texts()。"
+                    "【核心铁律：排版 + 图表 + 动效（绝不手绘写实人物或简笔画）】\n"
+                    f"- {track_prompt_tip}\n"
+                    "1. **严格遵守 1920×1080 舞台边界**：\n"
+                    "   - 信息主体严格控制在 `x: 100..1820`、`y: 52..824`（纵向 0%–76%）之内，保留充足留白呼吸感，单屏只突出 1 个核心模块。\n"
+                    "   - 纵向 **80%–95%（y: 864..1026）** 严禁绘制卡片/图表/标签，仅在 `render` 最后调用 `lib.drawCinemaSubtitle(ctx, null, t, style)` 输出单行极简电影字幕（渲染器已注入字幕数组，勿重复手写 `SUBTITLES`；`narrated` 模式勿调用）。\n"
+                    "2. **直接调用确定性杂志级组件（严禁手搓粗糙简笔画/手掌/人脸/写实物体）**：\n"
+                    "   - 背景层：`lib.drawGradientSky(ctx, style.bgStops, 180)` + `lib.drawEditorialGrid(ctx, { spacing: 72, opacity: 0.055, style })` + `lib.drawRadialGlow(ctx, cx, cy, r, style.accent, 0.16)`\n"
+                    "   - `lib.drawGlassCard(ctx, x, y, w, h, { radius, accentTop, accentLeft, highlight, alpha, style })`\n"
+                    "   - `lib.drawBigMetric(ctx, x, y, w, h, { value, prefix, suffix, decimals, label, delta, deltaPositive, note, icon, highlight, progress, style })`\n"
+                    "   - `lib.drawCostBreakdownBar(ctx, x, y, w, h, [{ label, value, highlight }], { title, totalLabel, unit, progress, highlightLast, footnote, style })`\n"
+                    "   - `lib.drawKpiCompareCards(ctx, x, y, w, h, { left: { tag, title, metric, metricSub, points, icon }, right: { ... }, vsLabel, progress, footnote, style })`\n"
+                    "   - `lib.drawDataBars(ctx, x, y, w, h, [{ label, value, display, highlight }], { title, orientation, unit, progress, footnote, style })`\n"
+                    "   - `lib.drawEditorialChart(ctx, x, y, w, h, [{ name, values, highlight }], { title, labels, unit, areaFill, showEndpoints, annotation: { index, text }, progress, footnote, style })`\n"
+                    "   - `lib.drawArchFlow(ctx, x, y, w, h, [{ title, sub, icon, highlight }], [{ from, to }], { title, activeIndex, progress, t, footnote, style })`\n"
+                    "   - `lib.drawKeyPointList(ctx, x, y, w, h, [{ title, sub }], { title, activeIndex, progress, footnote, style })`\n"
+                    "   - `lib.drawSourceBadge(ctx, '行业测算示意', { style })`\n"
+                    "   - `lib.drawMinimalIcon(ctx, name, cx, cy, size, { color, style })`（内置：coffee/coin/trend_up/trend_down/store/users/clock/shield/cpu/database/zap/check）\n"
+                    "   - `lib.drawKineticHeadline(ctx, { text, sub, progress, style })`、`lib.drawArrow(...)`、`lib.drawPathProgress(...)`、`lib.withCamera(...)`\n"
+                    "   - **禁止卡片套娃**：`drawBigMetric` / `drawCostBreakdownBar` / `drawKpiCompareCards` / `drawDataBars` / `drawEditorialChart` / `drawArchFlow` / `drawKeyPointList` 自身已带磨砂底框，严禁先画巨型 `drawGlassCard` 再把它们套在里面。\n"
+                    "   - **推荐组件高度与防重叠**：舞台可用纵向空间 `y: 120..820`（约 700px），上下模块保持 `>= 28px` 净距；`drawBigMetric` 推荐 `h: 220–290`（`value` 传目标终值如 `9.9`，勿手动乘 `progress`）；`drawCostBreakdownBar` 推荐 `h: 320–380`（`items` 的 `label` 只写短名称如 `'咖啡豆'`，勿把 `'≈1.8元'` 重复写进 `label`）。\n"
+                    "   - **中文字体规范**：手写 `ctx.fillText` 时统一用 `lib.font(size, weight, 'sans')` 或 `lib.drawWrappedText(...)`，严禁手写 `ui-monospace, monospace` 绘制中文。\n"
+                    "3. **消费语义配色 Token（支持 0-Token 换肤）**：所有文字/描边/强调色均读 `style.ink` / `style.muted` / `style.accent` / `style.bgStops`，绝不在浅底画白字。\n"
+                    "4. **动效节奏与声音对齐**：按 `subtitles` 时间轴用 `seg(t, start, end)` + `easeOutExpo`/`easeOutCubic` 驱动数字滚动、柱条展开、折线绘制与卡片入场，禁止静止超过 1.0s；在 `sfxEvents(duration)` 中注册精准拟音：`click`（数字落定）、`whoosh`（卡片入场）、`riser`（趋势拉升）、`reveal`（拐点揭晓）、`bass_drop`（核心结论）。\n"
+                    "5. **安全与性能红线**：严禁 import/require/window/document/fetch/Math.random()/setTimeout/手写 texts()。"
                 )
                 segment_brief = {
                     "segmentOrder": scene.get("sceneOrder", s_idx + 1),
                     "title": scene.get("keyword", ""),
                     "durationSec": scene.get("durationSec", 16.0),
+                    "contentTrack": content_track,
                     "visualStage": scene.get("visualIntent", ""),
                     "subtitles": list(scene.get("subtitles") or [])[:8],
                 }
                 fit_kwargs = dict(
-                    header=f"当前第 {s_idx + 1} / {total_scenes} 连续段 | 世界观 worldPreset={world_preset} | 音频模式={audio_mode}\n",
+                    header=f"当前第 {s_idx + 1} / {total_scenes} 连续段 | 赛道={content_track} | 基调={world_preset} | 音频={audio_mode}\n",
                     visual_bible=visual_bible,
                     metaphors=metaphors,
                     prev_summary=prev_summary,
                     style_md=style_md,
-                    brief_label="本段连续分镜（字幕已由渲染器注入，代码中勿重复抄写 SUBTITLES 数组，末尾直接调用 lib.drawCinemaSubtitle(ctx, null, t, style)）：\n",
+                    brief_label="本段信息动效分镜（字幕已由渲染器注入，勿重复抄写 SUBTITLES 数组，末尾直接调用 lib.drawCinemaSubtitle(ctx, null, t, style)）：\n",
                     brief_obj=segment_brief,
                     instruction=instruction,
                     feedback=feedback,
@@ -712,6 +749,7 @@ def _build_scene_code_graph(
                 audio_mode=audio_mode,
                 scene_index=int(state.get("scene_index") or 0),
                 instruction=f"{instruction} {feedback}".strip(),
+                content_track=str(state.get("content_track") or "business_data"),
             )
         else:
             code = generate_deterministic_scene_code(
@@ -875,6 +913,7 @@ def _build_scene_code_graph(
                     audio_mode=state.get("audio_mode") or "cinema_sfx",
                     scene_index=int(state.get("scene_index") or 0),
                     instruction=state.get("instruction") or "",
+                    content_track=str(state.get("content_track") or "business_data"),
                 )
             else:
                 code = generate_deterministic_scene_code(
@@ -1027,6 +1066,7 @@ def generate_scene_code_with_qc(
     scene_index: int = 0,
     total_scenes: int = 3,
     aspect_ratio: str = "16:9",
+    content_track: str = "business_data",
     world_preset: str = "nocturne",
     concept_metaphors: list[dict[str, Any]] | None = None,
     visual_bible: str = "",
@@ -1066,6 +1106,7 @@ def generate_scene_code_with_qc(
             "scene_index": scene_index,
             "total_scenes": max(1, int(total_scenes or 3)),
             "aspect_ratio": effective_aspect,
+            "content_track": str(content_track or "business_data").strip().lower(),
             "world_preset": world_preset or "nocturne",
             "concept_metaphors": list(concept_metaphors or []),
             "visual_bible": visual_bible,
@@ -1121,6 +1162,7 @@ def refine_scene_with_vlm_audit(
     scene_index: int = 0,
     total_scenes: int = 3,
     aspect_ratio: str = "16:9",
+    content_track: str = "business_data",
     world_preset: str = "nocturne",
     concept_metaphors: list[dict[str, Any]] | None = None,
     visual_bible: str = "",
@@ -1260,6 +1302,7 @@ def refine_scene_with_vlm_audit(
         scene_index=scene_index,
         total_scenes=total_scenes,
         aspect_ratio=effective_aspect,
+        content_track=content_track,
         world_preset=world_preset,
         concept_metaphors=concept_metaphors,
         visual_bible=visual_bible,

@@ -1,28 +1,32 @@
 # Ordo v2 会话交接卡
 
-> 更新时间：2026-12-23 ｜ 分支：`main`（已完成 FIX-01 ~ FIX-06 稳定性升级）
+> 更新时间：2026-12-24 ｜ 分支：`main`（已完成后台任务误跳修复 + 信息动效视频底座升级 + 实测 6 项渲染/修复 bug 根治）
 
 ## 1. 当前状态
-- 本地全套服务已重启并在线（`http://127.0.0.1:8080/api/health`、`:8001/health` 与 `:8002/internal/health` 均在线）：
-  - WSL2 Docker：`ordo-v2-postgres` (`:5432`，Flyway `v12`)、`ordo-v2-redis` (`:6379`)
-  - 渲染服务 `render-worker-node` (`:8002`)
-  - AI 编排 `agent-python` (`:8001`)
-  - 主后端 `backend-java` (`:8080`，已加载最新 `frontend/dist`)
-- 已按 P0 → P1 → P2 完成视频板块稳定性与体验升级（**FIX-01 ~ FIX-06**，零新增第三方依赖）：
-  1. **FIX-01（P0）**：`agent-python/app/llm/client.py` 将 `video_prop_library` 纳入 `_resolve_timeout_sec` 180s+ 白名单，防止复杂道具生成超时。
-  2. **FIX-02（P0）**：`render-worker-node` 专供 VLM 的 `vlm_anchor_sheet.jpg`（及 `annotate_sheet` 的 `.jpg` 输出）改用 JPEG 85 压缩（~150KB，Base64 `< 400KB`，远低于 1.5MB 拦截线）；`scene_code_graph.py` 自动识别 JPEG/PNG MIME 并用现有 `ffmpeg` 兜底压缩历史 >900KB PNG；VLM 调用异常降级时显式返回 `degraded: True`，前端 `VideoPage.vue` 在舞台标题栏显示橙色「VLM 降级未生效」标签并悬浮展示报错原因。
-  3. **FIX-03（P1）**：`readcheck.js` 放宽字幕带硬拦截至 `> 40%`（`> 12%` 记为 `SUBTITLE_BAND_EDGE_BRUSH` warning）、将 `HERO_OFF_CENTER` 降级为 warning、收紧 `HERO_EDGE_CLIPPED` 阈值至 `0.35 / 0.32`，避免非对称/径向光晕构图误杀。
-  4. **FIX-04（P1）**：`VideoService.renderProject` 导出补生成代码改为直调 `generateSceneCodeInternal(..., jobId)` 并透传前端选中的 `vlmProviderId` / `vlmModel`，取消导出可立即中断内层代码生成。
-  5. **FIX-05（P1）**：`VideoService.runGenerateAllScenesInternal` 在待生成段数 `>= 2` 时，**外层批量持有单用户 Redisson 锁**（守住防刷红线），先单次预生成共享道具库，再在独立 2 线程池内并发生成各段；取消任务可联动取消所有子 future。
-  6. **FIX-06（P2）**：`agent-python/app/video/audio/sfx.py` 优先加载 `audio/assets/{kind}.wav` 与 `ambient_{preset}.wav` CC0 实录资产（附 `assets/README.md` 规范），缺失时回退至升级后的电影级声学拟音合成器（带通扫频空气 whoosh、木质/机械击键、温暖钢琴泛音揭晓、粉噪房间底噪、-3dBFS 峰值归一化）。
+- 本地全套服务在线：`render-worker-node`（`:8002`，最新 CJK 回退/自适应容器/重叠坐标）、`agent-python`（`:8001`，最新防套娃与布局修复放权提示词）、`backend-java`（`:8080`，加载最新 `frontend/dist`）、PG/Redis（WSL2 Docker）。
+- 已完成 3 项主任务（零 Flyway 迁移、零新增第三方依赖、严守全部护栏红线）：
+  1. **视频后台任务「回到查看」误跳 AI 诊断修复**：`AiConcurrencyLockService` 增加 `page` + `jobId`/`projectId`/`sceneId`（未知任务返回 `""`）；新增 `GET /api/video/jobs/active` 与幂等取消钩子；联动全局悬浮条、刷新恢复与定向定位。
+  2. **信息动效视频 V4 第一阶段（排版 + 图表 + 动效）**：`lib.js` 新增 11 个 16:9 确定性组件；`agent-python` 升级 3 套风格与 `contentTrack` 提示词/样板；`backend-java` 持久化 `fact_bundle_json` 且默认跳过自动 2×2 道具库生成；`VideoPage.vue` 增加 3 选 1 模板卡片。
+  3. **真实场景 `vsc_5be359698f71` 暴露的 6 项 bug 修复**：
+     - **中文豆腐块**：`fonts.mjs` 的 `mono` 追加 `"Noto Sans SC"`；`ctx_proxy.js` 新增 `ensureCjkFontFallback` 在 `ctx.font` 赋值时自动兜底中文字体。
+     - **组件越界与自重叠**：`lib.js` 为 `drawBigMetric`（3 档，`<130` 左右排布）、`drawCostBreakdownBar`（3 档，`<115` 内部单行图例且 `<255` 隐藏脚注）、`drawKpiCompareCards` 等加严格宽高收束与脚注隐藏逻辑。
+     - **重叠坐标与修复放权**：`readcheck.js` 的 `TEXT_OVERLAP` 输出 `boxes` 坐标；`scene_code_graph.py` 增补防卡片套娃/推荐高度/`lib.font(...,'sans')` 规范，并在检测到重叠/越界/字幕带/裁切缺陷时放开整段布局重排权限（常规微调仍锁定局部修改）。
 
-## 2. 验证证据（全程 ¥0 本地/模拟测试，未消耗真实模型额度）
-- `render-worker-node`: `npm test` → **13/13 PASS**（含 JPEG 85 体积校验、非对称径向光晕不硬失败）
-- `agent-python`: `uv run pytest tests/test_video_engine.py tests/test_llm_client.py -q` → **29/29 PASS**（含 FIX-01 超时、FIX-02 JPEG/降级标志、FIX-06 资产优先与声学回退）
-- `backend-java`: `.\mvnw.cmd test -q -o -Dtest=VideoServiceTest` → **PASS**（含 FIX-04 导出取消中断与 FIX-05 2 并发+外层单次持锁实测）
-- 前端构建：`npm run build` → **PASS**（3.52s）
-- 无头 Edge CDP 实测 `http://127.0.0.1:8080`：验证 `VLM 降级未生效` 橙色标签与悬浮提示、紧凑诊断条、Step 1 方向/锁定/历史、桌面与 390px 移动零溢出、`consoleErrors: []`。
+## 2. 本轮改动文件
+- `render-worker-node/{core/fonts.mjs,core/ctx_proxy.js,core/lib.js,core/readcheck.js,tests/render_worker.test.mjs}`
+- `agent-python/{app/video/workflows/scene_code_graph.py,tests/test_video_engine.py}`
+- 前序任务改动保留：`backend-java/.../{AiConcurrencyLockService,AiWorkflowService,AiStreamingService,VideoController,VideoRepository,VideoService}.java`、`agent-python/app/video/{router.py,styles/builtins.py,workflows/storyboard_graph.py,workflows/scene_templates.py}`、`frontend/src/{App.vue,composables/useWorkbench.js,pages/DiagnosePage.vue,pages/VideoPage.vue}`。
 
-## 3. 未验证项与下一步
-- 未验证：真实 BYOK 模型消耗额度跑通全片 2 并发生成与导出；Docker Compose 生产镜像重建。
-- 备注：若本机代理启用了 TUN 虚拟 IP `198.18.x.x`，直连国内大模型域名需配置直连分流以免触发 SSRF 防护。
+## 3. 验证证据（全程 ¥0 本地/模拟测试）
+- `render-worker-node`：`npm test` → **15/15 PASS**（含 CJK 兜底、`h=150` 瀑布条 + `h=96` 大数字紧凑收束与重叠坐标回归）。
+- `agent-python`：`test_video_engine.py` + `test_llm_client.py` 前序 **30/30 PASS**；新增 `test_layout_fix_instruction_unlocks_reposition_and_normal_edit_stays_locked` 修正 `chat_stream` mock 后定向复跑 **1/1 PASS**（1.49s，尚未合并重跑全量 31 例）。
+- 真实场景 `vsc_5be359698f71`（DB v2 代码 4,319 字符，原采样 `[1.93, 6.1, 10.1, 12.75, 16.6, 19.0]`）¥0 Skia 复测：
+  - 修复前（DB 旧报告）：`passed: false`，`TEXT_OVERLAP`（`t=10.10s` `¥0.5`/`毛利率`），`MODERATE_TEXT_CONTRAST`（`2.71:1`），均帧 `9.3ms`。
+  - 修复后（新版 worker）：`passed: true`，`issues: []`，`warnings: []`，均帧 `10.9ms`；子代理 6 帧复核确认 0 豆腐块、0 文字重叠、组件未溢出。
+- 前序已通过：`backend-java` 全量 `134/134 PASS`、`VideoServiceTest PASS`、`frontend npm run build PASS`、无头 Edge CDP 验证 `verify_pill.mjs` 与 `verify_video_v4_ui.mjs` 均通过。
+
+## 4. 未验证项与下一步
+- 未验证：更新提示词后的**真实 BYOK 模型**重新生成或「一键按清单修复」实测；`agent-python` 31 例合并全量复跑；`evaluation/ui-check.mjs` 完整 SMTP 注册流程。
+- 遗留说明：旧 v2 代码自身保留外层套娃 `drawGlassCard`（徽章压边）、虚线框贴近瀑布条顶边、`h=96` 卡片内 `+6.4元/杯` 偏小贴底，需在重新生成时由新提示词消除。
+- 下一步：用户可在 `vsc_5be359698f71` 点「0-Token 重渲预览」免费刷新，或授权后测试新版真实模型生成/按清单修复。
+- 备注：`temp/` 为原有未跟踪目录；本次未执行 `git commit` 或 `git push`。

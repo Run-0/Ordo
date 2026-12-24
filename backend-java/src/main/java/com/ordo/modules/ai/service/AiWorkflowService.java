@@ -107,7 +107,7 @@ public class AiWorkflowService {
 
         int finalCount = count;
         String finalFocus = focus;
-        Map<String, Object> result = executeGuardedWorkflow(userId, "生成选题建议", (llmConfig, traceId) -> {
+        Map<String, Object> result = executeGuardedWorkflow(userId, "生成选题建议", "planning", (llmConfig, traceId) -> {
             Map<String, Object> payload = new LinkedHashMap<>();
             payload.put("userId", userId);
             payload.put("syncDb", true);
@@ -151,7 +151,7 @@ public class AiWorkflowService {
         workspaceRepository.ensureUserWorkspaceInitialized(userId);
         Map<String, Object> stateSnapshot = workspaceRepository.loadState(userId);
 
-        Map<String, Object> result = executeGuardedWorkflow(userId, "评估新想法", (llmConfig, traceId) -> {
+        Map<String, Object> result = executeGuardedWorkflow(userId, "评估新想法", "idea", (llmConfig, traceId) -> {
             Map<String, Object> payload = new LinkedHashMap<>();
             payload.put("userId", userId);
             payload.put("llmConfig", llmConfig);
@@ -182,7 +182,7 @@ public class AiWorkflowService {
         Object trendHint = body.getOrDefault("trendHint", "");
         Object focus = body.getOrDefault("focus", "");
 
-        Map<String, Object> diagnosis = executeGuardedWorkflow(userId, "AI 诊断", (llmConfig, traceId) -> {
+        Map<String, Object> diagnosis = executeGuardedWorkflow(userId, "AI 诊断", "diagnose", (llmConfig, traceId) -> {
             Map<String, Object> payload = new LinkedHashMap<>();
             payload.put("userId", userId);
             payload.put("syncDb", true);
@@ -247,7 +247,7 @@ public class AiWorkflowService {
         String originalSourcesJson = ItemService.sourcesFingerprint(currentState.get("sources"), objectMapper);
         String originalProfileJson = writeJsonSafe(currentState.get("profile"));
 
-        Map<String, Object> verifyResult = executeGuardedWorkflow(userId, "AI 对照核查", (llmConfig, traceId) -> {
+        Map<String, Object> verifyResult = executeGuardedWorkflow(userId, "AI 对照核查", "studio", (llmConfig, traceId) -> {
             Map<String, Object> payload = new LinkedHashMap<>();
             payload.put("userId", userId);
             payload.put("llmConfig", llmConfig);
@@ -327,7 +327,7 @@ public class AiWorkflowService {
             throw ApiException.badRequest("当前正文为空，请先写一点正文或 AI 起草后再生成视频分镜。");
         }
 
-        Map<String, Object> result = executeGuardedWorkflow(userId, "视频分镜脚本", (llmConfig, traceId) -> {
+        Map<String, Object> result = executeGuardedWorkflow(userId, "视频分镜脚本", "studio", (llmConfig, traceId) -> {
             Map<String, Object> payload = new LinkedHashMap<>();
             payload.put("userId", userId);
             payload.put("llmConfig", llmConfig);
@@ -361,13 +361,23 @@ public class AiWorkflowService {
             String taskLabel,
             BiFunction<Map<String, Object>, String, Map<String, Object>> runner
     ) {
+        return executeGuardedWorkflow(userId, taskLabel, AiConcurrencyLockService.inferPageFromTaskLabel(taskLabel), runner);
+    }
+
+    @SuppressWarnings("unchecked")
+    public Map<String, Object> executeGuardedWorkflow(
+            long userId,
+            String taskLabel,
+            String page,
+            BiFunction<Map<String, Object>, String, Map<String, Object>> runner
+    ) {
         ConnectionService.ResolvedLlmConfig active = connectionService.resolveActiveLlmConfig(userId);
         ConnectionRepository.GuardSettingsRow guardSettings = connectionRepository.getOrCreateGuardSettings(userId);
         String dayKey = budgetService.currentDbDayKey();
         BigDecimal dbTodaySpent = connectionRepository.getTodaySpentCny(userId, dayKey);
         String traceId = currentTraceId();
 
-        AiConcurrencyLockService.LockHandle lockHandle = lockService.tryAcquire(userId, taskLabel);
+        AiConcurrencyLockService.LockHandle lockHandle = lockService.tryAcquire(userId, taskLabel, page);
         AiDailyBudgetService.BudgetReservation reservation = null;
         try {
             reservation = budgetService.preDeduct(userId, guardSettings.dailyLimitCny(), dbTodaySpent);

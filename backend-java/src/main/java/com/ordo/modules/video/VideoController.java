@@ -276,6 +276,13 @@ public class VideoController {
         return videoService.renderProject(principal.userId(), projectId, body);
     }
 
+    @GetMapping("/api/video/jobs/active")
+    public Map<String, Object> getActiveJob(
+            @AuthenticationPrincipal AuthPrincipal principal
+    ) {
+        return videoService.findActiveJob(principal.userId());
+    }
+
     @GetMapping("/api/video/jobs/{jobId}")
     public Map<String, Object> getJob(
             @AuthenticationPrincipal AuthPrincipal principal,
