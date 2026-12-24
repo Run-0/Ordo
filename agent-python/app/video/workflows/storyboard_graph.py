@@ -1,21 +1,16 @@
 from __future__ import annotations
 
 import asyncio
-import base64
-import hashlib
 import json
-from pathlib import Path
 import re
 from typing import Any, TypedDict
 
 from langgraph.graph import END, START, StateGraph
 
 from app.llm.client import AsyncLlmClient, LlmConfig, WorkflowError
-from app.tts.edge_tts_service import synthesize_speech
 from app.video.audio.bgm_catalog import compute_scene_beats, get_bgm_info
 from app.video.facts.factory import create_fact_provider
 from app.video.facts.rag_kb_provider import RagRetrieverFn
-from app.video.storage import get_video_tmp_dir
 from app.video.styles.builtins import BUILTIN_STYLES_BY_SLUG, recommend_builtin_style_slug
 
 
@@ -72,7 +67,7 @@ VALID_DRAW_MODES = (
     "mass_simulation",
     "curve_reveal",
 )
-VALID_AUDIO_MODES = ("cinema_sfx", "beat_sync", "silent", "narrated")
+VALID_AUDIO_MODES = ("cinema_sfx", "beat_sync", "silent")
 VALID_CONTENT_TRACKS = ("auto", "business_data", "tech_architecture", "thinking_cards")
 VALID_VISUAL_MODES = (
     "auto",
@@ -751,84 +746,6 @@ def _build_deterministic_cinema_segments(
     return segments
 
 
-def _build_deterministic_scenes(
-    *,
-    topic: str,
-    facts: list[dict[str, Any]],
-    audio_mode: str,
-    scene_count: int,
-) -> list[dict[str, Any]]:
-    """Legacy V2 9:16 deterministic storyboard fallback."""
-    scenes: list[dict[str, Any]] = []
-    target = max(3, min(8, scene_count or max(3, min(5, len(facts) + 1))))
-
-    scenes.append(
-        {
-            "sceneOrder": 1,
-            "shotType": "hook_title",
-            "cameraMove": "push_in",
-            "drawMode": "concrete_action",
-            "stepTag": "OPENING HOOK",
-            "badge": "01 · 开篇钩子",
-            "keyword": topic[:22],
-            "narration": f"30秒看懂：{topic}，为什么多数人第一步就做错了？",
-            "visualIntent": "全屏电影感大字动效开场 + 柔和聚光灯与大比例几何剪影，微推镜头切入",
-            "transitionHint": "鼓点硬切 + 幕内向上弹性推入",
-            "evidenceIds": facts[0].get("evidenceIds", []) if facts else [],
-            "citation": facts[0].get("citation", "") if facts else "",
-            "factVerificationTag": facts[0].get("verificationTag", "公开通识/待核实") if facts else "公开通识/待核实",
-            "beatCount": 8,
-            "subtitles": [],
-            "sampleTimes": [],
-        }
-    )
-
-    transitions = (
-        "鼓点硬切 + 左右对比卡片弹入",
-        "鼓点硬切 + 关键数字计数推进",
-        "鼓点硬切 + 增长曲线平滑展开",
-        "鼓点硬切 + 核心结论定格收束",
-    )
-
-    for idx in range(1, target):
-        fact = facts[min(idx - 1, len(facts) - 1)] if facts else {}
-        claim = str(fact.get("claim") or f"核心拆解第 {idx} 步").strip()
-        detail = str(fact.get("detail") or claim).strip()
-        is_last = idx == target - 1
-        badge = f"0{idx + 1} · 总结结论" if is_last else f"0{idx + 1} · 关键拆解"
-        narration = (
-            claim[:36]
-            if audio_mode == "beat_sync"
-            else (detail[:68] if len(detail) > len(claim) else f"{claim}。记住这个关键判断边界。")
-        )
-        scenes.append(
-            {
-                "sceneOrder": idx + 1,
-                "shotType": _default_shot_type(idx, target),
-                "cameraMove": _default_camera_move(idx),
-                "drawMode": "concrete_action",
-                "stepTag": f"STEP 0{idx + 1}",
-                "badge": badge,
-                "keyword": _extract_keyword(claim, f"要点 {idx}"),
-                "narration": narration,
-                "visualIntent": (
-                    "左右分屏强对比误区与正确做法（主体占屏 60%+）" if idx == 1 else
-                    ("动态数据柱状图与核心指标增长" if idx == 2 else
-                     ("折线趋势图动态绘出与高亮节点" if idx == 3 else "全屏金句定格与核心主体收束"))
-                ),
-                "transitionHint": transitions[(idx - 1) % len(transitions)],
-                "evidenceIds": list(fact.get("evidenceIds") or []),
-                "citation": str(fact.get("citation") or ""),
-                "factVerificationTag": str(fact.get("verificationTag") or "公开通识/待核实"),
-                "beatCount": 8,
-                "subtitles": [],
-                "sampleTimes": [],
-            }
-        )
-
-    return scenes
-
-
 def _run_layer0_facts(state: StoryboardState, rag_retriever: RagRetrieverFn | None = None) -> dict[str, Any]:
     provider = create_fact_provider(state.get("knowledge_mode"), rag_retriever=rag_retriever)
     ctx: dict[str, Any] = {
@@ -1200,198 +1117,94 @@ def _build_storyboard_graph(rag_retriever: RagRetrieverFn | None = None):
     def layer1b_storyboard(state: StoryboardState) -> StoryboardState:
         bundle = state["fact_bundle"]
         facts = bundle.get("facts") or []
-        audio_mode = state.get("audio_mode") or "cinema_sfx"
-        aspect_ratio = state.get("aspect_ratio") or "16:9"
-        scene_count = int(state.get("scene_count") or (3 if aspect_ratio == "16:9" else 4))
+        scene_count = int(state.get("scene_count") or 3)
         llm_config = state.get("llm_config")
         usage_records = list(state.get("usage_records") or [])
 
-        # --- V3 16:9 Pure-Caption Motion Graphics Mode ---
-        if aspect_ratio == "16:9":
-            track = _normalize_content_track(state.get("content_track"))
-            world_preset = state.get("world_preset") or _infer_world_preset(
-                str(state.get("topic") or ""),
-                style_name=str(state.get("style_name") or ""),
+        # Single-track 16:9 Pure-Caption Motion Graphics Mode
+        track = _normalize_content_track(state.get("content_track"))
+        world_preset = state.get("world_preset") or _infer_world_preset(
+            str(state.get("topic") or ""),
+            style_name=str(state.get("style_name") or ""),
+        )
+        metaphors = list(state.get("concept_metaphors") or [])
+        visual_bible = str(state.get("visual_bible") or "")
+        if llm_config is None:
+            segments = _build_deterministic_cinema_segments(
+                topic=str(state.get("topic") or "未命名选题"),
+                facts=facts,
+                concept_metaphors=metaphors,
+                scene_count=scene_count,
+                knowledge_mode=str(state.get("knowledge_mode") or "NONE"),
+                content_track=track,
             )
-            metaphors = list(state.get("concept_metaphors") or [])
-            visual_bible = str(state.get("visual_bible") or "")
-            if llm_config is None:
-                segments = _build_deterministic_cinema_segments(
-                    topic=str(state.get("topic") or "未命名选题"),
-                    facts=facts,
-                    concept_metaphors=metaphors,
-                    scene_count=scene_count,
-                    knowledge_mode=str(state.get("knowledge_mode") or "NONE"),
-                    content_track=track,
-                )
-                return {
-                    "scenes": segments,
-                    "visual_bible": visual_bible,
-                    "world_preset": world_preset,
-                    "usage_records": usage_records,
-                }
-
-            vmode = _normalize_visual_mode(state.get("visual_mode"))
-            vmode_desc = (
-                f"全片锁定画法为【{vmode}】"
-                if vmode in CONCRETE_VISUAL_MODES
-                else "按每段 conceptMetaphors[i].visualMode 混搭 4 种非卡片画法（simulation_stage / whiteboard_sketch / kinetic_typo / editorial_infographic）"
-            )
-            system_prompt = (
-                "你是 16:9 电影感知识短片导演（对标 3Blue1Brown / Kurzgesagt 极简几何 / Vox / lemo-opuscar）。"
-                f"{vmode_desc}。观众读底部单行极简字幕，同时看上方 80% 真正会动、有生命力的视觉舞台演进，**严禁设计 3–4 个并排空心文字卡片**！\n\n"
-                f"请基于给定的 worldPreset（{world_preset}）与 conceptMetaphors，编写 {max(2, min(5, scene_count))} 个【连续段落（segments）】，"
-                "每段时长 14-22 秒，每段围绕 1 个核心动态舞台演进 3-5 句短字幕，禁止 3-4 秒就硬切。\n\n"
-                "严格输出 JSON：{\"segments\": [...]}\n"
-                "每个 segment 包含：\n"
-                "- segmentOrder (1..N)\n"
-                "- title (段落简短标题，如：幽灵刹车波扩散)\n"
-                "- visualMode (\"simulation_stage\" | \"whiteboard_sketch\" | \"kinetic_typo\" | \"editorial_infographic\"，严格承接对应 conceptMetaphors 的 visualMode)\n"
-                "- durationSec (14.0 - 22.0)\n"
-                "- visualStage (详细描述屏上真正要画出来的动态舞台、运动主体/手绘草图/大字编排与镜头推拉，严禁写成多列文字卡片)\n"
-                "- subtitles (3-5 项，按时间顺序排列)：\n"
-                "  - startSec, endSec (单句停留 2.8-4.8s；每段结尾或中后段留一次 2.0-3.2s 无字幕看图/揭晓空档)\n"
-                "  - text (单行极简电影字幕，10-20 个中文字，口语利落)\n"
-                "  - mode (\"center_blank\" 仅用于开篇提问或结尾核心结论 | \"bottom\" 底部单行)\n"
-                "  - drawMode (\"blank\" | \"metric_hero\" | \"cost_breakdown\" | \"compare_cards\" | \"trend_chart\" | \"bar_rank\" | \"arch_flow\" | \"key_points\")\n"
-                "  - subject (屏上可见的核心模块：如大数字卡 / 成本拆解条 / 双栏对比卡 / 折线趋势图 / 架构节点流)\n"
-                "  - verb (字幕出现后 0.3s 内发生的具体动效：如数字滚动落定、成本分段展开、对比卡弹性入场、折线拐点显影)\n"
-                "  - camera (如：微推进 1.0x→1.03x / 稳态定格)\n"
-                "  - sfxHint (事件音效提示：click / riser / reveal / bass_drop / whoosh / silent)\n"
-                "- evidenceIds (字符串数组), citation (出处或『行业测算示意』)\n\n"
-                "硬性自查：\n"
-                "1. 每段只突出 1 个核心图表/对比模块，保留大留白呼吸感，绝不堆满小字。\n"
-                "2. 禁止规划手绘人物、人脸、手掌或复杂写实物体。\n"
-                "3. 仅输出合法 JSON，不要任何解释文字；JSON 字符串值内部严禁使用英文双引号 \"，如需引用请统一用中文「」，严禁尾逗号。"
-            )
-            user_payload = {
-                "topic": state.get("topic"),
-                "worldPreset": world_preset,
-                "styleName": state.get("style_name") or "",
-                "visualBible": visual_bible,
-                "conceptMetaphors": metaphors,
-                "facts": facts[:8],
-            }
-            if str(state.get("direction_hint") or "").strip():
-                user_payload["directionHint"] = str(state.get("direction_hint") or "").strip()[:300]
-            client = AsyncLlmClient(llm_config)
-            validation_err_text = ""
-            errs: list[str] = []
-            normalized: list[dict[str, Any]] = []
-            for sb_try in range(2):
-                suffix = f"上次输出未通过静态校验，请立即修正：{validation_err_text}" if validation_err_text else ""
-                messages = _fit_messages_to_byte_budget(
-                    system_prompt,
-                    user_payload,
-                    max_bytes=22_000,
-                    extra_suffix=suffix,
-                )
-                try:
-                    res = asyncio.run(
-                        client.chat(
-                            messages,
-                            task_label=f"video_storyboard_try{sb_try + 1}",
-                        )
-                    )
-                except WorkflowError as exc:
-                    exc.usage_records = [*usage_records, *client.usage_records]
-                    raise
-                finally:
-                    usage_records.extend(client.usage_records)
-                    client.usage_records.clear()
-                raw = str(res.content or "").strip()
-                try:
-                    parsed = extract_json_object(raw)
-                except Exception as exc:
-                    err_detail = _format_json_parse_error(raw, exc)
-                    if sb_try == 0:
-                        validation_err_text = (
-                            f"JSON 语法解析失败：{err_detail}。"
-                            "请输出严格合法的 JSON，字符串内部引号请统一改用中文「」且不要出现尾逗号或注释。"
-                        )
-                        continue
-                    raise WorkflowError(
-                        f"模型返回的 16:9 电影分镜 JSON 无法解析，请重试。（{err_detail}）",
-                        status_code=502,
-                        code="STORYBOARD_PARSE_ERROR",
-                        usage_records=usage_records,
-                    ) from exc
-
-                raw_segs = parsed.get("segments") if isinstance(parsed, dict) else parsed
-                fell_back_to_scenes = False
-                if not isinstance(raw_segs, list) or not raw_segs:
-                    raw_segs = parsed.get("scenes") if isinstance(parsed, dict) else []
-                    fell_back_to_scenes = True
-                if not isinstance(raw_segs, list) or not raw_segs:
-                    raise WorkflowError(
-                        "模型未返回有效的电影段落分镜，请重试。",
-                        status_code=502,
-                        code="STORYBOARD_EMPTY",
-                        usage_records=usage_records,
-                    )
-                normalized = _normalize_cinema_segments(raw_segs, knowledge_mode=str(state.get("knowledge_mode") or "NONE"))
-                if not normalized or (fell_back_to_scenes and not any(s.get("subtitles") for s in normalized)):
-                    raise WorkflowError(
-                        "模型返回的分镜缺少 16:9 连续电影字幕数组（subtitles），请重试。",
-                        status_code=502,
-                        code="STORYBOARD_EMPTY",
-                        usage_records=usage_records,
-                    )
-                errs = validate_cinema_storyboard(normalized)
-                if not errs:
-                    break
-                validation_err_text = "；".join(errs)
-
-            out_state: StoryboardState = {
-                "scenes": normalized,
+            return {
+                "scenes": segments,
                 "visual_bible": visual_bible,
                 "world_preset": world_preset,
                 "usage_records": usage_records,
             }
-            if errs:
-                out_state["validation_warnings"] = errs
-            return out_state
 
-        # --- Legacy V2 9:16 Portrait Mode ---
-        if llm_config is not None:
-            style_name = str(state.get("style_name") or "").strip()
-            style_meta = state.get("style_meta") or {}
-            bg0 = str((style_meta.get("bgStops") or ["#FBF8F1"])[0]).lstrip("#")
-            is_light_style = True
-            if len(bg0) == 6:
-                try:
-                    lum = (0.299 * int(bg0[0:2], 16) + 0.587 * int(bg0[2:4], 16) + 0.114 * int(bg0[4:6], 16)) / 255.0
-                    is_light_style = lum > 0.52
-                except ValueError:
-                    is_light_style = True
-            if any(k in style_name for k in ("夜曲", "暗调", "蓝图", "黑")):
-                is_light_style = False
-            elif any(k in style_name for k in ("寓言", "暖纸", "纸感")):
-                is_light_style = True
-
-            mother_tone = (
-                f"当前所选母版：【寓言 · 暖纸三层视差舞台】（{style_name or '默认暖白纸感'}）"
-                if is_light_style
-                else f"当前所选母版：【夜曲 · 深邃暗调机制空间】（{style_name or '夜曲暗调电影风'}）"
-            )
-            system_prompt = (
-                "你是抖音 #Vibe知识大赏的顶级视觉短视频导演。\n"
-                f"{mother_tone}\n"
-                "严格输出 JSON 对象：{\"visualBible\":\"...\",\"scenes\":[...]}\n"
-                "每幕包含 sceneOrder, shotType, cameraMove, stepTag, badge, keyword, narration, visualIntent, transitionHint, evidenceIds, citation, beatCount。\n"
-                "仅输出合法 JSON。"
-            )
-            v2_messages = _fit_messages_to_byte_budget(
+        vmode = _normalize_visual_mode(state.get("visual_mode"))
+        vmode_desc = (
+            f"全片锁定画法为【{vmode}】"
+            if vmode in CONCRETE_VISUAL_MODES
+            else "按每段 conceptMetaphors[i].visualMode 混搭 4 种非卡片画法（simulation_stage / whiteboard_sketch / kinetic_typo / editorial_infographic）"
+        )
+        system_prompt = (
+            "你是 16:9 电影感知识短片导演（对标 3Blue1Brown / Kurzgesagt 极简几何 / Vox / lemo-opuscar）。"
+            f"{vmode_desc}。观众读底部单行极简字幕，同时看上方 80% 真正会动、有生命力的视觉舞台演进，**严禁设计 3–4 个并排空心文字卡片**！\n\n"
+            f"请基于给定的 worldPreset（{world_preset}）与 conceptMetaphors，编写 {max(2, min(5, scene_count))} 个【连续段落（segments）】，"
+            "每段时长 14-22 秒，每段围绕 1 个核心动态舞台演进 3-5 句短字幕，禁止 3-4 秒就硬切。\n\n"
+            "严格输出 JSON：{\"segments\": [...]}\n"
+            "每个 segment 包含：\n"
+            "- segmentOrder (1..N)\n"
+            "- title (段落简短标题，如：幽灵刹车波扩散)\n"
+            "- visualMode (\"simulation_stage\" | \"whiteboard_sketch\" | \"kinetic_typo\" | \"editorial_infographic\"，严格承接对应 conceptMetaphors 的 visualMode)\n"
+            "- durationSec (14.0 - 22.0)\n"
+            "- visualStage (详细描述屏上真正要画出来的动态舞台、运动主体/手绘草图/大字编排与镜头推拉，严禁写成多列文字卡片)\n"
+            "- subtitles (3-5 项，按时间顺序排列)：\n"
+            "  - startSec, endSec (单句停留 2.8-4.8s；每段结尾或中后段留一次 2.0-3.2s 无字幕看图/揭晓空档)\n"
+            "  - text (单行极简电影字幕，10-20 个中文字，口语利落)\n"
+            "  - mode (\"center_blank\" 仅用于开篇提问或结尾核心结论 | \"bottom\" 底部单行)\n"
+            "  - drawMode (\"blank\" | \"metric_hero\" | \"cost_breakdown\" | \"compare_cards\" | \"trend_chart\" | \"bar_rank\" | \"arch_flow\" | \"key_points\")\n"
+            "  - subject (屏上可见的核心模块：如大数字卡 / 成本拆解条 / 双栏对比卡 / 折线趋势图 / 架构节点流)\n"
+            "  - verb (字幕出现后 0.3s 内发生的具体动效：如数字滚动落定、成本分段展开、对比卡弹性入场、折线拐点显影)\n"
+            "  - camera (如：微推进 1.0x→1.03x / 稳态定格)\n"
+            "  - sfxHint (事件音效提示：click / riser / reveal / bass_drop / whoosh / silent)\n"
+            "- evidenceIds (字符串数组), citation (出处或『行业测算示意』)\n\n"
+            "硬性自查：\n"
+            "1. 每段只突出 1 个核心图表/对比模块，保留大留白呼吸感，绝不堆满小字。\n"
+            "2. 禁止规划手绘人物、人脸、手掌或复杂写实物体。\n"
+            "3. 仅输出合法 JSON，不要任何解释文字；JSON 字符串值内部严禁使用英文双引号 \"，如需引用请统一用中文「」，严禁尾逗号。"
+        )
+        user_payload = {
+            "topic": state.get("topic"),
+            "worldPreset": world_preset,
+            "styleName": state.get("style_name") or "",
+            "visualBible": visual_bible,
+            "conceptMetaphors": metaphors,
+            "facts": facts[:8],
+        }
+        if str(state.get("direction_hint") or "").strip():
+            user_payload["directionHint"] = str(state.get("direction_hint") or "").strip()[:300]
+        client = AsyncLlmClient(llm_config)
+        validation_err_text = ""
+        errs: list[str] = []
+        normalized: list[dict[str, Any]] = []
+        for sb_try in range(2):
+            suffix = f"上次输出未通过静态校验，请立即修正：{validation_err_text}" if validation_err_text else ""
+            messages = _fit_messages_to_byte_budget(
                 system_prompt,
-                {"topic": state.get("topic"), "sceneCount": scene_count, "facts": facts},
+                user_payload,
                 max_bytes=22_000,
+                extra_suffix=suffix,
             )
-            client = AsyncLlmClient(llm_config)
             try:
                 res = asyncio.run(
                     client.chat(
-                        v2_messages,
-                        task_label="video_storyboard",
+                        messages,
+                        task_label=f"video_storyboard_try{sb_try + 1}",
                     )
                 )
             except WorkflowError as exc:
@@ -1399,64 +1212,59 @@ def _build_storyboard_graph(rag_retriever: RagRetrieverFn | None = None):
                 raise
             finally:
                 usage_records.extend(client.usage_records)
+                client.usage_records.clear()
             raw = str(res.content or "").strip()
             try:
                 parsed = extract_json_object(raw)
             except Exception as exc:
+                err_detail = _format_json_parse_error(raw, exc)
+                if sb_try == 0:
+                    validation_err_text = (
+                        f"JSON 语法解析失败：{err_detail}。"
+                        "请输出严格合法的 JSON，字符串内部引号请统一改用中文「」且不要出现尾逗号或注释。"
+                    )
+                    continue
                 raise WorkflowError(
-                    f"模型返回的分镜 JSON 无法解析，请重试。（{_format_json_parse_error(raw, exc)}）",
+                    f"模型返回的 16:9 电影分镜 JSON 无法解析，请重试。（{err_detail}）",
                     status_code=502,
                     code="STORYBOARD_PARSE_ERROR",
                     usage_records=usage_records,
                 ) from exc
 
-            items = parsed.get("scenes") if isinstance(parsed, dict) else parsed
-            visual_bible = str(parsed.get("visualBible") or "").strip()[:300] if isinstance(parsed, dict) else ""
-            if not isinstance(items, list) or len(items) < 1:
-                raise WorkflowError("模型未返回有效的分镜列表，请重试。", status_code=502, code="STORYBOARD_EMPTY", usage_records=usage_records)
-            normalized = []
-            total_n = min(8, len(items))
-            for i, s in enumerate(items[:8], start=1):
-                verify_tag = str(
-                    s.get("factVerificationTag")
-                    or ("知识库证据已关联" if state.get("knowledge_mode") == "KB" else "公开通识/待核实")
+            raw_segs = parsed.get("segments") if isinstance(parsed, dict) else parsed
+            fell_back_to_scenes = False
+            if not isinstance(raw_segs, list) or not raw_segs:
+                raw_segs = parsed.get("scenes") if isinstance(parsed, dict) else []
+                fell_back_to_scenes = True
+            if not isinstance(raw_segs, list) or not raw_segs:
+                raise WorkflowError(
+                    "模型未返回有效的电影段落分镜，请重试。",
+                    status_code=502,
+                    code="STORYBOARD_EMPTY",
+                    usage_records=usage_records,
                 )
-                raw_citation = str(s.get("citation") or "").strip()[:32]
-                if raw_citation == verify_tag:
-                    raw_citation = ""
-                raw_shot = str(s.get("shotType") or "").strip().lower()
-                shot_type = raw_shot if raw_shot in VALID_SHOT_TYPES else _default_shot_type(i - 1, total_n)
-                raw_cam = str(s.get("cameraMove") or "").strip().lower()
-                camera_move = raw_cam if raw_cam in VALID_CAMERA_MOVES else _default_camera_move(i - 1)
-                normalized.append(
-                    {
-                        "sceneOrder": i,
-                        "shotType": shot_type,
-                        "cameraMove": camera_move,
-                        "drawMode": "concrete_action",
-                        "stepTag": str(s.get("stepTag") or f"STEP {i:02d}")[:20].upper(),
-                        "badge": str(s.get("badge") or f"0{i} · 分镜")[:16],
-                        "keyword": str(s.get("keyword") or _extract_keyword(s.get("narration", "")))[:24],
-                        "narration": str(s.get("narration") or "").strip()[:120],
-                        "visualIntent": str(s.get("visualIntent") or "中段大比例动态视觉演示")[:200],
-                        "transitionHint": str(s.get("transitionHint") or "鼓点硬切 + 幕内弹性推入")[:60],
-                        "evidenceIds": list(s.get("evidenceIds") or []),
-                        "citation": raw_citation,
-                        "factVerificationTag": verify_tag,
-                        "beatCount": max(4, min(16, int(s.get("beatCount") or 6))),
-                        "subtitles": [],
-                        "sampleTimes": [],
-                    }
+            normalized = _normalize_cinema_segments(raw_segs, knowledge_mode=str(state.get("knowledge_mode") or "NONE"))
+            if not normalized or (fell_back_to_scenes and not any(s.get("subtitles") for s in normalized)):
+                raise WorkflowError(
+                    "模型返回的分镜缺少 16:9 连续电影字幕数组（subtitles），请重试。",
+                    status_code=502,
+                    code="STORYBOARD_EMPTY",
+                    usage_records=usage_records,
                 )
-            return {"scenes": normalized, "visual_bible": visual_bible, "usage_records": usage_records}
+            errs = validate_cinema_storyboard(normalized)
+            if not errs:
+                break
+            validation_err_text = "；".join(errs)
 
-        scenes = _build_deterministic_scenes(
-            topic=state.get("topic") or "未命名选题",
-            facts=facts,
-            audio_mode=audio_mode,
-            scene_count=scene_count,
-        )
-        return {"scenes": scenes, "visual_bible": "", "usage_records": usage_records}
+        out_state: StoryboardState = {
+            "scenes": normalized,
+            "visual_bible": visual_bible,
+            "world_preset": world_preset,
+            "usage_records": usage_records,
+        }
+        if errs:
+            out_state["validation_warnings"] = errs
+        return out_state
 
     def layer2_timing(state: StoryboardState) -> StoryboardState:
         audio_mode = state.get("audio_mode") or "cinema_sfx"
@@ -1464,27 +1272,12 @@ def _build_storyboard_graph(rag_retriever: RagRetrieverFn | None = None):
         bpm = int(state.get("bgm_bpm") or bgm["bpm"])
         beat_offset_ms = int(state.get("bgm_beat_offset_ms") if state.get("bgm_beat_offset_ms") is not None else bgm["beatOffsetMs"])
         beat_sec = 60.0 / max(40, min(240, bpm))
-        voice_id = state.get("voice_id") or "zh-CN-XiaoxiaoNeural"
-        do_tts = bool(state.get("synthesize_tts", False))
-
-        tts_cache_dir = get_video_tmp_dir() / "tts_cache"
-        tts_cache_dir.mkdir(parents=True, exist_ok=True)
 
         timed_scenes: list[dict[str, Any]] = []
         for s in state["scenes"]:
             item = dict(s)
             subs = item.get("subtitles") or []
-            if audio_mode in ("cinema_sfx", "silent"):
-                max_end = max((_safe_float(x.get("endSec"), 0.0) for x in subs if isinstance(x, dict)), default=0.0)
-                dur_sec = round(max(_safe_float(item.get("durationSec"), 14.0), max_end + 0.6), 3)
-                item["durationSec"] = dur_sec
-                item["audioDurationMs"] = int(round(dur_sec * 1000))
-                item["beats"] = compute_scene_beats(dur_sec, bpm, beat_offset_ms)
-                item["audioWords"] = []
-                item["audioPath"] = ""
-                if subs:
-                    item["sampleTimes"] = compute_cinema_sample_times(subs, dur_sec)
-            elif audio_mode == "beat_sync":
+            if audio_mode == "beat_sync":
                 if subs and item.get("durationSec"):
                     dur_sec = round(float(item["durationSec"]), 3)
                     item["beatCount"] = max(4, int(round(dur_sec / beat_sec)))
@@ -1500,51 +1293,15 @@ def _build_storyboard_graph(rag_retriever: RagRetrieverFn | None = None):
                 if subs:
                     item["sampleTimes"] = compute_cinema_sample_times(subs, dur_sec)
             else:
-                narration = str(item.get("narration") or "").strip()
-                text_hash = hashlib.sha256(f"{voice_id}|{narration}".encode("utf-8")).hexdigest()[:16]
-                cached_mp3 = tts_cache_dir / f"{text_hash}.mp3"
-                cached_meta = tts_cache_dir / f"{text_hash}.json"
-
-                if do_tts and narration:
-                    if cached_mp3.exists() and cached_meta.exists():
-                        meta = json.loads(cached_meta.read_text(encoding="utf-8"))
-                        item["audioPath"] = str(cached_mp3)
-                        item["audioDurationMs"] = int(meta["durationMs"])
-                        item["durationSec"] = round(int(meta["durationMs"]) / 1000.0, 3)
-                        item["audioWords"] = meta.get("words") or []
-                    else:
-                        tts_res = None
-                        for _attempt in range(2):
-                            try:
-                                tts_res = asyncio.run(synthesize_speech(text=narration, voice=voice_id))
-                                break
-                            except Exception:
-                                tts_res = None
-                        if tts_res:
-                            cached_mp3.write_bytes(base64.b64decode(tts_res["audioBase64"]))
-                            cached_meta.write_text(
-                                json.dumps({"durationMs": tts_res["durationMs"], "words": tts_res["words"]}, ensure_ascii=False),
-                                encoding="utf-8",
-                            )
-                            item["audioPath"] = str(cached_mp3)
-                            item["audioDurationMs"] = int(tts_res["durationMs"])
-                            item["durationSec"] = round(int(tts_res["durationMs"]) / 1000.0, 3)
-                            item["audioWords"] = tts_res["words"]
-                        else:
-                            est_ms = max(2400, int(len(narration) * 230))
-                            item["audioPath"] = ""
-                            item["audioDurationMs"] = est_ms
-                            item["durationSec"] = round(est_ms / 1000.0, 3)
-                            item["audioWords"] = _synthetic_words(narration, est_ms)
-                else:
-                    est_ms = max(2400, int(len(narration) * 230))
-                    item["audioPath"] = ""
-                    item["audioDurationMs"] = est_ms
-                    item["durationSec"] = round(est_ms / 1000.0, 3)
-                    item["audioWords"] = _synthetic_words(narration, est_ms)
-
-                item["beats"] = compute_scene_beats(item["durationSec"], bpm, beat_offset_ms)
-
+                max_end = max((_safe_float(x.get("endSec"), 0.0) for x in subs if isinstance(x, dict)), default=0.0)
+                dur_sec = round(max(_safe_float(item.get("durationSec"), 14.0), max_end + 0.6), 3)
+                item["durationSec"] = dur_sec
+                item["audioDurationMs"] = int(round(dur_sec * 1000))
+                item["beats"] = compute_scene_beats(dur_sec, bpm, beat_offset_ms)
+                item["audioWords"] = []
+                item["audioPath"] = ""
+                if subs:
+                    item["sampleTimes"] = compute_cinema_sample_times(subs, dur_sec)
             timed_scenes.append(item)
 
         return {"scenes": timed_scenes}
@@ -1562,46 +1319,21 @@ def _build_storyboard_graph(rag_retriever: RagRetrieverFn | None = None):
     return graph.compile()
 
 
-def _synthetic_words(text: str, total_ms: int) -> list[dict[str, Any]]:
-    chunks = [c for c in re.findall(r"[\u4e00-\u9fff]{1,3}|[A-Za-z0-9.%+-]+", text) if c]
-    if not chunks:
-        return []
-    step = max(120, int((total_ms - 200) / len(chunks)))
-    words = []
-    for i, chunk in enumerate(chunks):
-        words.append({"offsetMs": i * step, "durationMs": max(100, step - 20), "text": chunk})
-    return words
-
-
 def refresh_scene_timing(
     *,
     audio_mode: str,
-    narration: str,
+    narration: str = "",
     beat_count: int = 8,
     bgm_bpm: int = 120,
     bgm_beat_offset_ms: int = 0,
-    voice_id: str = "zh-CN-XiaoxiaoNeural",
-    synthesize_tts: bool = True,
     subtitles: list[dict[str, Any]] | None = None,
     duration_sec: float | None = None,
 ) -> dict[str, Any]:
-    """Recomputes single-scene timing after copy/subtitles/beat edits."""
+    """Recomputes single-scene timing after subtitle/beat edits."""
+    del narration
     bpm = max(40, min(240, int(bgm_bpm or 120)))
     offset_ms = max(0, int(bgm_beat_offset_ms or 0))
-    if audio_mode in ("cinema_sfx", "silent"):
-        subs = list(subtitles or [])
-        max_end = max((_safe_float(s.get("endSec"), 0.0) for s in subs if isinstance(s, dict)), default=0.0)
-        dur = round(max(4.0, _safe_float(duration_sec, 0.0), max_end + 0.6), 3)
-        return {
-            "beatCount": max(4, int(round(dur * 2))),
-            "durationSec": dur,
-            "audioDurationMs": int(round(dur * 1000)),
-            "beats": compute_scene_beats(dur, bpm, offset_ms),
-            "sampleTimes": compute_cinema_sample_times(subs, dur) if subs else [],
-            "audioWords": [],
-            "audioPath": "",
-        }
-    if audio_mode == "beat_sync":
+    if audio_mode == "beat_sync" and not subtitles:
         bc = max(4, min(16, int(beat_count or 8)))
         dur_sec = round(bc * (60.0 / bpm), 3)
         return {
@@ -1612,54 +1344,17 @@ def refresh_scene_timing(
             "audioWords": [],
             "audioPath": "",
         }
-
-    clean_nar = str(narration or "").strip()
-    tts_cache_dir = get_video_tmp_dir() / "tts_cache"
-    tts_cache_dir.mkdir(parents=True, exist_ok=True)
-    text_hash = hashlib.sha256(f"{voice_id}|{clean_nar}".encode("utf-8")).hexdigest()[:16]
-    cached_mp3 = tts_cache_dir / f"{text_hash}.mp3"
-    cached_meta = tts_cache_dir / f"{text_hash}.json"
-
-    audio_path = ""
-    audio_ms = max(2400, int(len(clean_nar) * 230))
-    words: list[dict[str, Any]] = []
-
-    if synthesize_tts and clean_nar:
-        if cached_mp3.exists() and cached_meta.exists():
-            meta = json.loads(cached_meta.read_text(encoding="utf-8"))
-            audio_path = str(cached_mp3)
-            audio_ms = int(meta["durationMs"])
-            words = meta.get("words") or []
-        else:
-            tts_res = None
-            for _attempt in range(2):
-                try:
-                    tts_res = asyncio.run(synthesize_speech(text=clean_nar, voice=voice_id))
-                    break
-                except Exception:
-                    tts_res = None
-            if tts_res:
-                cached_mp3.write_bytes(base64.b64decode(tts_res["audioBase64"]))
-                cached_meta.write_text(
-                    json.dumps({"durationMs": tts_res["durationMs"], "words": tts_res["words"]}, ensure_ascii=False),
-                    encoding="utf-8",
-                )
-                audio_path = str(cached_mp3)
-                audio_ms = int(tts_res["durationMs"])
-                words = tts_res["words"]
-            else:
-                words = _synthetic_words(clean_nar, audio_ms)
-    else:
-        words = _synthetic_words(clean_nar, audio_ms)
-
-    dur_sec = round(audio_ms / 1000.0, 3)
+    subs = list(subtitles or [])
+    max_end = max((_safe_float(s.get("endSec"), 0.0) for s in subs if isinstance(s, dict)), default=0.0)
+    dur = round(max(4.0, _safe_float(duration_sec, 0.0), max_end + 0.6), 3)
     return {
-        "beatCount": max(4, min(16, int(beat_count or 8))),
-        "durationSec": dur_sec,
-        "audioDurationMs": audio_ms,
-        "beats": compute_scene_beats(dur_sec, bpm, offset_ms),
-        "audioWords": words,
-        "audioPath": audio_path,
+        "beatCount": max(4, int(round(dur * 2))),
+        "durationSec": dur,
+        "audioDurationMs": int(round(dur * 1000)),
+        "beats": compute_scene_beats(dur, bpm, offset_ms),
+        "sampleTimes": compute_cinema_sample_times(subs, dur) if subs else [],
+        "audioWords": [],
+        "audioPath": "",
     }
 
 
@@ -1741,12 +1436,14 @@ def run_storyboard_pipeline(
     llm_config: LlmConfig | None = None,
     rag_retriever: RagRetrieverFn | None = None,
 ) -> dict[str, Any]:
-    if audio_mode not in VALID_AUDIO_MODES:
+    norm_audio = "cinema_sfx" if audio_mode == "narrated" else audio_mode
+    if norm_audio not in VALID_AUDIO_MODES:
         raise WorkflowError(
-            "audio_mode 必须为 beat_sync、cinema_sfx、silent 或 narrated。",
+            "audio_mode 必须为 cinema_sfx、beat_sync 或 silent。",
             status_code=400,
             code="INVALID_AUDIO_MODE",
         )
+    audio_mode = norm_audio
     bgm = get_bgm_info(bgm_id)
     compiled = _build_storyboard_graph(rag_retriever=rag_retriever)
     final_state = compiled.invoke(

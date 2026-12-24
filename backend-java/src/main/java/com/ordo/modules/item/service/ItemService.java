@@ -33,7 +33,6 @@ public class ItemService {
     private static final TypeReference<List<Map<String, Object>>> LIST_MAP_TYPE = new TypeReference<>() {};
 
     private static final Set<String> ALLOWED_VERSION_SOURCES = Set.of("manual", "ai-draft", "ai-refine");
-    private static final Set<String> ALLOWED_STORYBOARD_KEYS = Set.of("mode", "aspectRatio");
 
     private static final Pattern PLACEHOLDER_RE = Pattern.compile("\\[待补充[：:]");
     private static final Pattern EXAGGERATED_RE = Pattern.compile("(100[%％]|保证|稳赚|全网第一|永久免费|完全免费|零风险)");
@@ -71,18 +70,15 @@ public class ItemService {
 
     private final ItemMapper itemMapper;
     private final WorkspaceRepository workspaceRepository;
-    private final LocalStoryboardService localStoryboardService;
     private final ObjectMapper objectMapper;
 
     public ItemService(
             ItemMapper itemMapper,
             WorkspaceRepository workspaceRepository,
-            LocalStoryboardService localStoryboardService,
             ObjectMapper objectMapper
     ) {
         this.itemMapper = itemMapper;
         this.workspaceRepository = workspaceRepository;
-        this.localStoryboardService = localStoryboardService;
         this.objectMapper = objectMapper;
     }
 
@@ -772,38 +768,6 @@ public class ItemService {
         workspaceRepository.updateItemArchived(userId, itemId, false);
         workspaceRepository.appendEvent(userId, "unarchive", "已将「" + item.getTitle() + "」移回活跃任务列表。");
         return workspaceRepository.loadState(userId);
-    }
-
-    @Transactional(readOnly = true)
-    public Map<String, Object> videoStoryboard(long userId, String itemId, Map<String, Object> body) {
-        Map<String, Object> input = body == null ? Map.of() : body;
-        for (String key : input.keySet()) {
-            if (!ALLOWED_STORYBOARD_KEYS.contains(key)) {
-                throw ApiException.badRequest("视频分镜请求参数无效。");
-            }
-        }
-        String mode = "ai".equals(input.get("mode")) ? "ai" : "local";
-        String aspectRatio = "16:9".equals(input.get("aspectRatio")) ? "16:9" : "9:16";
-
-        ItemEntity item = loadItemEntityOrThrow(userId, itemId);
-        String itemBody = item.getBody() == null ? "" : item.getBody();
-        if (itemBody.trim().isEmpty()) {
-            throw ApiException.badRequest("当前正文为空，请先写一点正文或 AI 起草后再生成视频分镜。");
-        }
-
-        if ("local".equals(mode)) {
-            List<Map<String, Object>> scenes = localStoryboardService.buildLocalStoryboard(item.getTitle(), itemBody);
-            Map<String, Object> res = new LinkedHashMap<>();
-            res.put("mode", "local");
-            res.put("aspectRatio", aspectRatio);
-            res.put("scenes", scenes);
-            return res;
-        }
-
-        throw new ApiException(
-                HttpStatus.NOT_IMPLEMENTED,
-                "AI 视频分镜将在 Step 7 接入 Python Agent 后启用，当前请使用免费本地拆镜。"
-        );
     }
 
     @SuppressWarnings("unchecked")

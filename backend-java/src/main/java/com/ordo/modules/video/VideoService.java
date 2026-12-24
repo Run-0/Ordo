@@ -45,16 +45,14 @@ import java.util.concurrent.Future;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
 
 @Service
 public class VideoService {
 
     private static final Logger log = LoggerFactory.getLogger(VideoService.class);
     private static final Set<String> VALID_KNOWLEDGE_MODES = Set.of("NONE", "KB");
-    private static final Set<String> VALID_AUDIO_MODES = Set.of("beat_sync", "cinema_sfx", "silent", "narrated");
-    private static final Set<String> VALID_ASPECT_RATIOS = Set.of("16:9", "9:16");
+    private static final Set<String> VALID_AUDIO_MODES = Set.of("beat_sync", "cinema_sfx", "silent");
+    private static final Set<String> VALID_ASPECT_RATIOS = Set.of("16:9");
     private static final Set<String> VALID_WORLD_PRESETS = Set.of("nocturne", "fable");
     private static final Set<String> VALID_CONTENT_TRACKS = Set.of("auto", "business_data", "tech_architecture", "thinking_cards");
     private static final Set<String> VALID_VISUAL_MODES = Set.of(
@@ -140,7 +138,6 @@ public class VideoService {
     private static final Set<Integer> PHASE12_ALLOWED_FPS = Set.of(30, 60);
     private static final Set<String> ALLOWED_BGM_EXTS = Set.of(".mp3", ".wav", ".m4a", ".ogg", ".flac");
     private static final long MAX_BGM_BYTES = 20L * 1024L * 1024L;
-    private static final Pattern LIB_PROP_CALL_PATTERN = Pattern.compile("lib\\.props\\.([A-Za-z_][A-Za-z0-9_]*)");
 
     private final VideoRepository repository;
     private final PythonVideoClient pythonVideoClient;
@@ -423,8 +420,11 @@ public class VideoService {
         }
 
         String audioMode = stringVal(body.get("audioMode")).isBlank() ? "cinema_sfx" : stringVal(body.get("audioMode")).trim();
+        if ("narrated".equals(audioMode)) {
+            audioMode = "cinema_sfx";
+        }
         if (!VALID_AUDIO_MODES.contains(audioMode)) {
-            throw ApiException.badRequest("audioMode 必须为 beat_sync、cinema_sfx、silent 或 narrated。");
+            throw ApiException.badRequest("audioMode 必须为 cinema_sfx、beat_sync 或 silent。");
         }
 
         int targetFps = body.get("targetFps") instanceof Number n ? n.intValue() : 60;
@@ -433,8 +433,11 @@ public class VideoService {
         }
 
         String aspectRatio = stringVal(body.get("aspectRatio")).isBlank() ? "16:9" : stringVal(body.get("aspectRatio")).trim();
+        if ("9:16".equals(aspectRatio)) {
+            aspectRatio = "16:9";
+        }
         if (!VALID_ASPECT_RATIOS.contains(aspectRatio)) {
-            throw ApiException.badRequest("aspectRatio 仅支持 16:9（默认电影横屏）或 9:16（兼容竖屏）。");
+            throw ApiException.badRequest("aspectRatio 仅支持 16:9 横屏画幅。");
         }
 
         String worldPreset = stringVal(body.get("worldPreset")).isBlank() ? "nocturne" : stringVal(body.get("worldPreset")).trim().toLowerCase();
@@ -867,10 +870,8 @@ public class VideoService {
         if ((narrationChanged || beatsChanged || subtitlesChanged) && !projectId.isBlank()) {
             repository.findProject(userId, projectId).ifPresent(project -> {
                 String audioMode = stringVal(project.get("audioMode"));
-                boolean needRefresh = ("narrated".equals(audioMode) && narrationChanged)
-                        || ("beat_sync".equals(audioMode) && (beatsChanged || subtitlesChanged))
-                        || ("cinema_sfx".equals(audioMode) && subtitlesChanged)
-                        || ("silent".equals(audioMode) && subtitlesChanged);
+                boolean needRefresh = ("beat_sync".equals(audioMode) && (beatsChanged || subtitlesChanged))
+                        || subtitlesChanged;
                 if (!needRefresh) return;
                 try {
                     Map<String, Object> tPayload = new LinkedHashMap<>();
@@ -882,8 +883,6 @@ public class VideoService {
                     tPayload.put("beatCount", beatCount);
                     tPayload.put("bgmBpm", project.getOrDefault("bgmBpm", 120));
                     tPayload.put("bgmBeatOffsetMs", project.getOrDefault("bgmBeatOffsetMs", 0));
-                    tPayload.put("voiceId", project.getOrDefault("voiceId", "zh-CN-XiaoxiaoNeural"));
-                    tPayload.put("synthesizeTts", "narrated".equals(audioMode));
                     tPayload.put("subtitles", subtitles);
                     Map<String, Object> refreshed = pythonVideoClient.refreshSceneTiming(tPayload, currentTraceId());
                     if (refreshed != null && Boolean.TRUE.equals(refreshed.get("ok"))) {
@@ -1208,13 +1207,7 @@ public class VideoService {
         pPayload.put("subtitles", scene.getOrDefault("subtitles", List.of()));
         pPayload.put("styleMeta", style.getOrDefault("meta", Map.of()));
         pPayload.put("audioMode", project.get("audioMode"));
-        pPayload.put("burnSubtitles", project.get("burnSubtitles"));
-        pPayload.put("audioWords", scene.getOrDefault("audioWords", List.of()));
         pPayload.put("previewFps", previewFps);
-        String propLibCode = extractPropLibraryCode(project);
-        if (!propLibCode.isBlank()) {
-            pPayload.put("propLibraryCode", propLibCode);
-        }
 
         Map<String, Object> prevRes;
         try {
@@ -1334,38 +1327,12 @@ public class VideoService {
         payload.put("styleMarkdown", style.get("compiledStyleMarkdown"));
         payload.put("styleMeta", style.getOrDefault("meta", Map.of()));
         payload.put("audioMode", project.get("audioMode"));
-        payload.put("burnSubtitles", project.get("burnSubtitles"));
-        Map<String, Object> propLib = extractPropLibrary(project);
-        String propLibCode = stringVal(propLib.get("code")).trim();
-        List<?> propLibManifest = propLib.get("manifest") instanceof List<?> ml ? ml : List.of();
         String instruction = body != null ? stringVal(body.get("instruction")).trim() : "";
         boolean preserveExisting = body == null || !Boolean.FALSE.equals(body.get("preserveExistingCode"));
         String existingCode = stringVal(scene.get("codeContent")).trim();
         boolean useLlm = body == null || body.get("useLlm") == null || Boolean.TRUE.equals(body.get("useLlm"));
 
-        // Motion-graphics V4 skips automatic 2x2 hand-drawn prop library generation by default
-        // (deterministic lib.js charts/cards/icons handle visuals); opt-in via enablePropLibrary=true.
-        boolean enablePropAuto = body != null && Boolean.TRUE.equals(body.get("enablePropLibrary"));
-        boolean skipPropAuto = body != null && Boolean.TRUE.equals(body.get("skipPropLibrary"));
-        if (enablePropAuto && "16:9".equals(aspectRatio) && propLibCode.isBlank() && existingCode.isBlank() && !skipPropAuto) {
-            if (ownJob) {
-                emitProgress(jobId, "RUNNING", 8, "正在为本片动态精绘 2–4 个共享可动矢量道具组件…", Map.of("sceneId", sceneId));
-            }
-            Map<String, Object> generatedProps = tryAutoGenerateProjectPropLibrary(userId, project, allScenes, style, useLlm, lockHeldByBatch, jobId);
-            if (generatedProps != null && !stringVal(generatedProps.get("code")).isBlank()) {
-                propLib = generatedProps;
-                propLibCode = stringVal(propLib.get("code")).trim();
-                propLibManifest = propLib.get("manifest") instanceof List<?> ml ? ml : List.of();
-            }
-        }
-
         payload.put("instruction", instruction);
-        if (!propLibCode.isBlank()) {
-            payload.put("propLibraryCode", propLibCode);
-            if (!propLibManifest.isEmpty()) {
-                payload.put("propLibraryManifest", propLibManifest);
-            }
-        }
         if (preserveExisting && !instruction.isBlank() && !existingCode.isBlank()) {
             payload.put("existingCode", existingCode);
             List<String> memPos = collectAppliedMemory(scene, 5);
@@ -1508,7 +1475,6 @@ public class VideoService {
 
         boolean force = body != null && Boolean.TRUE.equals(body.get("force"));
         boolean useLlm = body == null || body.get("useLlm") == null || Boolean.TRUE.equals(body.get("useLlm"));
-        boolean enablePropLibrary = body != null && Boolean.TRUE.equals(body.get("enablePropLibrary"));
         boolean async = body != null && Boolean.TRUE.equals(body.get("async"));
         String vlmProviderId = body != null ? stringVal(body.get("vlmProviderId")).trim() : "";
         String vlmModel = body != null ? stringVal(body.get("vlmModel")).trim() : "";
@@ -1521,7 +1487,7 @@ public class VideoService {
             submitTrackedJob(jobId, userId, () -> {
                 MDC.put("traceId", traceId);
                 try {
-                    runGenerateAllScenesInternal(userId, projectId, targetScenes, force, useLlm, vlmProviderId, vlmModel, sampleOnly, enablePropLibrary, jobId);
+                    runGenerateAllScenesInternal(userId, projectId, targetScenes, force, useLlm, vlmProviderId, vlmModel, sampleOnly, jobId);
                 } catch (Exception ex) {
                     if (isJobCancelled(jobId) || isCancelledException(ex)) {
                         markJobCancelled(jobId, Map.of("projectId", projectId));
@@ -1537,7 +1503,7 @@ public class VideoService {
             return Map.of("ok", true, "async", true, "jobId", jobId, "sampleOnly", sampleOnly);
         }
 
-        int generatedCount = runGenerateAllScenesInternal(userId, projectId, targetScenes, force, useLlm, vlmProviderId, vlmModel, sampleOnly, enablePropLibrary, null);
+        int generatedCount = runGenerateAllScenesInternal(userId, projectId, targetScenes, force, useLlm, vlmProviderId, vlmModel, sampleOnly, null);
         return Map.of(
                 "ok", true,
                 "sampleOnly", sampleOnly,
@@ -1555,7 +1521,6 @@ public class VideoService {
             String vlmProviderId,
             String vlmModel,
             boolean sampleOnly,
-            boolean enablePropLibrary,
             String jobId
     ) {
         int total = scenes.size();
@@ -1620,21 +1585,6 @@ public class VideoService {
             RunningVideoJob parentTracker = (jobId != null && !jobId.isBlank()) ? activeJobs.get(jobId) : null;
             try {
                 boolean lockHeldByBatch = batchLock != null;
-                Map<String, Object> project = repository.findProject(userId, projectId).orElse(null);
-                if (project != null) {
-                    String aspectRatio = stringVal(project.get("aspectRatio")).isBlank() ? "16:9" : stringVal(project.get("aspectRatio"));
-                    String propLibCode = extractPropLibraryCode(project);
-                    if (enablePropLibrary && "16:9".equals(aspectRatio) && propLibCode.isBlank()) {
-                        checkJobNotCancelled(jobId);
-                        if (jobId != null) {
-                            repository.updateJobStatus(jobId, "RUNNING", 8, "", Map.of("totalScenes", total));
-                            emitProgress(jobId, "RUNNING", 8, "正在为全片预生成共享可动矢量道具库…", Map.of("projectId", projectId));
-                        }
-                        String worldPreset = stringVal(project.get("worldPreset")).isBlank() ? "nocturne" : stringVal(project.get("worldPreset"));
-                        Map<String, Object> style = resolveStyleForProject(userId, stringVal(project.get("styleId")).trim(), worldPreset);
-                        tryAutoGenerateProjectPropLibrary(userId, project, scenes, style, useLlm, lockHeldByBatch, jobId);
-                    }
-                }
 
                 int cachedCount = total - pendingIndices.size();
                 AtomicInteger completedCounter = new AtomicInteger(cachedCount);
@@ -1675,7 +1625,6 @@ public class VideoService {
                             }
                             Map<String, Object> subBody = new LinkedHashMap<>();
                             subBody.put("useLlm", useLlm);
-                            subBody.put("skipPropLibrary", true);
                             if (!vlmProviderId.isBlank() && !vlmModel.isBlank()) {
                                 subBody.put("vlmProviderId", vlmProviderId);
                                 subBody.put("vlmModel", vlmModel);
@@ -1879,12 +1828,6 @@ public class VideoService {
                 pPayload.put("subtitles", targetScene.getOrDefault("subtitles", List.of()));
                 pPayload.put("styleMeta", newStyle.getOrDefault("meta", Map.of()));
                 pPayload.put("audioMode", project.get("audioMode"));
-                pPayload.put("burnSubtitles", project.get("burnSubtitles"));
-                pPayload.put("audioWords", targetScene.getOrDefault("audioWords", List.of()));
-                String swPropCode = extractPropLibraryCode(project);
-                if (!swPropCode.isBlank()) {
-                    pPayload.put("propLibraryCode", swPropCode);
-                }
                 Map<String, Object> prevRes = pythonVideoClient.previewSceneOnly(pPayload, currentTraceId());
                 if (prevRes != null && Boolean.TRUE.equals(prevRes.get("ok"))) {
                     repository.updateScenePreviewOnly(
@@ -2018,13 +1961,7 @@ public class VideoService {
                     rPayload.put("subtitles", scene.getOrDefault("subtitles", List.of()));
                     rPayload.put("styleMeta", style.getOrDefault("meta", Map.of()));
                     rPayload.put("audioMode", project.get("audioMode"));
-                    rPayload.put("burnSubtitles", project.get("burnSubtitles"));
                     rPayload.put("hideSubtitles", hideSubtitles);
-                    rPayload.put("audioWords", scene.getOrDefault("audioWords", List.of()));
-                    String renderPropCode = extractPropLibraryCode(project);
-                    if (!renderPropCode.isBlank()) {
-                        rPayload.put("propLibraryCode", renderPropCode);
-                    }
                     Map<String, Object> renderRes = pythonVideoClient.renderScene(rPayload, currentTraceId());
                     clipUrl = stringVal(renderRes.get("renderedClipUrl"));
                     if (!hideSubtitles) {
@@ -2235,259 +2172,6 @@ public class VideoService {
         return copy;
     }
 
-    @SuppressWarnings("unchecked")
-    public Map<String, Object> regenerateProjectProps(long userId, String projectId, Map<String, Object> body) {
-        Map<String, Object> project = repository.findProject(userId, projectId)
-                .orElseThrow(() -> ApiException.notFound("视频项目不存在。"));
-        boolean async = body != null && Boolean.TRUE.equals(body.get("async"));
-        if (!async) {
-            return executeRegenerateProjectProps(userId, projectId, body, null);
-        }
-        String jobId = "vjob_" + UUID.randomUUID().toString().replace("-", "").substring(0, 12);
-        String traceId = currentTraceId();
-        Map<String, Object> bodyCopy = body != null ? new LinkedHashMap<>(body) : Map.of();
-        repository.insertJob(jobId, userId, projectId, null, "PROP_LIBRARY", 30);
-        emitProgress(jobId, "QUEUED", 5, "已创建本片专属道具精绘任务…", Map.of("projectId", projectId));
-        submitTrackedJob(jobId, userId, () -> {
-            MDC.put("traceId", traceId);
-            try {
-                Map<String, Object> res = executeRegenerateProjectProps(userId, projectId, bodyCopy, jobId);
-                repository.updateJobStatus(jobId, "DONE", 100, "", res);
-                List<?> refreshed = res.get("autoRefreshedSceneIds") instanceof List<?> l ? l : List.of();
-                List<?> unlinked = res.get("unlinkedScenes") instanceof List<?> l ? l : List.of();
-                String msg = !refreshed.isEmpty()
-                        ? ("本片道具精绘完成，已自动 0-Token 刷新 " + refreshed.size() + " 段预览视频")
-                        : (!unlinked.isEmpty()
-                        ? ("本片道具精绘完成，有 " + unlinked.size() + " 个旧段落尚未接入新道具，可一键同步")
-                        : "本片专属道具精绘与定妆图已就绪");
-                emitProgress(jobId, "DONE", 100, msg, res);
-            } catch (Exception ex) {
-                if (isJobCancelled(jobId) || isCancelledException(ex)) {
-                    markJobCancelled(jobId, Map.of("projectId", projectId));
-                } else {
-                    String msg = ex.getMessage() != null && !ex.getMessage().isBlank() ? ex.getMessage() : "道具库精绘失败。";
-                    repository.updateJobStatus(jobId, "FAILED", 100, msg, Map.of("projectId", projectId));
-                    emitProgress(jobId, "FAILED", 100, msg, Map.of("projectId", projectId));
-                }
-            } finally {
-                MDC.clear();
-            }
-        });
-        return Map.of("ok", true, "async", true, "jobId", jobId, "projectId", projectId);
-    }
-
-    @SuppressWarnings("unchecked")
-    private Map<String, Object> executeRegenerateProjectProps(
-            long userId,
-            String projectId,
-            Map<String, Object> body,
-            String jobId
-    ) {
-        Map<String, Object> project = repository.findProject(userId, projectId)
-                .orElseThrow(() -> ApiException.notFound("视频项目不存在。"));
-        List<Map<String, Object>> allScenes = repository.listScenes(userId, projectId);
-        String worldPreset = stringVal(project.get("worldPreset")).isBlank() ? "nocturne" : stringVal(project.get("worldPreset"));
-        Map<String, Object> style = resolveStyleForProject(userId, stringVal(project.get("styleId")).trim(), worldPreset);
-        boolean useLlm = body == null || body.get("useLlm") == null || Boolean.TRUE.equals(body.get("useLlm"));
-        String instruction = body != null ? stringVal(body.get("instruction")).trim() : "";
-        boolean preserveExisting = body == null || !Boolean.FALSE.equals(body.get("preserveExistingCode"));
-
-        checkJobNotCancelled(jobId);
-        if (jobId != null) {
-            emitProgress(jobId, "RUNNING", 20, "正在精绘本片专属可动矢量道具并渲染 2×2 定妆图…", Map.of("projectId", projectId));
-        }
-        Map<String, Object> propLib = generateAndPersistPropLibrary(userId, project, allScenes, style, instruction, preserveExisting, useLlm, false, jobId);
-        checkJobNotCancelled(jobId);
-
-        Set<String> availablePropNames = extractPropManifestNames(propLib);
-        List<String> autoRefreshedSceneIds = new ArrayList<>();
-        List<Map<String, Object>> unlinkedScenes = new ArrayList<>();
-        List<Map<String, Object>> scenesWithCode = allScenes.stream()
-                .filter(s -> !stringVal(s.get("codeContent")).isBlank())
-                .toList();
-
-        for (int i = 0; i < scenesWithCode.size(); i++) {
-            checkJobNotCancelled(jobId);
-            Map<String, Object> sc = scenesWithCode.get(i);
-            String scId = stringVal(sc.get("id"));
-            String scCode = stringVal(sc.get("codeContent"));
-            Set<String> calledProps = extractCalledPropNames(scCode);
-            boolean compatible = !calledProps.isEmpty() && availablePropNames.containsAll(calledProps);
-            if (compatible) {
-                if (jobId != null) {
-                    int pct = 60 + (int) Math.round(((i + 0.5) / Math.max(1, scenesWithCode.size())) * 32.0);
-                    emitProgress(jobId, "RUNNING", pct, "正在 0-Token 重渲染第 " + sc.get("sceneOrder") + " 段预览以应用新道具…", Map.of("sceneId", scId));
-                }
-                try {
-                    previewSceneOnly(userId, scId, Map.of("previewFps", 30));
-                    autoRefreshedSceneIds.add(scId);
-                } catch (Exception ex) {
-                    if (isJobCancelled(jobId) || isCancelledException(ex)) {
-                        throw ex;
-                    }
-                    log.warn("Auto 0-token preview refresh failed after prop regen for scene={}: {}", scId, ex.getMessage());
-                    Map<String, Object> ul = new LinkedHashMap<>();
-                    ul.put("sceneId", scId);
-                    ul.put("sceneOrder", sc.get("sceneOrder"));
-                    ul.put("keyword", stringVal(sc.get("keyword")));
-                    ul.put("reason", "repreview_failed");
-                    unlinkedScenes.add(ul);
-                }
-            } else {
-                Map<String, Object> ul = new LinkedHashMap<>();
-                ul.put("sceneId", scId);
-                ul.put("sceneOrder", sc.get("sceneOrder"));
-                ul.put("keyword", stringVal(sc.get("keyword")));
-                ul.put("reason", calledProps.isEmpty() ? "legacy_no_props" : "renamed_props");
-                unlinkedScenes.add(ul);
-            }
-        }
-
-        if (!autoRefreshedSceneIds.isEmpty()) {
-            tryAutoStitchFullPreview(userId, projectId);
-        }
-
-        Map<String, Object> out = new LinkedHashMap<>();
-        out.put("ok", true);
-        out.put("propLibrary", buildSignedPropLibrarySummary(propLib));
-        out.put("autoRefreshedSceneIds", autoRefreshedSceneIds);
-        out.put("unlinkedScenes", unlinkedScenes);
-        out.put("scenes", repository.listScenes(userId, projectId).stream().map(this::signSceneUrls).toList());
-        return out;
-    }
-
-    @SuppressWarnings("unchecked")
-    public Map<String, Object> syncPropsToScenes(long userId, String projectId, Map<String, Object> body) {
-        Map<String, Object> project = repository.findProject(userId, projectId)
-                .orElseThrow(() -> ApiException.notFound("视频项目不存在。"));
-        Map<String, Object> propLib = extractPropLibrary(project);
-        if (stringVal(propLib.get("code")).isBlank()) {
-            throw ApiException.badRequest("请先生成本片专属道具库，再同步到段落。");
-        }
-        List<Map<String, Object>> allScenes = repository.listScenes(userId, projectId);
-        Set<String> requestedIds = new LinkedHashSet<>();
-        if (body != null && body.get("sceneIds") instanceof List<?> list) {
-            for (Object item : list) {
-                String id = stringVal(item).trim();
-                if (!id.isBlank()) requestedIds.add(id);
-            }
-        }
-        List<Map<String, Object>> targets = new ArrayList<>();
-        for (Map<String, Object> sc : allScenes) {
-            String scId = stringVal(sc.get("id"));
-            if (stringVal(sc.get("codeContent")).isBlank()) continue;
-            if (requestedIds.isEmpty() || requestedIds.contains(scId)) {
-                targets.add(sc);
-            }
-        }
-        if (targets.isEmpty()) {
-            throw ApiException.badRequest("没有找到需要接入道具的已生成段落。");
-        }
-
-        List<String> propNames = new ArrayList<>(extractPropManifestNames(propLib));
-        String propHint = propNames.isEmpty()
-                ? "lib.props.*"
-                : propNames.stream().map(n -> "lib.props." + n).reduce((a, b) -> a + " / " + b).orElse("lib.props.*");
-        String patchInstruction = "将本段画面中对应的核心物体替换为调用本片专属道具库函数（" + propHint
-                + "），保持原有字幕时间轴、镜头运动与构图节奏不变，确保主角居中完整不出画。";
-
-        boolean useLlm = body == null || body.get("useLlm") == null || Boolean.TRUE.equals(body.get("useLlm"));
-        boolean async = body != null && Boolean.TRUE.equals(body.get("async"));
-        String vlmProviderId = body != null ? stringVal(body.get("vlmProviderId")).trim() : "";
-        String vlmModel = body != null ? stringVal(body.get("vlmModel")).trim() : "";
-
-        if (!async) {
-            return executeSyncPropsToScenes(userId, projectId, targets, patchInstruction, useLlm, vlmProviderId, vlmModel, null);
-        }
-
-        String jobId = "vjob_" + UUID.randomUUID().toString().replace("-", "").substring(0, 12);
-        String traceId = currentTraceId();
-        repository.insertJob(jobId, userId, projectId, null, "PROP_SYNC_SCENES", 30);
-        emitProgress(jobId, "QUEUED", 5, "已启动旧段落接入新道具任务（共 " + targets.size() + " 段）…", Map.of("projectId", projectId));
-        submitTrackedJob(jobId, userId, () -> {
-            MDC.put("traceId", traceId);
-            try {
-                Map<String, Object> res = executeSyncPropsToScenes(userId, projectId, targets, patchInstruction, useLlm, vlmProviderId, vlmModel, jobId);
-                repository.updateJobStatus(jobId, "DONE", 100, "", res);
-                emitProgress(jobId, "DONE", 100, "已完成 " + targets.size() + " 段道具接入与预览更新", res);
-            } catch (Exception ex) {
-                if (isJobCancelled(jobId) || isCancelledException(ex)) {
-                    markJobCancelled(jobId, Map.of("projectId", projectId));
-                } else {
-                    String msg = ex.getMessage() != null && !ex.getMessage().isBlank() ? ex.getMessage() : "同步新道具到段落失败。";
-                    repository.updateJobStatus(jobId, "FAILED", 100, msg, Map.of("projectId", projectId));
-                    emitProgress(jobId, "FAILED", 100, msg, Map.of("projectId", projectId));
-                }
-            } finally {
-                MDC.clear();
-            }
-        });
-        return Map.of("ok", true, "async", true, "jobId", jobId, "projectId", projectId, "targetCount", targets.size());
-    }
-
-    private Map<String, Object> executeSyncPropsToScenes(
-            long userId,
-            String projectId,
-            List<Map<String, Object>> targets,
-            String patchInstruction,
-            boolean useLlm,
-            String vlmProviderId,
-            String vlmModel,
-            String jobId
-    ) {
-        List<String> syncedSceneIds = new ArrayList<>();
-        int total = targets.size();
-        for (int i = 0; i < total; i++) {
-            checkJobNotCancelled(jobId);
-            Map<String, Object> sc = targets.get(i);
-            String scId = stringVal(sc.get("id"));
-            if (jobId != null) {
-                int pct = 10 + (int) Math.round((i / (double) Math.max(1, total)) * 82.0);
-                emitProgress(jobId, "RUNNING", pct, "正在为第 " + sc.get("sceneOrder") + " 段接入新道具并重绘预览（" + (i + 1) + "/" + total + "）…", Map.of("sceneId", scId));
-            }
-            Map<String, Object> subBody = new LinkedHashMap<>();
-            subBody.put("useLlm", useLlm);
-            subBody.put("preserveExistingCode", true);
-            subBody.put("instruction", patchInstruction);
-            if (!vlmProviderId.isBlank() && !vlmModel.isBlank()) {
-                subBody.put("vlmProviderId", vlmProviderId);
-                subBody.put("vlmModel", vlmModel);
-            }
-            generateSceneCodeInternal(userId, scId, subBody, jobId);
-            syncedSceneIds.add(scId);
-        }
-        tryAutoStitchFullPreview(userId, projectId);
-        return Map.of(
-                "ok", true,
-                "syncedSceneIds", syncedSceneIds,
-                "scenes", repository.listScenes(userId, projectId).stream().map(this::signSceneUrls).toList()
-        );
-    }
-
-    private static Set<String> extractPropManifestNames(Map<String, Object> propLib) {
-        Set<String> names = new LinkedHashSet<>();
-        if (propLib != null && propLib.get("manifest") instanceof List<?> ml) {
-            for (Object item : ml) {
-                if (item instanceof Map<?, ?> m) {
-                    String n = stringVal(m.get("name")).trim();
-                    if (!n.isBlank()) names.add(n);
-                }
-            }
-        }
-        return names;
-    }
-
-    private static Set<String> extractCalledPropNames(String sceneCode) {
-        Set<String> called = new LinkedHashSet<>();
-        if (sceneCode == null || sceneCode.isBlank()) return called;
-        Matcher matcher = LIB_PROP_CALL_PATTERN.matcher(sceneCode);
-        while (matcher.find()) {
-            String n = matcher.group(1);
-            if (n != null && !n.isBlank()) called.add(n);
-        }
-        return called;
-    }
-
     public Map<String, Object> cancelJob(long userId, String jobId) {
         // Verify job ownership first (strict multi-tenant isolation)
         repository.findJob(userId, jobId)
@@ -2668,9 +2352,6 @@ public class VideoService {
         int sceneOrder = ((Number) scene.get("sceneOrder")).intValue();
         String visualBible = project.get("factBundle") instanceof Map<?, ?> fb ? stringVal(fb.get("visualBible")) : "";
         String existingCode = stringVal(scene.get("codeContent")).trim();
-        Map<String, Object> propLib = extractPropLibrary(project);
-        String propLibCode = stringVal(propLib.get("code")).trim();
-        List<?> propLibManifest = propLib.get("manifest") instanceof List<?> ml ? ml : List.of();
 
         if (jobId != null && !jobId.isBlank()) {
             emitProgress(jobId, "RUNNING", 20, "正在调用视觉模型审阅 6 帧无字幕拼图并定位造型/构图问题…", Map.of("sceneId", sceneId));
@@ -2708,17 +2389,12 @@ public class VideoService {
         payload.put("styleMarkdown", style.get("compiledStyleMarkdown"));
         payload.put("styleMeta", style.getOrDefault("meta", Map.of()));
         payload.put("audioMode", project.get("audioMode"));
-        payload.put("burnSubtitles", project.get("burnSubtitles"));
         payload.put("existingCode", existingCode);
         payload.put("existingBlindSheetUrl", stringVal(scene.get("blindContactSheetUrl")).isBlank()
                 ? stringVal(scene.get("contactSheetUrl"))
                 : stringVal(scene.get("blindContactSheetUrl")));
         String userFocus = body != null ? stringVal(body.get("instruction")).trim() : "";
         payload.put("userFocus", userFocus);
-        if (!propLibCode.isBlank()) {
-            payload.put("propLibraryCode", propLibCode);
-            if (!propLibManifest.isEmpty()) payload.put("propLibraryManifest", propLibManifest);
-        }
         List<String> memPos = collectAppliedMemory(scene, 5);
         if (!memPos.isEmpty()) payload.put("editMemoryPositive", memPos);
         List<String> memNeg = collectNegativeMemory(scene);
@@ -2801,129 +2477,6 @@ public class VideoService {
         return out;
     }
 
-    @SuppressWarnings("unchecked")
-    private Map<String, Object> tryAutoGenerateProjectPropLibrary(
-            long userId,
-            Map<String, Object> project,
-            List<Map<String, Object>> allScenes,
-            Map<String, Object> style,
-            boolean useLlm,
-            boolean lockHeldByBatch,
-            String jobId
-    ) {
-        try {
-            return generateAndPersistPropLibrary(userId, project, allScenes, style, "", false, useLlm, lockHeldByBatch, jobId);
-        } catch (Exception ex) {
-            log.warn("Silent auto prop library generation skipped for project={}: {}", project.get("id"), ex.getMessage());
-            return null;
-        }
-    }
-
-    @SuppressWarnings("unchecked")
-    private Map<String, Object> generateAndPersistPropLibrary(
-            long userId,
-            Map<String, Object> project,
-            List<Map<String, Object>> allScenes,
-            Map<String, Object> style,
-            String instruction,
-            boolean preserveExisting,
-            boolean useLlm
-    ) {
-        return generateAndPersistPropLibrary(userId, project, allScenes, style, instruction, preserveExisting, useLlm, false, null);
-    }
-
-    @SuppressWarnings("unchecked")
-    private Map<String, Object> generateAndPersistPropLibrary(
-            long userId,
-            Map<String, Object> project,
-            List<Map<String, Object>> allScenes,
-            Map<String, Object> style,
-            String instruction,
-            boolean preserveExisting,
-            boolean useLlm,
-            boolean lockHeldByBatch,
-            String jobId
-    ) {
-        String projectId = stringVal(project.get("id"));
-        String worldPreset = stringVal(project.get("worldPreset")).isBlank() ? "nocturne" : stringVal(project.get("worldPreset"));
-        Map<String, Object> factBundle = new LinkedHashMap<>(
-                project.get("factBundle") instanceof Map<?, ?> fb ? (Map<String, Object>) fb : Map.of()
-        );
-        String visualBible = stringVal(factBundle.get("visualBible"));
-        Map<String, Object> existingLib = extractPropLibrary(project);
-
-        Map<String, Object> payload = new LinkedHashMap<>();
-        payload.put("userId", userId);
-        payload.put("projectId", projectId);
-        payload.put("topic", stringVal(project.get("topic")));
-        payload.put("worldPreset", worldPreset);
-        payload.put("visualBible", visualBible);
-        payload.put("conceptMetaphors", project.getOrDefault("conceptMetaphors", List.of()));
-        payload.put("scenes", allScenes);
-        payload.put("styleSlug", style.get("slug"));
-        payload.put("styleMarkdown", style.get("compiledStyleMarkdown"));
-        payload.put("styleMeta", style.getOrDefault("meta", Map.of()));
-        payload.put("instruction", instruction);
-        if (preserveExisting && !stringVal(existingLib.get("code")).isBlank()) {
-            payload.put("existingCode", stringVal(existingLib.get("code")));
-        }
-
-        Map<String, Object> res = runWithOptionalLlmGuard(userId, "视频本片专属道具生成", useLlm, lockHeldByBatch, buildVideoLockMeta(jobId, projectId, null), jobId, (llmCfg, traceId) -> {
-            if (llmCfg != null) payload.put("llmConfig", llmCfg);
-            return pythonVideoClient.generatePropLibrary(payload, traceId);
-        });
-        if (res == null || stringVal(res.get("code")).isBlank()) {
-            throw ApiException.badRequest("道具库生成返回为空，请重试。");
-        }
-        Map<String, Object> propLib = new LinkedHashMap<>();
-        propLib.put("code", stringVal(res.get("code")));
-        propLib.put("manifest", res.get("manifest") instanceof List<?> ml ? ml : List.of());
-        propLib.put("sheetUrl", stringVal(res.get("sheetUrl")));
-        propLib.put("updatedAt", Instant.now().toString());
-        if (!instruction.isBlank()) {
-            propLib.put("lastInstruction", truncateText(instruction, 240));
-        }
-
-        factBundle.put("propLibrary", propLib);
-        String currentStatus = stringVal(project.get("status")).isBlank() ? "STORYBOARD_READY" : stringVal(project.get("status"));
-        repository.updateProjectFactsAndStatus(userId, projectId, factBundle, currentStatus);
-        return propLib;
-    }
-
-    @SuppressWarnings("unchecked")
-    private Map<String, Object> extractPropLibrary(Map<String, Object> project) {
-        if (project == null) return Map.of();
-        Object fb = project.get("factBundle");
-        if (fb instanceof Map<?, ?> fbMap && fbMap.get("propLibrary") instanceof Map<?, ?> pl) {
-            return (Map<String, Object>) pl;
-        }
-        return Map.of();
-    }
-
-    private String extractPropLibraryCode(Map<String, Object> project) {
-        return stringVal(extractPropLibrary(project).get("code")).trim();
-    }
-
-    private Map<String, Object> buildSignedPropLibrarySummary(Map<String, Object> propLib) {
-        Map<String, Object> summary = new LinkedHashMap<>();
-        if (propLib == null || stringVal(propLib.get("code")).isBlank()) {
-            summary.put("ready", false);
-            summary.put("propCount", 0);
-            summary.put("manifest", List.of());
-            summary.put("sheetUrl", "");
-            return summary;
-        }
-        List<?> manifest = propLib.get("manifest") instanceof List<?> ml ? ml : List.of();
-        summary.put("ready", true);
-        summary.put("propCount", manifest.size());
-        summary.put("manifest", manifest);
-        String rawSheet = stringVal(propLib.get("sheetUrl")).trim();
-        summary.put("sheetUrl", rawSheet.isBlank() ? "" : signMediaUrl(rawSheet));
-        summary.put("updatedAt", stringVal(propLib.get("updatedAt")));
-        summary.put("lastInstruction", stringVal(propLib.get("lastInstruction")));
-        return summary;
-    }
-
     private Map<String, Object> signProjectUrls(Map<String, Object> project) {
         Map<String, Object> copy = new LinkedHashMap<>(project);
         if (copy.get("previewVideoUrl") instanceof String s && !s.isBlank()) {
@@ -2935,8 +2488,6 @@ public class VideoService {
         if (copy.get("outputSrtUrl") instanceof String s && !s.isBlank()) {
             copy.put("outputSrtUrl", signMediaUrl(s));
         }
-        Map<String, Object> propLib = extractPropLibrary(project);
-        copy.put("propLibrary", buildSignedPropLibrarySummary(propLib));
         return copy;
     }
 

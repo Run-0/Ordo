@@ -1,6 +1,7 @@
 /**
- * Ordo V2 Native Skia Render Worker HTTP RPC Server (server.mjs)
+ * Ordo V6 Headless Browser Render Worker HTTP RPC Server (server.mjs)
  *
+ * Single-track HTML + CSS + SVG + Canvas renderer with zero third-party prod npm deps.
  * Deployed on Docker `internal: true` network (zero public internet egress, zero Redis/PG/OSS credentials).
  * Every scene execution runs inside a short-lived isolated child process with hard timeouts.
  */
@@ -159,8 +160,8 @@ export function createRenderServer() {
         ok: true,
         service: 'ordo-render-worker-node',
         status: 'up',
-        engine: '@napi-rs/canvas',
-        engines: ['@napi-rs/canvas', 'html-svg-cdp'],
+        engine: 'html-svg-cdp',
+        engines: ['html-svg-cdp'],
         tmpDir: VIDEO_TMP_DIR,
       });
       return;
@@ -174,23 +175,6 @@ export function createRenderServer() {
           mode: 'annotate_sheet',
           inputPath: body.inputPath ? assertSafePath(body.inputPath) : '',
           outputPath: body.outputPath ? assertSafePath(body.outputPath) : '',
-        };
-        const result = await runIsolatedChild(job, timeoutMs);
-        sendJson(res, 200, result);
-      } catch (err) {
-        sendJson(res, 422, { ok: false, error: err?.message || String(err) });
-      }
-      return;
-    }
-
-    if (req.method === 'POST' && urlPath === '/internal/render/props') {
-      try {
-        const body = await readJsonBody(req);
-        const timeoutMs = Number(process.env.RENDER_TIMEOUT_PROPS_MS || 35_000);
-        const job = {
-          ...body,
-          mode: 'prop_sheet',
-          outputPath: body.outputPath ? assertSafePath(body.outputPath) : undefined,
         };
         const result = await runIsolatedChild(job, timeoutMs);
         sendJson(res, 200, result);

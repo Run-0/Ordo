@@ -59,10 +59,6 @@ public class PythonVideoClient {
         return postJson("/internal/video/storyboard", payload, traceId, PLAN_TIMEOUT_MS);
     }
 
-    public Map<String, Object> generatePropLibrary(Map<String, Object> payload, String traceId) {
-        return postJson("/internal/video/projects/generate-props", payload, traceId, PLAN_TIMEOUT_MS);
-    }
-
     public Map<String, Object> generateSceneCode(Map<String, Object> payload, String traceId) {
         return postJson("/internal/video/scenes/generate-code", payload, traceId, RENDER_TIMEOUT_MS);
     }

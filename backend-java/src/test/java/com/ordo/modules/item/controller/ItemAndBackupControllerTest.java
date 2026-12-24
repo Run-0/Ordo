@@ -107,8 +107,6 @@ class ItemAndBackupControllerTest {
         when(itemService.saveMetrics(eq(12L), eq("i1"), anyMap())).thenReturn(stubState);
         when(itemService.archiveItem(12L, "i1")).thenReturn(stubState);
         when(itemService.unarchiveItem(12L, "i1")).thenReturn(stubState);
-        when(itemService.videoStoryboard(eq(12L), eq("i1"), anyMap()))
-                .thenReturn(Map.of("mode", "local", "aspectRatio", "9:16", "scenes", List.of()));
         when(reportService.createDiagnosis(eq(12L), anyMap())).thenReturn(stubState);
         when(reportService.deleteDiagnosis(12L, "d1")).thenReturn(stubState);
         when(workspaceBackupService.exportWorkspace(12L)).thenReturn(stubState);
@@ -140,8 +138,6 @@ class ItemAndBackupControllerTest {
                 .andExpect(status().isOk());
         mockMvc.perform(delete("/api/items/i1").with(auth))
                 .andExpect(status().isOk());
-        mockMvc.perform(post("/api/items/i1/video-storyboard").with(auth).contentType(MediaType.APPLICATION_JSON).content("{\"mode\":\"local\"}"))
-                .andExpect(status().isOk()).andExpect(jsonPath("$.mode").value("local"));
 
         mockMvc.perform(post("/api/report/diagnoses").with(auth).contentType(MediaType.APPLICATION_JSON).content("{}"))
                 .andExpect(status().isOk());

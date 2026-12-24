@@ -44,13 +44,12 @@ class ItemServiceTest {
     private WorkspaceRepository workspaceRepository;
 
     private final ObjectMapper objectMapper = new ObjectMapper();
-    private final LocalStoryboardService storyboardService = new LocalStoryboardService();
 
     private ItemService itemService;
 
     @BeforeEach
     void setUp() {
-        itemService = new ItemService(itemMapper, workspaceRepository, storyboardService, objectMapper);
+        itemService = new ItemService(itemMapper, workspaceRepository, objectMapper);
     }
 
     private ItemEntity sampleItem(String status, int revision, String body) {
@@ -321,19 +320,5 @@ class ItemServiceTest {
         when(itemMapper.selectOne(any())).thenReturn(clean);
         ApiException ex = assertThrows(ApiException.class, () -> itemService.reviewItem(1L, "item-1", Map.of("aiVerify", true)));
         assertEquals(501, ex.getStatus().value());
-    }
-
-    @Test
-    void videoStoryboardLocalWorksAndAiReturns501() {
-        ItemEntity item = sampleItem("draft", 1, "第一段：先把所有待办分成三类。\n\n第二段：每天只盯必须完成的三件事。");
-        when(itemMapper.selectOne(any())).thenReturn(item);
-
-        Map<String, Object> res = itemService.videoStoryboard(1L, "item-1", Map.of("mode", "local", "aspectRatio", "16:9"));
-        assertEquals("local", res.get("mode"));
-        assertEquals("16:9", res.get("aspectRatio"));
-        assertTrue(((List<?>) res.get("scenes")).size() >= 2);
-
-        ApiException aiEx = assertThrows(ApiException.class, () -> itemService.videoStoryboard(1L, "item-1", Map.of("mode", "ai")));
-        assertEquals(501, aiEx.getStatus().value());
     }
 }

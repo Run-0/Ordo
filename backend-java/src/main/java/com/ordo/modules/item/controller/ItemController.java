@@ -158,10 +158,7 @@ public class ItemController {
             @PathVariable("id") String itemId,
             @RequestBody(required = false) Map<String, Object> body
     ) {
-        if (body != null && "ai".equals(body.get("mode"))) {
-            return aiWorkflowService.generateAiVideoStoryboard(principal.userId(), itemId, body);
-        }
-        return itemService.videoStoryboard(principal.userId(), itemId, body);
+        return aiWorkflowService.generateAiVideoStoryboard(principal.userId(), itemId, body);
     }
 
     @PostMapping("/items/{id}/ai-draft")

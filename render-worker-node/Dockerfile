@@ -12,12 +12,10 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 WORKDIR /app
 
 COPY package.json ./
-RUN npm install --omit=dev --no-audit --no-fund
-
 COPY core ./core
 COPY server.mjs ./
 
-RUN mkdir -p /data/video_tmp /app/fonts && chown -R node:node /app /data/video_tmp
+RUN mkdir -p /data/video_tmp && chown -R node:node /app /data/video_tmp
 USER node
 
 ENV NODE_ENV=production \

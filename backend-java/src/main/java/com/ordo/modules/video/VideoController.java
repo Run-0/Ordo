@@ -153,24 +153,6 @@ public class VideoController {
         return videoService.generateStoryboard(principal.userId(), projectId, body);
     }
 
-    @PostMapping("/api/video/projects/{id}/props/regenerate")
-    public Map<String, Object> regenerateProjectProps(
-            @AuthenticationPrincipal AuthPrincipal principal,
-            @PathVariable("id") String projectId,
-            @RequestBody(required = false) Map<String, Object> body
-    ) {
-        return videoService.regenerateProjectProps(principal.userId(), projectId, body);
-    }
-
-    @PostMapping("/api/video/projects/{id}/props/sync-scenes")
-    public Map<String, Object> syncPropsToScenes(
-            @AuthenticationPrincipal AuthPrincipal principal,
-            @PathVariable("id") String projectId,
-            @RequestBody(required = false) Map<String, Object> body
-    ) {
-        return videoService.syncPropsToScenes(principal.userId(), projectId, body);
-    }
-
     @PostMapping("/api/video/projects/{id}/sample-approve")
     public Map<String, Object> approveSample(
             @AuthenticationPrincipal AuthPrincipal principal,

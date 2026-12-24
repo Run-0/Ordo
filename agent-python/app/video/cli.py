@@ -1,9 +1,9 @@
 """
-Phase 1 CLI verifier for Ordo V2 Native Skia Video Engine.
+CLI verifier for Ordo V6 16:9 Headless HTML+SVG Video Engine.
 
 Usage:
-  uv run python -m app.video.cli --mode beat_sync --knowledge NONE --topic "为什么原生 Skia 渲染提速 8 倍" --fps 60
-  uv run python -m app.video.cli --mode narrated --knowledge KB --topic "弹性父子分块策略" --fps 60
+  uv run python -m app.video.cli --mode cinema_sfx --knowledge NONE --topic "幽灵堵车是怎么形成的" --fps 60
+  uv run python -m app.video.cli --mode beat_sync --knowledge KB --topic "弹性父子分块策略" --fps 60
 """
 from __future__ import annotations
 
@@ -24,8 +24,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Ordo V2 Video Engine Phase 1 CLI")
     parser.add_argument("--topic", required=True)
     parser.add_argument("--knowledge", choices=["NONE", "KB"], required=True)
-    parser.add_argument("--mode", choices=["cinema_sfx", "beat_sync", "narrated"], default="cinema_sfx")
-    parser.add_argument("--aspect", choices=["16:9", "9:16"], default="16:9")
+    parser.add_argument("--mode", choices=["cinema_sfx", "beat_sync", "silent"], default="cinema_sfx")
     parser.add_argument("--style", default="ordo-swiss-cinema")
     parser.add_argument("--fps", type=int, choices=[30, 60], default=60)
     parser.add_argument("--scenes", type=int, default=3)
@@ -54,29 +53,27 @@ def main() -> None:
         topic=args.topic,
         knowledge_mode=args.knowledge,
         audio_mode=args.mode,
-        aspect_ratio=args.aspect,
+        aspect_ratio="16:9",
         reference_text=args.reference,
         kb_sources=kb_sources,
         bgm_id=style["meta"]["defaultBgmId"] if args.mode == "beat_sync" else "",
         scene_count=args.scenes,
-        synthesize_tts=False,
     )
 
     client = SkiaRenderClient()
-    w, h = (1080, 1920) if args.aspect == "9:16" else (1920, 1080)
+    w, h = 1920, 1080
     rendered_scenes = []
     for idx, scene in enumerate(sb["scenes"]):
         s_dir = out_dir / f"scene_{idx + 1}"
         gen = generate_scene_code_with_qc(
             scene=scene,
             scene_index=idx,
-            aspect_ratio=args.aspect,
+            aspect_ratio="16:9",
             world_preset=sb.get("worldPreset", "nocturne"),
             concept_metaphors=sb.get("conceptMetaphors", []),
             visual_bible=sb.get("visualBible", ""),
             style_slug=style["slug"],
             audio_mode=args.mode,
-            burn_subtitles=True,
             work_dir=s_dir,
             render_client=client,
         )
@@ -90,9 +87,6 @@ def main() -> None:
             height=h,
             beats=scene["beats"],
             subtitles=scene.get("subtitles") or [],
-            reserve_subtitle_band=(args.mode == "narrated"),
-            burn_subtitles=(args.mode == "narrated"),
-            audio_words=scene.get("audioWords") or [],
         )
         rendered_scenes.append(
             {
@@ -139,9 +133,7 @@ def main() -> None:
             output_path=clip2,
             fps=args.fps,
             beats=target_scene["beats"],
-            reserve_subtitle_band=(args.mode == "narrated"),
-            burn_subtitles=(args.mode == "narrated"),
-            audio_words=target_scene.get("audioWords") or [],
+            subtitles=target_scene.get("subtitles") or [],
         )
         rendered_scenes[target_idx]["clipPath"] = str(clip2)
         mux_final_video(

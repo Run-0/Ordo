@@ -559,119 +559,33 @@ class VideoServiceTest {
     }
 
     @Test
-    void propLibraryPersistsInFactBundleAndVlmRefineRequiresConfiguredVlm() {
+    void vlmRefineRequiresConfiguredVlmAndCancelJobMarksCancelled() {
         Map<String, Object> proj = new LinkedHashMap<>();
-        proj.put("id", "vproj_props");
+        proj.put("id", "vproj_vlm");
         proj.put("topic", "微波炉加热原理");
         proj.put("aspectRatio", "16:9");
         proj.put("worldPreset", "fable");
         proj.put("styleId", "style_builtin_paper");
         proj.put("status", "STORYBOARD_READY");
         proj.put("factBundle", new LinkedHashMap<>(Map.of("visualBible", "暖纸碗与磁针")));
-        proj.put("conceptMetaphors", List.of(Map.of("concept", "容器", "everydayMetaphor", "白瓷碗")));
+        proj.put("conceptMetaphors", List.of());
 
-        when(repository.findProject(1L, "vproj_props")).thenReturn(Optional.of(proj));
-        when(repository.listScenes(1L, "vproj_props")).thenReturn(List.of());
-        when(repository.findStyleAccessible(1L, "style_builtin_paper")).thenReturn(Optional.of(Map.of(
-                "id", "style_builtin_paper",
-                "slug", "ordo-paper-explainer",
-                "compiledStyleMarkdown", "# paper",
-                "meta", Map.of("accent", "#DC2626")
-        )));
-        when(pythonVideoClient.generatePropLibrary(anyMap(), anyString())).thenReturn(Map.of(
-                "ok", true,
-                "code", "export default { drawBowl(ctx, x, y, s) {} };",
-                "manifest", List.of(Map.of("name", "drawBowl", "label", "白瓷碗", "params", "heat")),
-                "sheetUrl", "/api/video/media/u_1/projects/vproj_props/props/sheet_1.png"
-        ));
-
-        Map<String, Object> propOut = service.regenerateProjectProps(1L, "vproj_props", Map.of(
-                "instruction", "把碗口画圆润一点",
-                "useLlm", false
-        ));
-        assertThat(propOut.get("ok")).isEqualTo(true);
-        @SuppressWarnings("unchecked")
-        Map<String, Object> summary = (Map<String, Object>) propOut.get("propLibrary");
-        assertThat(summary.get("ready")).isEqualTo(true);
-        assertThat(summary.get("propCount")).isEqualTo(1);
-        assertThat(String.valueOf(summary.get("sheetUrl"))).contains("?exp=").contains("&sig=");
-        verify(repository).updateProjectFactsAndStatus(eq(1L), eq("vproj_props"), anyMap(), eq("STORYBOARD_READY"));
-
-        // VLM refine without configured VLM fails fast with 400
         Map<String, Object> sc = new LinkedHashMap<>();
         sc.put("id", "vsc_vlm");
-        sc.put("projectId", "vproj_props");
+        sc.put("projectId", "vproj_vlm");
         sc.put("sceneOrder", 1);
-        sc.put("codeContent", "export default { render() {} };");
+        sc.put("codeContent", "<!doctype html><html><body></body></html>");
+        when(repository.findProject(1L, "vproj_vlm")).thenReturn(Optional.of(proj));
         when(repository.findScene(1L, "vsc_vlm")).thenReturn(Optional.of(sc));
         assertThatThrownBy(() -> service.vlmRefineScene(1L, "vsc_vlm", Map.of()))
                 .isInstanceOf(ApiException.class)
                 .satisfies(ex -> assertThat(((ApiException) ex).getStatus()).isEqualTo(HttpStatus.BAD_REQUEST));
-    }
-
-    @Test
-    @SuppressWarnings("unchecked")
-    void propRegenSmartSyncsLinkedScenesReportsUnlinkedAndCancelJobMarksCancelled() {
-        Map<String, Object> proj = new LinkedHashMap<>();
-        proj.put("id", "vproj_sync");
-        proj.put("topic", "微波炉");
-        proj.put("aspectRatio", "16:9");
-        proj.put("worldPreset", "fable");
-        proj.put("styleId", "style_builtin_paper");
-        proj.put("status", "STORYBOARD_READY");
-        proj.put("factBundle", new LinkedHashMap<>());
-        proj.put("conceptMetaphors", List.of());
-
-        Map<String, Object> linkedScene = new LinkedHashMap<>();
-        linkedScene.put("id", "vsc_linked");
-        linkedScene.put("projectId", "vproj_sync");
-        linkedScene.put("sceneOrder", 1);
-        linkedScene.put("keyword", "第一段");
-        linkedScene.put("durationSec", 14.0);
-        linkedScene.put("codeContent", "export default { render(ctx, t, lib) { lib.props.drawBowl(ctx, 960, 480, 320); } };");
-
-        Map<String, Object> legacyScene = new LinkedHashMap<>();
-        legacyScene.put("id", "vsc_legacy");
-        legacyScene.put("projectId", "vproj_sync");
-        legacyScene.put("sceneOrder", 2);
-        legacyScene.put("keyword", "老段落");
-        legacyScene.put("durationSec", 14.0);
-        legacyScene.put("codeContent", "export default { render(ctx) { ctx.fillRect(0, 0, 100, 100); } };");
-
-        when(repository.findProject(1L, "vproj_sync")).thenReturn(Optional.of(proj));
-        when(repository.listScenes(1L, "vproj_sync")).thenReturn(List.of(linkedScene, legacyScene));
-        when(repository.findScene(1L, "vsc_linked")).thenReturn(Optional.of(linkedScene));
-        when(repository.findStyleAccessible(1L, "style_builtin_paper")).thenReturn(Optional.of(Map.of(
-                "id", "style_builtin_paper",
-                "slug", "ordo-paper-explainer",
-                "compiledStyleMarkdown", "# paper",
-                "meta", Map.of("accent", "#DC2626")
-        )));
-        when(pythonVideoClient.generatePropLibrary(anyMap(), anyString())).thenReturn(Map.of(
-                "ok", true,
-                "code", "export default { drawBowl(ctx, x, y, s) {} };",
-                "manifest", List.of(Map.of("name", "drawBowl", "label", "白瓷碗", "params", "heat")),
-                "sheetUrl", "/api/video/media/u_1/projects/vproj_sync/props/sheet.png"
-        ));
-        when(pythonVideoClient.previewSceneOnly(anyMap(), anyString())).thenReturn(Map.of(
-                "ok", true,
-                "previewFrames", List.of("/api/video/media/u_1/kf0.png"),
-                "previewClipUrl", "/api/video/media/u_1/vsc_linked_30fps.mp4",
-                "qcReport", Map.of("level1", Map.of("passed", true))
-        ));
-
-        Map<String, Object> res = service.regenerateProjectProps(1L, "vproj_sync", Map.of("useLlm", false));
-        assertThat((List<String>) res.get("autoRefreshedSceneIds")).containsExactly("vsc_linked");
-        List<Map<String, Object>> unlinked = (List<Map<String, Object>>) res.get("unlinkedScenes");
-        assertThat(unlinked).hasSize(1);
-        assertThat(unlinked.get(0).get("sceneId")).isEqualTo("vsc_legacy");
-        verify(repository).updateScenePreviewOnly(eq(1L), eq("vsc_linked"), any(), eq(""), eq(""), eq("/api/video/media/u_1/vsc_linked_30fps.mp4"), anyMap());
 
         // Cancel job verifies ownership and marks CANCELLED
         when(repository.findJob(1L, "vjob_cancel_1")).thenReturn(Optional.of(Map.of(
                 "id", "vjob_cancel_1",
-                "projectId", "vproj_sync",
-                "sceneId", "vsc_linked",
+                "projectId", "vproj_vlm",
+                "sceneId", "vsc_vlm",
                 "status", "RUNNING"
         )));
         Map<String, Object> cancelRes = service.cancelJob(1L, "vjob_cancel_1");
@@ -878,7 +792,7 @@ class VideoServiceTest {
         proj.put("targetFps", 30);
         proj.put("audioMode", "cinema_sfx");
         proj.put("burnSubtitles", true);
-        proj.put("factBundle", Map.of("propLibrary", Map.of("code", "export default {};")));
+        proj.put("factBundle", Map.of());
 
         Map<String, Object> blankScene = new LinkedHashMap<>();
         blankScene.put("id", "vsc_rc_1");
@@ -942,7 +856,7 @@ class VideoServiceTest {
         proj.put("sampleApproved", true);
         proj.put("audioMode", "cinema_sfx");
         proj.put("burnSubtitles", true);
-        proj.put("factBundle", Map.of("propLibrary", Map.of("code", "export default {};")));
+        proj.put("factBundle", Map.of());
 
         List<Map<String, Object>> scenes = new ArrayList<>();
         for (int i = 1; i <= 3; i++) {
@@ -1031,7 +945,7 @@ class VideoServiceTest {
         proj.put("sampleApproved", true);
         proj.put("audioMode", "cinema_sfx");
         proj.put("burnSubtitles", true);
-        proj.put("factBundle", Map.of("propLibrary", Map.of("code", "export default {};")));
+        proj.put("factBundle", Map.of());
 
         Map<String, Object> s1 = new LinkedHashMap<>();
         s1.put("id", "vsc_hook_1");
@@ -1167,7 +1081,6 @@ class VideoServiceTest {
 
         service.regenerateSceneCode(1L, "vsc_mg_1", Map.of("useLlm", false));
 
-        verify(pythonVideoClient, org.mockito.Mockito.never()).generatePropLibrary(anyMap(), anyString());
         org.mockito.ArgumentCaptor<Map<String, Object>> cap = org.mockito.ArgumentCaptor.forClass(Map.class);
         verify(pythonVideoClient).generateSceneCode(cap.capture(), anyString());
         assertThat(cap.getValue().get("contentTrack")).isEqualTo("business_data");

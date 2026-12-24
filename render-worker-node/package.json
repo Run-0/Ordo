@@ -1,9 +1,9 @@
 {
   "name": "ordo-render-worker-node",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
-  "description": "Ordo v2 Native Skia (@napi-rs/canvas) Canvas 2D -> FFmpeg rawvideo sandboxed render worker",
+  "description": "Ordo v2 zero-prod-dependency headless HTML+SVG+Canvas browser render worker",
   "engines": {
     "node": ">=22"
   },
@@ -11,8 +11,8 @@
     "start": "node server.mjs",
     "test": "node --test tests/render_worker.test.mjs"
   },
-  "dependencies": {
-    "@napi-rs/canvas": "^0.1.78",
+  "dependencies": {},
+  "devDependencies": {
     "ffmpeg-static": "^5.2.0"
   }
 }

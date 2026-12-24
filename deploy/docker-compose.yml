@@ -73,8 +73,6 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
-      render-worker-node:
-        condition: service_healthy
     environment:
       APP_ENV: ${APP_ENV:-dev}
       AGENT_PORT: 8001

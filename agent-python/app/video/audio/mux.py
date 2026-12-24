@@ -148,9 +148,13 @@ def mux_final_video(
     """
     Layer 4 final muxer:
     1. Lossless `-c:v copy` concat of all rendered scene clips.
-    2. Mixes audio (`beat_sync`: BGM + SFX; `narrated`: per-scene voiceover + sidechaincompress ducked BGM + SFX).
+    2. Mixes audio (`cinema_sfx`: subtle ambient room tone + SFX; `beat_sync`: BGM + SFX; `silent`: video-only).
     3. Writes millisecond-aligned SRT file.
     """
+    norm_mode = str(audio_mode or "cinema_sfx").strip().lower()
+    if norm_mode not in ("cinema_sfx", "beat_sync", "silent"):
+        norm_mode = "cinema_sfx"
+    audio_mode = norm_mode
     ff = ffmpeg_bin or resolve_ffmpeg_bin()
     tmp = (work_dir or output_mp4_path.parent).resolve()
     tmp.mkdir(parents=True, exist_ok=True)
@@ -254,92 +258,30 @@ def mux_final_video(
     bgm_input_idx = 1
     next_idx = 2
 
-    voice_input_idx: int | None = None
-    if audio_mode == "narrated":
-        # Build per-scene aligned voiceover track (pad/silence missing scenes so timestamps never drift)
-        voice_segments: list[Path] = []
-        for i, scene in enumerate(scenes):
-            dur = float(scene.get("durationSec") or 4.0)
-            seg_wav = tmp / f"voice_seg_{i}.wav"
-            a_path = Path(scene["audioPath"]) if scene.get("audioPath") else None
-            if a_path and a_path.exists():
-                subprocess.run(
-                    [
-                        ff, "-y", "-i", str(a_path),
-                        "-af", f"apad=whole_dur={dur:.3f}",
-                        "-t", f"{dur:.3f}",
-                        "-ar", "44100", "-ac", "2",
-                        str(seg_wav),
-                    ],
-                    capture_output=True, check=True, timeout=30,
-                )
-            else:
-                subprocess.run(
-                    [
-                        ff, "-y", "-f", "lavfi",
-                        "-i", "anullsrc=r=44100:cl=stereo",
-                        "-t", f"{dur:.3f}",
-                        str(seg_wav),
-                    ],
-                    capture_output=True, check=True, timeout=20,
-                )
-            voice_segments.append(seg_wav)
-
-        voice_list = tmp / "voice_concat.txt"
-        voice_lines = [
-            "file '{}'".format(str(p.resolve()).replace("\\", "/").replace("'", "'\\''"))
-            for p in voice_segments
-        ]
-        voice_list.write_text("\n".join(voice_lines) + "\n", encoding="utf-8")
-        voice_full = tmp / "voice_full.wav"
-        subprocess.run(
-            [ff, "-y", "-f", "concat", "-safe", "0", "-i", str(voice_list), "-c", "copy", str(voice_full)],
-            capture_output=True, check=True, timeout=30,
-        )
-        inputs.extend(["-i", str(voice_full)])
-        voice_input_idx = next_idx
-        next_idx += 1
-
     # Add SFX inputs
     sfx_labels: list[str] = []
     for k, (delay_ms, wav_path, gain) in enumerate(global_sfx):
         inputs.extend(["-i", str(wav_path)])
         lbl = f"sfx{k}"
-        vol = gain * (0.45 if audio_mode == "narrated" else (0.78 if audio_mode == "cinema_sfx" else 0.65))
+        vol = gain * (0.78 if audio_mode == "cinema_sfx" else 0.65)
         filter_parts.append(
             f"[{next_idx}:a]aformat=sample_rates=44100:channel_layouts=stereo,volume={vol:.3f},adelay={delay_ms}|{delay_ms}[{lbl}]"
         )
         sfx_labels.append(f"[{lbl}]")
         next_idx += 1
 
-    if audio_mode == "narrated" and voice_input_idx is not None:
-        # Sidechaincompress: duck BGM ~10-12 dB whenever voiceover is active
-        filter_parts.append(
-            f"[{bgm_input_idx}:a]aformat=sample_rates=44100:channel_layouts=stereo,volume=0.28[bgm_base]"
-        )
-        filter_parts.append(
-            f"[{voice_input_idx}:a]aformat=sample_rates=44100:channel_layouts=stereo,asplit=2[v_main][v_sc]"
-        )
-        filter_parts.append(
-            "[bgm_base][v_sc]sidechaincompress=threshold=0.02:ratio=6:attack=25:release=260[bgm_ducked]"
-        )
-        mix_inputs = ["[v_main]", "[bgm_ducked]", *sfx_labels]
-        filter_parts.append(
-            f"{''.join(mix_inputs)}amix=inputs={len(mix_inputs)}:duration=longest:dropout_transition=0:normalize=0,alimiter=limit=0.95[aout]"
-        )
+    # cinema_sfx: ambient drone already mastered at -28dBFS (1.0); external BGM softly ducked to 0.24 so SFX shine
+    bgm_vol = 1.0 if using_ambient_drone else (0.24 if audio_mode == "cinema_sfx" else 0.72)
+    filter_parts.append(
+        f"[{bgm_input_idx}:a]aformat=sample_rates=44100:channel_layouts=stereo,volume={bgm_vol:.2f}[bgm_main]"
+    )
+    mix_inputs = ["[bgm_main]", *sfx_labels]
+    if len(mix_inputs) == 1:
+        filter_parts.append("[bgm_main]alimiter=limit=0.95[aout]")
     else:
-        # cinema_sfx: ambient drone already mastered at -28dBFS (1.0); external BGM softly ducked to 0.24 so SFX shine
-        bgm_vol = 1.0 if using_ambient_drone else (0.24 if audio_mode == "cinema_sfx" else 0.72)
         filter_parts.append(
-            f"[{bgm_input_idx}:a]aformat=sample_rates=44100:channel_layouts=stereo,volume={bgm_vol:.2f}[bgm_main]"
+            f"{''.join(mix_inputs)}amix=inputs={len(mix_inputs)}:duration=first:dropout_transition=0:normalize=0,alimiter=limit=0.95[aout]"
         )
-        mix_inputs = ["[bgm_main]", *sfx_labels]
-        if len(mix_inputs) == 1:
-            filter_parts.append("[bgm_main]alimiter=limit=0.95[aout]")
-        else:
-            filter_parts.append(
-                f"{''.join(mix_inputs)}amix=inputs={len(mix_inputs)}:duration=first:dropout_transition=0:normalize=0,alimiter=limit=0.95[aout]"
-            )
 
     output_mp4_path.parent.mkdir(parents=True, exist_ok=True)
     cmd = [

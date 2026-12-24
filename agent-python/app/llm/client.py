@@ -30,7 +30,7 @@ MIN_ACCOUNT_BALANCE_CNY = 1.0
 
 def _resolve_max_request_bytes(task_label: str) -> int:
     label = str(task_label or "").strip().lower()
-    if label.startswith(("video_scene_code", "video_prop_library")):
+    if label.startswith("video_scene_code"):
         return MAX_VIDEO_CODE_REQUEST_BYTES
     if label.startswith(("video_storyboard", "video_concepts", "video_style_compile")):
         return MAX_VIDEO_PLAN_REQUEST_BYTES
@@ -254,7 +254,7 @@ def _format_reasoning_exhausted_hint(completion_tokens: Any, reasoning_tokens: A
 
 def _resolve_timeout_sec(task_label: str, *, is_reasoner: bool, thinking_enabled: bool = False) -> float:
     task_str = str(task_label or "")
-    if task_str.startswith(("video_scene_code", "video_prop_library")):
+    if task_str.startswith("video_scene_code"):
         return max(float(settings.llm_reasoner_timeout_sec), 180.0)
     if task_str.startswith(("video_storyboard", "video_concepts", "video_style_compile")):
         return max(float(settings.llm_reasoner_timeout_sec), 120.0)

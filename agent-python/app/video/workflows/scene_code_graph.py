@@ -15,10 +15,7 @@ from app.llm.client import AsyncLlmClient, LlmConfig, WorkflowError
 from app.video.renderer_client import RenderWorkerError, SkiaRenderClient
 from app.video.storage import get_video_tmp_dir
 from app.video.styles.builtins import get_builtin_style
-from app.video.workflows.scene_templates import (
-    generate_deterministic_cinema_16x9_code,
-    generate_deterministic_scene_code,
-)
+from app.video.workflows.scene_templates import generate_deterministic_cinema_16x9_code
 from app.video.workflows.storyboard_graph import _safe_float, extract_json_object
 
 VlmReviewFn = Callable[[Path, str, dict[str, Any]], dict[str, Any]]
@@ -134,8 +131,6 @@ class SceneCodeState(TypedDict, total=False):
     burn_subtitles: bool
     instruction: str
     existing_code: str
-    prop_library_code: str
-    prop_library_manifest: list[dict[str, Any]]
     edit_memory_positive: list[str]
     edit_memory_negative: list[str]
     force_whole_output: bool
@@ -196,7 +191,6 @@ def _fit_scene_messages_to_byte_budget(
     instruction: str,
     feedback: str,
     existing_code: str = "",
-    prop_library_manifest: list[dict[str, Any]] | None = None,
     edit_memory_positive: list[str] | None = None,
     edit_memory_negative: list[str] | None = None,
     max_bytes: int | None = None,
@@ -208,11 +202,6 @@ def _fit_scene_messages_to_byte_budget(
     ins = instruction[:2000]
     fb = feedback[:1200]
     ec = str(existing_code or "").strip()
-    prop_lines = [
-        f"- lib.props.{p.get('name')}(ctx, x, y, size, state, style)  // {str(p.get('label') or '')[:30]} | 参数: {str(p.get('params') or 'progress')[:70]}"
-        for p in (prop_library_manifest or [])[:6]
-        if isinstance(p, dict) and str(p.get("name") or "").strip()
-    ]
     mem_pos = [str(x).strip()[:280] for x in (edit_memory_positive or []) if str(x or "").strip()][:5]
     mem_neg = [str(x).strip()[:280] for x in (edit_memory_negative or []) if str(x or "").strip()][:3]
     budget = max_bytes if max_bytes is not None else (58_000 if ec else 22_000)
@@ -229,13 +218,6 @@ def _fit_scene_messages_to_byte_budget(
             parts.append(f"上一段衔接：{ps}\n")
         if sm:
             parts.append(f"<style_spec>\n{sm}\n</style_spec>\n")
-        if prop_lines:
-            parts.append(
-                "<project_prop_library>\n"
-                "本片已预编译的专属精细可动道具函数（已挂载在 `lib.props`，请优先直接调用以保证全片主角造型一致与高精细度，勿重新用简陋方块凑合）：\n"
-                + "\n".join(prop_lines)
-                + "\n</project_prop_library>\n"
-            )
         parts.append(f"{brief_label}{json.dumps(brief, ensure_ascii=False)}\n")
         if mem_pos:
             lines = "\n".join(f"- {item}" for item in mem_pos)
@@ -348,7 +330,8 @@ def _fit_scene_messages_to_byte_budget(
 
 
 def _resolve_dimensions(aspect_ratio: str) -> tuple[int, int]:
-    return (1080, 1920) if str(aspect_ratio or "").strip() == "9:16" else (1920, 1080)
+    del aspect_ratio
+    return (1920, 1080)
 
 
 def _resolve_theme_tone(style_meta: dict[str, Any] | None, world_preset: str) -> tuple[bool, str]:
@@ -591,181 +574,128 @@ def _build_scene_code_graph(
             partial_rules = ""
             if is_partial_intent:
                 if is_layout_fix_intent:
-                    if aspect_ratio == "16:9":
-                        partial_rules = (
-                            "\n\n【布局硬伤修复授权（整文件输出）】\n"
-                            "- 检测到本次修复清单包含文字重叠 / 超安全区 / 压字幕带 / 裁切等布局硬伤。\n"
-                            "- 明确授权你调整 CSS Grid / Flexbox 布局与 SVG viewBox 间距，确保主体全部留在 `padding: 56px 88px 148px 88px` 安全区内、上下模块间距 `>= 24px`。\n"
-                            "- 若质检指出 `SUBTITLE_BAND_POLLUTION` 或元素使用了 `position: absolute` / `bottom`，**不要只缩小字号**——必须把该容器 `bottom` 改为 `>= 180px` 或取消绝对定位放回 `.stage` 的 Grid/Flex 正常流内，确保底边 `y <= 900px`。\n"
-                            "- 底部字幕由渲染引擎自动托管，严禁手写 `.subtitle-zone` / `#subtitlePill` 或调用 `OrdoMotion.renderSubtitle`；保留原分段主题、数据口径、文案与 CSS 变量配色（严禁重写 `:root` 或写死反向底色），并确保 CSS 括号与花括号成对闭合。\n"
-                            "- 直接输出一个完整可运行的 ```html ... ``` 单文件文档。"
-                        )
-                    else:
-                        partial_rules = (
-                            "\n\n【布局硬伤修复授权（整文件输出）】\n"
-                            "- 检测到本次修复清单包含文字重叠 / 超安全区 / 压字幕带 / 裁切等布局硬伤。\n"
-                            "- 明确授权你：移除多余的外层套娃 `drawGlassCard`，并重新合理分配本屏各组件的纵向坐标 `y` 与高度 `h`。\n"
-                            "- 保留原分段主题、数据口径、文案与配色 Token，直接输出一个完整可运行的 ```js ... ``` ES Module 代码块。"
-                        )
+                    partial_rules = (
+                        "\n\n【布局硬伤修复授权（整文件输出）】\n"
+                        "- 检测到本次修复清单包含文字重叠 / 超安全区 / 压字幕带 / 裁切等布局硬伤。\n"
+                        "- 明确授权你调整 CSS Grid / Flexbox 布局与 SVG viewBox 间距，确保主体全部留在 `padding: 56px 88px 148px 88px` 安全区内、上下模块间距 `>= 24px`。\n"
+                        "- 若质检指出 `SUBTITLE_BAND_POLLUTION` 或元素使用了 `position: absolute` / `bottom`，**不要只缩小字号**——必须把该容器 `bottom` 改为 `>= 180px` 或取消绝对定位放回 `.stage` 的 Grid/Flex 正常流内，确保底边 `y <= 900px`。\n"
+                        "- 底部字幕由渲染引擎自动托管，严禁手写 `.subtitle-zone` / `#subtitlePill` 或调用 `OrdoMotion.renderSubtitle`；保留原分段主题、数据口径、文案与 CSS 变量配色（严禁重写 `:root` 或写死反向底色），并确保 CSS 括号与花括号成对闭合。\n"
+                        "- 直接输出一个完整可运行的 ```html ... ``` 单文件文档。"
+                    )
                 elif force_whole:
-                    fence_hint = "```html ... ``` 单文件文档" if aspect_ratio == "16:9" else "```js ... ``` ES Module 代码块"
                     partial_rules = (
                         "\n\n【局部精修模式铁律（整文件输出）】\n"
                         "- 严禁推倒重画：未提及的时间区间、布局结构、配色与节奏必须原样保留。\n"
-                        f"- 上一轮补丁匹配失败，本次必须直接输出一个完整可运行的 {fence_hint}。"
+                        "- 上一轮补丁匹配失败，本次必须直接输出一个完整可运行的 ```html ... ``` 单文件文档。"
                     )
                 else:
-                    fence_hint = "```html ... ``` 单文件文档" if aspect_ratio == "16:9" else "```js ... ``` ES Module 代码块"
                     partial_rules = (
                         "\n\n【局部精修模式铁律】\n"
                         "- 严禁推倒重画：未提及的时间区间、布局结构、配色与节奏必须原样保留。\n"
                         "- 优先使用一个或多个以下格式的补丁块，只修改涉及的区块（确保未改区间字节级不变）：\n"
                         "<<<<<<< SEARCH\n原代码精确片段\n=======\n修改后代码片段\n>>>>>>> REPLACE\n"
-                        f"- 若改动跨越多处不便切块，也可直接输出一个完整可运行的 {fence_hint}。"
+                        "- 若改动跨越多处不便切块，也可直接输出一个完整可运行的 ```html ... ``` 单文件文档。"
                     )
 
-            if aspect_ratio == "16:9":
-                content_track = str(state.get("content_track") or "auto").strip().lower()
-                raw_vm = str(state.get("visual_mode") or "").strip().lower()
-                scene_dm = str(scene.get("visualMode") or scene.get("drawMode") or "").strip().lower()
-                valid_concrete_vms = ("simulation_stage", "whiteboard_sketch", "kinetic_typo", "editorial_infographic")
-                meta_vm = ""
-                if 0 <= s_idx < len(metaphors) and isinstance(metaphors[s_idx], dict):
-                    meta_vm = str(metaphors[s_idx].get("visualMode") or "").strip().lower()
-                resolved_vm = (
-                    scene_dm if scene_dm in valid_concrete_vms
-                    else (meta_vm if meta_vm in valid_concrete_vms else (raw_vm if raw_vm in valid_concrete_vms else "auto"))
-                )
-                _, theme_label = _resolve_theme_tone(style_meta, world_preset)
-                visual_mode_rules = {
-                    "simulation_stage": (
-                        "【本段画法：动态仿真舞台（simulation_stage · 严禁卡片框）】\n"
-                        "- 禁止画任何带边框的文字卡片盒子或 3–4 列网格！\n"
-                        "- 用全屏无边框内联 `<svg viewBox=\"0 0 1920 920\">` 或 `<canvas>` 直接构建真实随时间 `t` 运动的视觉实验场（例如：俯视公路 15 辆等距小车依次亮红刹车灯并向后传播冲击波、粒子流撞击瓶颈、弹簧/波形振荡、物理轨迹演进）。\n"
-                        "- 搭配 `OrdoMotion.camera('#world', { zoom, x, y })` 做平滑推拉运镜（如先特写诱因，再拉远展现全局传播），屏上只保留 2–4 个极简浮动标签或实时数值读数，绝不堆大段文字。"
-                    ),
-                    "whiteboard_sketch": (
-                        "【本段画法：手绘白板笔迹（whiteboard_sketch · 严禁网页卡片）】\n"
-                        "- 禁止画圆角毛玻璃卡片或后台仪表盘！\n"
-                        "- 像纸面/黑板板书一样，用全屏内联 `<svg viewBox=\"0 0 1920 920\">` 调用 `OrdoMotion.sketchLine`、`OrdoMotion.sketchRect`、`OrdoMotion.sketchCircle`、`OrdoMotion.sketchArrow` 生成有机手绘抖动路径，并在 `registerScene(t)` 中用 `OrdoMotion.drawStroke(pathEl, p)` 按字幕节奏一笔一笔把草图、因果连线、圆圈标注画出来！\n"
-                        "- 重点词或关键结论用 `OrdoMotion.highlightSweep(el, p)` 做出半透明荧光笔横向扫过效果，配少量干净手写感标注文字。"
-                    ),
-                    "kinetic_typo": (
-                        "【本段画法：全屏大字快剪（kinetic_typo · 零边框卡片）】\n"
-                        "- 禁止画任何空心多列卡片盒子！\n"
-                        "- 整个舞台就是巨型动态排版画布（主标题 88–148px 粗体、极简几何分割线、超大对比数字、反色色块揭示、关键词高亮），随每句字幕时间点利落切幕、缩放撞击或横向滑入，节奏类似 Apple 发布会与高赞观点片。"
-                    ),
-                    "editorial_infographic": (
-                        "【本段画法：无框紧凑信息图（editorial_infographic · 严禁空心大盒子）】\n"
-                        "- 对标 Vox / 经济学人纪录片信息图：图表、时间河、占比瀑布条、双曲线或地图本身必须占满舞台 65%+ 面积，标注文字通过细引线直接指向图形节点。\n"
-                        "- 严禁画 3–4 个高度占满屏但中间大面积空白的“空心文字卡片”！"
-                    ),
-                }.get(
-                    resolved_vm,
-                    "【按段自由视觉舞台（严禁空心文字卡片）】\n"
-                    "- 根据本段 visualStage 优先使用全屏 `<svg>`/`<canvas>` 动态演进、手绘逐笔草图（`OrdoMotion.sketchLine`/`drawStroke`）、全屏大字快剪或无框信息图，配合 `OrdoMotion.camera` 运镜。\n"
-                    "- **绝对禁止**偷懒把 3–4 个步骤塞进 3–4 个并排空心文字大卡片里！"
-                )
-                base_system_prompt = (
-                    "你是 16:9 电影感动态视觉短片（对标 3Blue1Brown / Kurzgesagt 极简几何 / Vox / Apple 广告 / lemo-opuscar）的顶级 HTML + SVG + Canvas 动效导演工程师。\n"
-                    "只输出一个可直接运行的自包含单文件 HTML 代码块（严禁代码块外任何解释；目标 180–360 行精良代码）：\n"
-                    "```html\n"
-                    "<!doctype html>\n"
-                    "<html lang=\"zh-CN\">\n"
-                    "<head><style>/* 直接使用 var(--bg) / var(--bg-2) / var(--ink) / var(--muted) / var(--accent) 等语义 Token，严禁重写 :root */</style></head>\n"
-                    "<body>\n"
-                    "  <!-- 全屏无边框视觉舞台（<svg> / <canvas> / 巨型排版，底部 148px 留给托管字幕，勿手写字幕元素） -->\n"
-                    "  <script>\n"
-                    "    OrdoMotion.registerSfx((duration, beats) => [{ at: 2.6, type: 'whoosh', gain: 0.42 }]);\n"
-                    "    OrdoMotion.registerScene((t, duration, ctx) => {\n"
-                    "      // 100% 由 t 驱动画面演化，严禁 CSS transition / @keyframes\n"
-                    "    });\n"
-                    "  </script>\n"
-                    "</body>\n"
-                    "</html>\n"
-                    "```\n\n"
-                    f"{visual_mode_rules}\n\n"
-                    "【核心引擎规范】\n"
-                    "1. **语义主题 Token（自动适配全部深浅配色皮肤，0-Token 换肤）**：\n"
-                    "   - 渲染器已自动注入 CSS 变量：`--bg`、`--bg-2`、`--bg-3`、`--surface`、`--border`、`--grid`、`--radius`、`--ink`、`--muted`、`--dim`、`--accent`、`--accent-soft`、`--ok`、`--warn`、`--danger`、`--font-sans`、`--font-display`、`--font-mono`。\n"
-                    "   - **严禁在 `<style>` 中重写 `:root { --bg: ... }` 或写死固定十六进制背景色**，所有颜色使用上述 CSS 变量，保证深浅风格切换都协调。\n"
-                    "   - 仔细检查 CSS 括号与花括号成对闭合。\n"
-                    "2. **1920×1080 舞台安全区与引擎托管字幕**：\n"
-                    "   - 舞台主容器用 `position: absolute; inset: 0; padding: 48px 72px 148px 72px; box-sizing: border-box;`（底部 148px 严格留给引擎托管字幕）。\n"
-                    "   - **严禁在底部放 `position: absolute; bottom: <小于180px>` 的文字/标签**（若确需定位请设 `bottom >= 180px`，确保底边 `y <= 900px`）；底部字幕由渲染引擎自动托管，**严禁手写 `.subtitle-zone` / `#subtitlePill` 或调用 `OrdoMotion.renderSubtitle`**。\n"
-                    "   - 视觉主体必须占满舞台中央核心区，杜绝“几个高大空盒子顶部两行小字、中间一大片空白”的偷懒布局。\n"
-                    "3. **确定性动效与画法原语（`window.OrdoMotion` 已全局注入，零依赖）**：\n"
-                    "   - 时间与缓动：`clamp`, `clamp01`, `lerp`, `seg(t,start,end)`, `easeOutCubic`, `easeInOutCubic`, `easeOutQuart`, `easeOutExpo`, `easeOutBack`, `spring`, `countTo`, `formatInt`。\n"
-                    "   - 电影运镜与手绘原语：`OrdoMotion.camera(el, { zoom, x, y, rotate })`（2D 镜头推拉跟拍）、`OrdoMotion.drawStroke(pathEl, progress)`（SVG 路径逐笔画出）、`OrdoMotion.highlightSweep(el, progress)`（荧光笔扫过高亮）、`OrdoMotion.sketchLine(x1,y1,x2,y2)` / `sketchRect(x,y,w,h)` / `sketchCircle(cx,cy,r)` / `sketchArrow(x1,y1,x2,y2)`（确定性手绘抖动 SVG 路径 `d` 字符串）。\n"
-                    "   - **禁止 CSS `transition`、`@keyframes`、`backdrop-filter`**，所有帧动画 100% 由 `t` 纯函数计算。\n"
-                    "4. **节奏与声音联动**：\n"
-                    "   - 紧跟 `subtitles` 的 `startSec..endSec` 推进动作（诱因发生 → 连续演化/放大冲突 → 反转揭示），严禁整段静止，不要开场剧透结局。\n"
-                    "   - 在 `OrdoMotion.registerSfx((duration, beats) => [...])` 注册精准拟音：`click`/`whoosh`/`riser`/`reveal`/`bass_drop`。\n"
-                    "5. **安全红线（离线沙箱）**：严禁外网 `<script src>`、`<link href=\"https://...\">`、`fetch`/`XMLHttpRequest`/`WebSocket`/`eval`/`new Function`/`import()`/`<iframe>`。"
-                )
-                segment_brief = {
-                    "segmentOrder": scene.get("sceneOrder", s_idx + 1),
-                    "title": scene.get("keyword", ""),
-                    "durationSec": scene.get("durationSec", 16.0),
-                    "visualMode": resolved_vm,
-                    "visualStage": scene.get("visualIntent", ""),
-                    "subtitles": list(scene.get("subtitles") or [])[:8],
-                }
-                fit_kwargs = dict(
-                    header=f"当前第 {s_idx + 1} / {total_scenes} 连续段 | 画法={resolved_vm} | 主题明暗={theme_label}（严禁空心卡片与写死底色） | 音频={audio_mode}\n",
-                    visual_bible=visual_bible,
-                    metaphors=metaphors,
-                    prev_summary=prev_summary,
-                    style_md=style_md,
-                    brief_label="本段导演分镜（底部字幕已由引擎托管，请围绕 subtitles 时间轴用指定画法全力演活上方 80% 舞台）：\n",
-                    brief_obj=segment_brief,
-                    instruction=instruction,
-                    feedback=feedback,
-                    existing_code=base_code if is_partial_intent else "",
-                    prop_library_manifest=list(state.get("prop_library_manifest") or []),
-                    edit_memory_positive=list(state.get("edit_memory_positive") or []),
-                    edit_memory_negative=list(state.get("edit_memory_negative") or []),
-                )
-            else:
-                shot_type = str(scene.get("shotType") or ("hook_title" if s_idx == 0 else ("finale_punch" if s_idx == total_scenes - 1 else "hero_demo"))).strip()
-                camera_move = str(scene.get("cameraMove") or "push_in").strip()
-                base_system_prompt = (
-                    "你是抖音 #Vibe知识大赏的 Canvas 2D 动画导演工程师。\n"
-                    "只输出一个可直接运行的 ES Module 代码块（严禁代码外任何解释）：\n"
-                    "```js\n"
-                    "export default {\n"
-                    "  render(ctx, t, duration, lib, beats = [], style = lib.style) { ... },\n"
-                    "  sfxEvents(duration, beats = []) { return [{ at: 0, type: 'whoosh', gain: 0.45 }]; }\n"
-                    "};\n"
-                    "```\n"
-                    "使用 style.ink/style.muted/style.accent 与 lib.safeRect()；严禁 import/require/window/document/fetch/Math.random()。"
-                )
-                scene_brief = {
-                    "sceneOrder": scene.get("sceneOrder", s_idx + 1),
-                    "shotType": shot_type,
-                    "cameraMove": camera_move,
-                    "badge": scene.get("badge", ""),
-                    "keyword": scene.get("keyword", ""),
-                    "narration": scene.get("narration", ""),
-                    "visualIntent": scene.get("visualIntent", ""),
-                    "durationSec": scene.get("durationSec", 4.0),
-                    "beats": list(scene.get("beats") or [])[:16],
-                }
-                fit_kwargs = dict(
-                    header=f"第 {s_idx + 1} / {total_scenes} 幕 | shotType={shot_type} | cameraMove={camera_move}\n",
-                    visual_bible=visual_bible,
-                    metaphors=[],
-                    prev_summary="",
-                    style_md=style_md,
-                    brief_label="本幕分镜：",
-                    brief_obj=scene_brief,
-                    instruction=instruction,
-                    feedback=feedback,
-                    existing_code=base_code if is_partial_intent else "",
-                    prop_library_manifest=list(state.get("prop_library_manifest") or []),
-                    edit_memory_positive=list(state.get("edit_memory_positive") or []),
-                    edit_memory_negative=list(state.get("edit_memory_negative") or []),
-                )
+            raw_vm = str(state.get("visual_mode") or "").strip().lower()
+            scene_dm = str(scene.get("visualMode") or scene.get("drawMode") or "").strip().lower()
+            valid_concrete_vms = ("simulation_stage", "whiteboard_sketch", "kinetic_typo", "editorial_infographic")
+            meta_vm = ""
+            if 0 <= s_idx < len(metaphors) and isinstance(metaphors[s_idx], dict):
+                meta_vm = str(metaphors[s_idx].get("visualMode") or "").strip().lower()
+            resolved_vm = (
+                scene_dm if scene_dm in valid_concrete_vms
+                else (meta_vm if meta_vm in valid_concrete_vms else (raw_vm if raw_vm in valid_concrete_vms else "auto"))
+            )
+            _, theme_label = _resolve_theme_tone(style_meta, world_preset)
+            visual_mode_rules = {
+                "simulation_stage": (
+                    "【本段画法：动态仿真舞台（simulation_stage · 严禁卡片框）】\n"
+                    "- 禁止画任何带边框的文字卡片盒子或 3–4 列网格！\n"
+                    "- 用全屏无边框内联 `<svg viewBox=\"0 0 1920 920\">` 或 `<canvas>` 直接构建真实随时间 `t` 运动的视觉实验场（例如：俯视公路 15 辆等距小车依次亮红刹车灯并向后传播冲击波、粒子流撞击瓶颈、弹簧/波形振荡、物理轨迹演进）。\n"
+                    "- 搭配 `OrdoMotion.camera('#world', { zoom, x, y })` 做平滑推拉运镜（如先特写诱因，再拉远展现全局传播），屏上只保留 2–4 个极简浮动标签或实时数值读数，绝不堆大段文字。"
+                ),
+                "whiteboard_sketch": (
+                    "【本段画法：手绘白板笔迹（whiteboard_sketch · 严禁网页卡片）】\n"
+                    "- 禁止画圆角毛玻璃卡片或后台仪表盘！\n"
+                    "- 像纸面/黑板板书一样，用全屏内联 `<svg viewBox=\"0 0 1920 920\">` 调用 `OrdoMotion.sketchLine`、`OrdoMotion.sketchRect`、`OrdoMotion.sketchCircle`、`OrdoMotion.sketchArrow` 生成有机手绘抖动路径，并在 `registerScene(t)` 中用 `OrdoMotion.drawStroke(pathEl, p)` 按字幕节奏一笔一笔把草图、因果连线、圆圈标注画出来！\n"
+                    "- 重点词或关键结论用 `OrdoMotion.highlightSweep(el, p)` 做出半透明荧光笔横向扫过效果，配少量干净手写感标注文字。"
+                ),
+                "kinetic_typo": (
+                    "【本段画法：全屏大字快剪（kinetic_typo · 零边框卡片）】\n"
+                    "- 禁止画任何空心多列卡片盒子！\n"
+                    "- 整个舞台就是巨型动态排版画布（主标题 88–148px 粗体、极简几何分割线、超大对比数字、反色色块揭示、关键词高亮），随每句字幕时间点利落切幕、缩放撞击或横向滑入，节奏类似 Apple 发布会与高赞观点片。"
+                ),
+                "editorial_infographic": (
+                    "【本段画法：无框紧凑信息图（editorial_infographic · 严禁空心大盒子）】\n"
+                    "- 对标 Vox / 经济学人纪录片信息图：图表、时间河、占比瀑布条、双曲线或地图本身必须占满舞台 65%+ 面积，标注文字通过细引线直接指向图形节点。\n"
+                    "- 严禁画 3–4 个高度占满屏但中间大面积空白的“空心文字卡片”！"
+                ),
+            }.get(
+                resolved_vm,
+                "【按段自由视觉舞台（严禁空心文字卡片）】\n"
+                "- 根据本段 visualStage 优先使用全屏 `<svg>`/`<canvas>` 动态演进、手绘逐笔草图（`OrdoMotion.sketchLine`/`drawStroke`）、全屏大字快剪或无框信息图，配合 `OrdoMotion.camera` 运镜。\n"
+                "- **绝对禁止**偷懒把 3–4 个步骤塞进 3–4 个并排空心文字大卡片里！"
+            )
+            base_system_prompt = (
+                "你是 16:9 电影感动态视觉短片（对标 3Blue1Brown / Kurzgesagt 极简几何 / Vox / Apple 广告 / lemo-opuscar）的顶级 HTML + SVG + Canvas 动效导演工程师。\n"
+                "只输出一个可直接运行的自包含单文件 HTML 代码块（严禁代码块外任何解释；目标 180–360 行精良代码）：\n"
+                "```html\n"
+                "<!doctype html>\n"
+                "<html lang=\"zh-CN\">\n"
+                "<head><style>/* 直接使用 var(--bg) / var(--bg-2) / var(--ink) / var(--muted) / var(--accent) 等语义 Token，严禁重写 :root */</style></head>\n"
+                "<body>\n"
+                "  <!-- 全屏无边框视觉舞台（<svg> / <canvas> / 巨型排版，底部 148px 留给托管字幕，勿手写字幕元素） -->\n"
+                "  <script>\n"
+                "    OrdoMotion.registerSfx((duration, beats) => [{ at: 2.6, type: 'whoosh', gain: 0.42 }]);\n"
+                "    OrdoMotion.registerScene((t, duration, ctx) => {\n"
+                "      // 100% 由 t 驱动画面演化，严禁 CSS transition / @keyframes\n"
+                "    });\n"
+                "  </script>\n"
+                "</body>\n"
+                "</html>\n"
+                "```\n\n"
+                f"{visual_mode_rules}\n\n"
+                "【核心引擎规范】\n"
+                "1. **语义主题 Token（自动适配全部深浅配色皮肤，0-Token 换肤）**：\n"
+                "   - 渲染器已自动注入 CSS 变量：`--bg`、`--bg-2`、`--bg-3`、`--surface`、`--border`、`--grid`、`--radius`、`--ink`、`--muted`、`--dim`、`--accent`、`--accent-soft`、`--ok`、`--warn`、`--danger`、`--font-sans`、`--font-display`、`--font-mono`。\n"
+                "   - **严禁在 `<style>` 中重写 `:root { --bg: ... }` 或写死固定十六进制背景色**，所有颜色使用上述 CSS 变量，保证深浅风格切换都协调。\n"
+                "   - 仔细检查 CSS 括号与花括号成对闭合。\n"
+                "2. **1920×1080 舞台安全区与引擎托管字幕**：\n"
+                "   - 舞台主容器用 `position: absolute; inset: 0; padding: 48px 72px 148px 72px; box-sizing: border-box;`（底部 148px 严格留给引擎托管字幕）。\n"
+                "   - **严禁在底部放 `position: absolute; bottom: <小于180px>` 的文字/标签**（若确需定位请设 `bottom >= 180px`，确保底边 `y <= 900px`）；底部字幕由渲染引擎自动托管，**严禁手写 `.subtitle-zone` / `#subtitlePill` 或调用 `OrdoMotion.renderSubtitle`**。\n"
+                "   - 视觉主体必须占满舞台中央核心区，杜绝“几个高大空盒子顶部两行小字、中间一大片空白”的偷懒布局。\n"
+                "3. **确定性动效与画法原语（`window.OrdoMotion` 已全局注入，零依赖）**：\n"
+                "   - 时间与缓动：`clamp`, `clamp01`, `lerp`, `seg(t,start,end)`, `easeOutCubic`, `easeInOutCubic`, `easeOutQuart`, `easeOutExpo`, `easeOutBack`, `spring`, `countTo`, `formatInt`。\n"
+                "   - 电影运镜与手绘原语：`OrdoMotion.camera(el, { zoom, x, y, rotate })`（2D 镜头推拉跟拍）、`OrdoMotion.drawStroke(pathEl, progress)`（SVG 路径逐笔画出）、`OrdoMotion.highlightSweep(el, progress)`（荧光笔扫过高亮）、`OrdoMotion.sketchLine(x1,y1,x2,y2)` / `sketchRect(x,y,w,h)` / `sketchCircle(cx,cy,r)` / `sketchArrow(x1,y1,x2,y2)`（确定性手绘抖动 SVG 路径 `d` 字符串）。\n"
+                "   - **禁止 CSS `transition`、`@keyframes`、`backdrop-filter`**，所有帧动画 100% 由 `t` 纯函数计算。\n"
+                "4. **节奏与声音联动**：\n"
+                "   - 紧跟 `subtitles` 的 `startSec..endSec` 推进动作（诱因发生 → 连续演化/放大冲突 → 反转揭示），严禁整段静止，不要开场剧透结局。\n"
+                "   - 在 `OrdoMotion.registerSfx((duration, beats) => [...])` 注册精准拟音：`click`/`whoosh`/`riser`/`reveal`/`bass_drop`。\n"
+                "5. **安全红线（离线沙箱）**：严禁外网 `<script src>`、`<link href=\"https://...\">`、`fetch`/`XMLHttpRequest`/`WebSocket`/`eval`/`new Function`/`import()`/`<iframe>`。"
+            )
+            segment_brief = {
+                "segmentOrder": scene.get("sceneOrder", s_idx + 1),
+                "title": scene.get("keyword", ""),
+                "durationSec": scene.get("durationSec", 16.0),
+                "visualMode": resolved_vm,
+                "visualStage": scene.get("visualIntent", ""),
+                "subtitles": list(scene.get("subtitles") or [])[:8],
+            }
+            fit_kwargs = dict(
+                header=f"当前第 {s_idx + 1} / {total_scenes} 连续段 | 画法={resolved_vm} | 主题明暗={theme_label}（严禁空心卡片与写死底色） | 音频={audio_mode}\n",
+                visual_bible=visual_bible,
+                metaphors=metaphors,
+                prev_summary=prev_summary,
+                style_md=style_md,
+                brief_label="本段导演分镜（底部字幕已由引擎托管，请围绕 subtitles 时间轴用指定画法全力演活上方 80% 舞台）：\n",
+                brief_obj=segment_brief,
+                instruction=instruction,
+                feedback=feedback,
+                existing_code=base_code if is_partial_intent else "",
+                edit_memory_positive=list(state.get("edit_memory_positive") or []),
+                edit_memory_negative=list(state.get("edit_memory_negative") or []),
+            )
 
             chat_messages = _fit_scene_messages_to_byte_budget(base_system_prompt + partial_rules, **fit_kwargs)
             used_existing = is_partial_intent and ("<existing_code>" in chat_messages[1]["content"])
@@ -818,25 +748,16 @@ def _build_scene_code_graph(
                 "usage_records": usage_records,
             }
 
-        if aspect_ratio == "16:9":
-            code = generate_deterministic_cinema_16x9_code(
-                scene=scene,
-                style_meta=style_meta,
-                world_preset=world_preset,
-                audio_mode=audio_mode,
-                scene_index=int(state.get("scene_index") or 0),
-                instruction=f"{instruction} {feedback}".strip(),
-                content_track=str(state.get("content_track") or "auto"),
-                visual_mode=str(state.get("visual_mode") or scene.get("visualMode") or scene.get("drawMode") or "auto"),
-            )
-        else:
-            code = generate_deterministic_scene_code(
-                scene=scene,
-                style_meta=style_meta,
-                audio_mode=audio_mode,
-                scene_index=int(state.get("scene_index") or 0),
-                instruction=f"{instruction} {feedback}".strip(),
-            )
+        code = generate_deterministic_cinema_16x9_code(
+            scene=scene,
+            style_meta=style_meta,
+            world_preset=world_preset,
+            audio_mode=audio_mode,
+            scene_index=int(state.get("scene_index") or 0),
+            instruction=f"{instruction} {feedback}".strip(),
+            content_track=str(state.get("content_track") or "auto"),
+            visual_mode=str(state.get("visual_mode") or scene.get("visualMode") or scene.get("drawMode") or "auto"),
+        )
         return {"attempt": attempt, "code": code, "usage_records": usage_records}
 
     def level1_skia_qc(state: SceneCodeState) -> SceneCodeState:
@@ -858,15 +779,8 @@ def _build_scene_code_graph(
         scene = state["scene"]
         work_dir = Path(state["work_dir"])
         out_dir = work_dir / f"attempt_{state['attempt']}"
-        aspect_ratio = state.get("aspect_ratio") or "16:9"
-        width, height = _resolve_dimensions(aspect_ratio)
-        reserve_band = (state.get("audio_mode") == "narrated")
-        burn_subtitles = bool(state.get("burn_subtitles", True)) and reserve_band
-        sample_times = (
-            _resolve_focus_sample_times(scene, state.get("instruction") or "")
-            if aspect_ratio == "16:9"
-            else (list(scene.get("sampleTimes") or []) or None)
-        )
+        width, height = _resolve_dimensions(state.get("aspect_ratio") or "16:9")
+        sample_times = _resolve_focus_sample_times(scene, state.get("instruction") or "")
 
         qc_attempts = int(state.get("qc_attempts") or 0) + 1
         eff_vm = str(scene.get("visualMode") or scene.get("drawMode") or state.get("visual_mode") or "auto").strip().lower()
@@ -878,13 +792,9 @@ def _build_scene_code_graph(
                 width=width,
                 height=height,
                 style_meta=state.get("style_meta") or {},
-                reserve_subtitle_band=reserve_band,
-                burn_subtitles=burn_subtitles,
-                audio_words=list(scene.get("audioWords") or []),
                 sample_times=sample_times,
                 subtitles=list(scene.get("subtitles") or []) or None,
                 output_dir=out_dir,
-                prop_library_code=str(state.get("prop_library_code") or ""),
                 visual_mode=eff_vm,
             )
             qc = res.get("qcReport") or {"passed": False, "issues": [{"code": "UNKNOWN", "message": "质检结果为空"}]}
@@ -985,24 +895,16 @@ def _build_scene_code_graph(
                     code="SCENE_CODE_RUNTIME_ERROR",
                     usage_records=state.get("usage_records") or [],
                 )
-            if aspect_ratio == "16:9":
-                code = generate_deterministic_cinema_16x9_code(
-                    scene=state["scene"],
-                    style_meta=state["style_meta"],
-                    world_preset=state.get("world_preset") or "nocturne",
-                    audio_mode=state.get("audio_mode") or "cinema_sfx",
-                    scene_index=int(state.get("scene_index") or 0),
-                    instruction=state.get("instruction") or "",
-                    content_track=str(state.get("content_track") or "business_data"),
-                )
-            else:
-                code = generate_deterministic_scene_code(
-                    scene=state["scene"],
-                    style_meta=state["style_meta"],
-                    audio_mode=state.get("audio_mode") or "beat_sync",
-                    scene_index=int(state.get("scene_index") or 0),
-                    instruction=state.get("instruction") or "",
-                )
+            code = generate_deterministic_cinema_16x9_code(
+                scene=state["scene"],
+                style_meta=state["style_meta"],
+                world_preset=state.get("world_preset") or "nocturne",
+                audio_mode=state.get("audio_mode") or "cinema_sfx",
+                scene_index=int(state.get("scene_index") or 0),
+                instruction=state.get("instruction") or "",
+                content_track=str(state.get("content_track") or "auto"),
+                visual_mode=str(state.get("visual_mode") or state["scene"].get("visualMode") or "auto"),
+            )
             status = "QC_WARN"
 
         patch_err = str(state.get("patch_error") or "").strip()
@@ -1017,13 +919,7 @@ def _build_scene_code_graph(
         scene = state["scene"]
         work_dir = Path(state["work_dir"])
         preview_mp4 = work_dir / "preview_30fps.mp4"
-        reserve_band = (state.get("audio_mode") == "narrated")
-        burn_subtitles = bool(state.get("burn_subtitles", True)) and reserve_band
-        sample_times = (
-            _resolve_focus_sample_times(scene, state.get("instruction") or "")
-            if aspect_ratio == "16:9"
-            else (list(scene.get("sampleTimes") or []) or None)
-        )
+        sample_times = _resolve_focus_sample_times(scene, state.get("instruction") or "")
 
         try:
             has_existing_qc_media = (
@@ -1037,16 +933,12 @@ def _build_scene_code_graph(
                     duration=_safe_float(scene.get("durationSec"), 4.0),
                     preview_output_path=preview_mp4,
                     preview_fps=30,
-                    render_scale=(2 / 3 if aspect_ratio == "16:9" else 0.5),
+                    render_scale=(2 / 3),
                     beats=list(scene.get("beats") or []),
                     width=width,
                     height=height,
                     style_meta=state.get("style_meta") or {},
-                    reserve_subtitle_band=reserve_band,
-                    burn_subtitles=burn_subtitles,
-                    audio_words=list(scene.get("audioWords") or []),
                     subtitles=list(scene.get("subtitles") or []) or None,
-                    prop_library_code=str(state.get("prop_library_code") or ""),
                 )
             else:
                 res = render_client.run_qc(
@@ -1056,16 +948,12 @@ def _build_scene_code_graph(
                     width=width,
                     height=height,
                     style_meta=state.get("style_meta") or {},
-                    reserve_subtitle_band=reserve_band,
-                    burn_subtitles=burn_subtitles,
-                    audio_words=list(scene.get("audioWords") or []),
                     sample_times=sample_times,
                     subtitles=list(scene.get("subtitles") or []) or None,
                     output_dir=work_dir / "final_kf",
                     preview_output_path=preview_mp4,
                     preview_fps=30,
                     force_preview=True,
-                    prop_library_code=str(state.get("prop_library_code") or ""),
                 )
         except RenderWorkerError as exc:
             # Partial-result preservation: if Level 1 QC already produced valid code + 6-frame sheet,
@@ -1159,8 +1047,6 @@ def generate_scene_code_with_qc(
     burn_subtitles: bool = True,
     instruction: str = "",
     existing_code: str = "",
-    prop_library_code: str = "",
-    prop_library_manifest: list[dict[str, Any]] | None = None,
     edit_memory_positive: list[str] | None = None,
     edit_memory_negative: list[str] | None = None,
     max_retries: int | None = None,
@@ -1199,8 +1085,6 @@ def generate_scene_code_with_qc(
             "burn_subtitles": burn_subtitles,
             "instruction": instruction,
             "existing_code": existing_code,
-            "prop_library_code": prop_library_code or "",
-            "prop_library_manifest": list(prop_library_manifest or []),
             "edit_memory_positive": list(edit_memory_positive or []),
             "edit_memory_negative": list(edit_memory_negative or []),
             "force_whole_output": False,
@@ -1256,8 +1140,6 @@ def refine_scene_with_vlm_audit(
     audio_mode: str = "cinema_sfx",
     burn_subtitles: bool = True,
     user_focus: str = "",
-    prop_library_code: str = "",
-    prop_library_manifest: list[dict[str, Any]] | None = None,
     edit_memory_positive: list[str] | None = None,
     edit_memory_negative: list[str] | None = None,
     existing_blind_sheet_path: Path | None = None,
@@ -1290,7 +1172,6 @@ def refine_scene_with_vlm_audit(
     audit_sheet_path: Path | None = None
     if sheet_path is None:
         width, height = _resolve_dimensions(effective_aspect)
-        reserve_band = (audio_mode == "narrated")
         qc_res = client.run_qc(
             code=existing_code,
             duration=_safe_float(scene.get("durationSec"), 14.0),
@@ -1298,13 +1179,9 @@ def refine_scene_with_vlm_audit(
             width=width,
             height=height,
             style_meta=resolved_meta,
-            reserve_subtitle_band=reserve_band,
-            burn_subtitles=bool(burn_subtitles) and reserve_band,
-            audio_words=list(scene.get("audioWords") or []),
-            sample_times=_resolve_focus_sample_times(scene, user_focus) if effective_aspect == "16:9" else None,
+            sample_times=_resolve_focus_sample_times(scene, user_focus),
             subtitles=list(scene.get("subtitles") or []) or None,
             output_dir=resolved_work / "audit_kf",
-            prop_library_code=prop_library_code or "",
         )
         candidate = Path(str(qc_res.get("blindContactSheetPath") or qc_res.get("contactSheetPath") or ""))
         if candidate.exists():
@@ -1398,8 +1275,6 @@ def refine_scene_with_vlm_audit(
         burn_subtitles=burn_subtitles,
         instruction=combined_instruction,
         existing_code=existing_code,
-        prop_library_code=prop_library_code,
-        prop_library_manifest=prop_library_manifest,
         edit_memory_positive=edit_memory_positive,
         edit_memory_negative=edit_memory_negative,
         max_retries=2,

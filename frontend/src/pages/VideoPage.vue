@@ -598,27 +598,6 @@
           <button type="button" class="vp-icon-close" aria-label="收起视觉主线" @click="visualBibleExpanded = false">×</button>
         </div>
 
-        <!-- 道具重绘后的旧段落同步提示条 -->
-        <div v-if="propSyncUnlinkedScenes.length" id="video-props-sync-bar" class="vp-props-sync-bar ios-card">
-          <div class="vp-props-sync-text">
-            <strong>新道具已就绪：</strong>
-            <span>{{ propSyncUnlinkedScenes.map((s) => `第 ${s.sceneOrder} 段`).join('、') }}尚未同步。</span>
-          </div>
-          <div class="vp-props-sync-ops">
-            <n-button
-              id="video-sync-props-scenes-btn"
-              size="tiny"
-              type="primary"
-              :loading="busyAction === 'sync_props'"
-              :disabled="busy"
-              @click="runSyncPropsToScenes()"
-            >
-              同步旧段落 ({{ propSyncUnlinkedScenes.length }})
-            </n-button>
-            <button type="button" class="vp-icon-close" aria-label="关闭同步提示" @click="propSyncUnlinkedScenes = []">×</button>
-          </div>
-        </div>
-
         <!-- 左右双宽栏主体 -->
         <div class="vp-studio-dual">
           <!-- 左宽栏：大预览舞台（单段视频 / 6 帧抽查 / 整片预览） -->
@@ -738,7 +717,7 @@
 
               <!-- Tab: 单段视频 / 整片预览 -->
               <template v-if="previewTab === 'scene' || previewTab === 'full'">
-                <div :class="isLandscapeCinema ? 'vp-cinema-frame' : 'vp-phone-frame'">
+                <div class="vp-cinema-frame">
                   <video
                     v-if="previewTab === 'full' && fullPreviewVideoUrl"
                     :key="fullPreviewVideoUrl"
@@ -1479,82 +1458,6 @@
               </div>
             </template>
           </div>
-
-          <!-- 右栏：历史项目已生成的专属道具库（新信息动效项目默认使用确定性组件库，不再自动生成手绘道具） -->
-          <div v-if="activeProject && isLandscapeCinema && activePropLibrary.ready" id="video-props-card" class="vp-settings-col vp-props-col">
-            <div class="vp-budget-row">
-              <div>
-                <div class="vp-budget-title">本片专属可动道具库</div>
-                <div class="vp-budget-sub">
-                  {{
-                    activePropLibrary.ready
-                      ? `已精绘 ${activePropLibrary.propCount || activePropLibrary.manifest.length} 个全片共享矢量道具`
-                      : '首次出样片时自动按选题动态生成'
-                  }}
-                </div>
-              </div>
-              <n-button
-                v-if="activePropLibrary.sheetUrl"
-                id="video-open-props-modal-btn"
-                size="tiny"
-                secondary
-                type="primary"
-                @click="propSheetModalOpen = true"
-              >
-                看高清定妆图
-              </n-button>
-            </div>
-
-            <div v-if="activePropLibrary.sheetUrl" class="vp-prop-mini-thumb" @click="propSheetModalOpen = true">
-              <img :src="activePropLibrary.sheetUrl" alt="本片道具 2×2 定妆缩略图" />
-            </div>
-
-            <div v-if="activePropLibrary.manifest.length" class="vp-prop-chips">
-              <span v-for="p in activePropLibrary.manifest" :key="p.name" class="vp-prop-chip" :title="p.params">
-                {{ p.label || p.name }}
-              </span>
-            </div>
-
-            <n-input
-              id="video-props-instruction-input"
-              v-model:value="propInstruction"
-              type="textarea"
-              :autosize="{ minRows: 2, maxRows: 3 }"
-              size="small"
-              placeholder="可选：输入道具精修意见，如「微波炉画正视角、手掌补齐五指」"
-              :disabled="busy"
-            />
-            <div class="vp-prop-ops">
-              <n-button
-                id="video-regen-props-btn"
-                size="small"
-                type="primary"
-                secondary
-                block
-                :loading="busyAction === 'regen_props'"
-                :disabled="busy"
-                @click="runRegenerateProjectProps"
-              >
-                {{ activePropLibrary.ready ? '重新精绘并同步到视频' : '立即生成本片道具' }}
-              </n-button>
-            </div>
-
-            <div v-if="propSyncUnlinkedScenes.length" class="vp-prop-unlinked-box">
-              <div class="vp-budget-note">
-                待同步段落：{{ propSyncUnlinkedScenes.map((s) => `第 ${s.sceneOrder} 段`).join('、') }}
-              </div>
-              <n-button
-                size="tiny"
-                type="primary"
-                block
-                :loading="busyAction === 'sync_props'"
-                :disabled="busy"
-                @click="settingsDrawerOpen = false; runSyncPropsToScenes()"
-              >
-                同步这些段落
-              </n-button>
-            </div>
-          </div>
         </div>
       </div>
     </n-modal>
@@ -1608,44 +1511,6 @@
               @click="submitVlmRefineFromModal"
             >
               开始精修
-            </n-button>
-          </div>
-        </div>
-      </div>
-    </n-modal>
-
-    <!-- 本片专属道具定妆照弹窗（n-modal 内层根元素不加 v-if） -->
-    <n-modal :show="propSheetModalOpen" :mask-closable="true" :close-on-esc="true" @update:show="v => { propSheetModalOpen = v; }">
-      <div id="video-props-modal" class="vp-modal-card vp-modal-wide">
-        <div class="vp-modal-head">
-          <h3>本片专属道具</h3>
-          <n-button size="tiny" quaternary @click="propSheetModalOpen = false">关闭</n-button>
-        </div>
-        <div class="vp-modal-body">
-          <div v-if="activePropLibrary.sheetUrl" class="vp-prop-sheet-wrap">
-            <img :src="activePropLibrary.sheetUrl" alt="本片专属道具定妆图" class="vp-prop-sheet-img" />
-          </div>
-          <div v-else class="vp-version-empty">暂无道具定妆图</div>
-          <div v-if="activePropLibrary.manifest.length" class="vp-prop-manifest-list">
-            <div v-for="p in activePropLibrary.manifest" :key="p.name" class="vp-prop-manifest-item">
-              <strong>{{ p.label || p.name }}</strong>
-            </div>
-          </div>
-          <n-input
-            v-model:value="propInstruction"
-            size="small"
-            placeholder="输入道具调整意见（可选）"
-            :disabled="busy"
-          />
-          <div class="vp-btn-row">
-            <n-button
-              size="small"
-              type="primary"
-              :loading="busyAction === 'regen_props'"
-              :disabled="busy"
-              @click="runRegenerateProjectProps"
-            >
-              重新绘制道具
             </n-button>
           </div>
         </div>
@@ -1752,7 +1617,6 @@ const errorMsg = ref('');
 const lastFailedAction = ref(''); // 'partial_edit' | 'scene_regen' | 'gen_all' | 'gen_sample' | 'render' | 'preview_only' | ''
 const versionHistoryOpen = ref(false);
 const previewingHistoryIndex = ref(null); // null = live active version, number = read-only preview of codeHistory[idx]
-const propSyncUnlinkedScenes = ref([]);
 const jobProgress = reactive({
   active: false,
   percent: 0,
@@ -1765,11 +1629,6 @@ let videoAbortController = null;
 
 const styles = ref([]);
 const bgmTracks = ref([]);
-const voices = ref([
-  { id: 'zh-CN-XiaoxiaoNeural', label: '晓晓 · 女声' },
-  { id: 'zh-CN-YunxiNeural', label: '云希 · 男声' },
-  { id: 'zh-CN-XiaoyiNeural', label: '晓伊 · 温柔女声' },
-]);
 const knowledgeSourceCount = ref(0);
 const projects = ref([]);
 const activeProjectId = ref(null);
@@ -1801,11 +1660,9 @@ const createForm = reactive({
   referenceText: '',
   styleId: '',
   audioMode: 'cinema_sfx',
-  burnSubtitles: false,
   bgmId: '',
   bgmBpm: 120,
   bgmBeatOffsetMs: 0,
-  voiceId: 'zh-CN-XiaoxiaoNeural',
 });
 
 // Step 1 editable concept metaphors state
@@ -1830,12 +1687,10 @@ const sceneEdit = reactive({
 const rewriteInstruction = ref('');
 
 const styleModalOpen = ref(false);
-const propSheetModalOpen = ref(false);
 const vlmRefineModalOpen = ref(false);
 const vlmRefineFocusInput = ref('');
 const qcDiagExpanded = ref(false);
 const selectedQcDiagIds = ref([]);
-const propInstruction = ref('');
 const styleImportForm = reactive({ name: '', rawInput: '' });
 const importedStyle = ref(null);
 const importedAdaptNotes = ref([]);
@@ -1892,22 +1747,10 @@ const beatCountOptions = [
   { label: '16 拍', value: 16 },
 ];
 
-const isLandscapeCinema = computed(() => (activeProject.value?.aspectRatio || '16:9') !== '9:16');
+const isLandscapeCinema = computed(() => true);
 const activeScene = computed(() => scenes.value.find((s) => s.id === activeSceneId.value) || scenes.value[0] || null);
 const firstSceneHasPreview = computed(() => Boolean(scenes.value[0]?.previewClipUrl));
 const activeVisualBible = computed(() => String(activeProject.value?.factBundle?.visualBible || '').trim());
-const activePropLibrary = computed(() => {
-  const pl = activeProject.value?.propLibrary;
-  if (!pl || typeof pl !== 'object') {
-    return { ready: false, propCount: 0, manifest: [], sheetUrl: '' };
-  }
-  return {
-    ready: Boolean(pl.ready),
-    propCount: Number(pl.propCount || (Array.isArray(pl.manifest) ? pl.manifest.length : 0)),
-    manifest: Array.isArray(pl.manifest) ? pl.manifest : [],
-    sheetUrl: String(pl.sheetUrl || ''),
-  };
-});
 const customStyles = computed(() => styles.value.filter((s) => s.userId != null));
 const activeStyleName = computed(() => {
   const sid = activeProject.value?.styleId;
@@ -2306,9 +2149,6 @@ const bgmSelectOptions = computed(() => {
   const list = bgmTracks.value.map((b) => ({ label: `${b.name} (${b.bpm} BPM)`, value: b.id }));
   return list.length ? list : [{ label: '极简鼓点 · 科技律动 (120 BPM)', value: 'pulse-minimal-120' }];
 });
-const voiceSelectOptions = computed(() =>
-  voices.value.map((v) => ({ label: v.label || v.id, value: v.id }))
-);
 const fullPreviewVideoUrl = computed(() =>
   activeProject.value?.outputVideoUrl || activeProject.value?.previewVideoUrl || ''
 );
@@ -2522,7 +2362,6 @@ watch(activeScene, (sc, prevSc) => {
 });
 
 watch(activeProjectId, () => {
-  propSyncUnlinkedScenes.value = [];
   previewingHistoryIndex.value = null;
 });
 
@@ -2794,7 +2633,6 @@ async function createBaseProject() {
       knowledgeMode,
       styleId: createForm.styleId || '',
       audioMode: createForm.audioMode,
-      burnSubtitles: createForm.audioMode === 'narrated' ? createForm.burnSubtitles : false,
       targetFps: exportFps.value,
       aspectRatio: '16:9',
       contentTrack: 'auto',
@@ -2804,7 +2642,6 @@ async function createBaseProject() {
       bgmId: createForm.audioMode === 'beat_sync' ? (createForm.bgmId || '') : '',
       bgmBpm: createForm.bgmBpm,
       bgmBeatOffsetMs: createForm.bgmBeatOffsetMs,
-      voiceId: createForm.voiceId,
     },
   });
   return created.project;
@@ -2974,7 +2811,6 @@ async function confirmConceptsAndStoryboard() {
         worldPreset: conceptsWorldPreset.value,
         conceptMetaphors: conceptMetaphorsDraft.value,
         sceneCount: 3,
-        synthesizeTts: activeProject.value.audioMode === 'narrated',
       },
       signal,
     });
@@ -3029,7 +2865,6 @@ async function createAndGenerateStoryboard() {
         knowledgeMode: proj.knowledgeMode,
         skipConcepts: true,
         sceneCount: 3,
-        synthesizeTts: proj.audioMode === 'narrated',
       },
       signal,
     });
@@ -3083,8 +2918,7 @@ async function handleStoryboardAction() {
         knowledgeMode: activeProject.value.knowledgeMode,
         worldPreset: conceptsWorldPreset.value || activeProject.value.worldPreset,
         conceptMetaphors: conceptMetaphorsDraft.value,
-        sceneCount: isLandscapeCinema.value ? 3 : Math.max(3, scenes.value.length || 4),
-        synthesizeTts: activeProject.value.audioMode === 'narrated',
+        sceneCount: 3,
       },
       signal,
     });
@@ -3302,117 +3136,8 @@ async function runPreviewSceneOnly(previewFps = 30) {
 
 async function runOptimizeScenePerformance() {
   if (!activeScene.value?.codeContent) return;
-  const perfIns = '请优化本段 Canvas 2D 绘制性能防止渲染超时：把大量静态重复元素（如满碗米粒、点阵、复杂背景）在模块顶层用 lib.createCanvas(lib.W, lib.H) 离屏预渲染一次，在 render(t) 中直接 ctx.drawImage 复用；减少每帧循环内 shadowBlur 与上百个独立渐变，确保单帧耗时 < 60ms，同时完整保留当前视觉构图与微调效果。';
+  const perfIns = '请优化本段 HTML/SVG 渲染性能防止编码超时：减少高频 DOM 重建与大面积阴影滤镜（shadow/blur），改用 CSS transform 与预建 SVG 节点更新属性，同时完整保留当前视觉构图与微调效果。';
   await runRegenerateSceneCode(true, perfIns);
-}
-
-async function runRegenerateProjectProps() {
-  if (!activeProject.value) return;
-  const projectId = activeProject.value.id;
-  clearErrorState();
-  busyAction.value = 'regen_props';
-  let succeeded = false;
-  try {
-    const res = await props.wb.request(`/api/video/projects/${projectId}/props/regenerate`, {
-      method: 'POST',
-      body: {
-        instruction: propInstruction.value.trim(),
-        preserveExistingCode: Boolean(activePropLibrary.value.ready),
-        async: true,
-      },
-    });
-    let payload = res;
-    if (res.async && res.jobId) {
-      settingsDrawerOpen.value = false;
-      propSheetModalOpen.value = false;
-      const jobOut = await awaitVideoJob(res.jobId, '正在精绘本片专属矢量道具并智能同步到视频…', {
-        label: '视频本片专属道具生成',
-        projectId,
-      });
-      payload = jobOut || {};
-    }
-    succeeded = true;
-    await loadProjectDetail(projectId, { preserveError: false });
-    const refreshed = Array.isArray(payload.autoRefreshedSceneIds) ? payload.autoRefreshedSceneIds : [];
-    const unlinked = Array.isArray(payload.unlinkedScenes) ? payload.unlinkedScenes : [];
-    propSyncUnlinkedScenes.value = unlinked;
-    propInstruction.value = '';
-    if (refreshed.length > 0 && unlinked.length === 0) {
-      props.wb.notify?.({ type: 'success', title: `道具已更新，已刷新 ${refreshed.length} 段预览` });
-    } else if (refreshed.length > 0 && unlinked.length > 0) {
-      props.wb.notify?.({ type: 'success', title: `已刷新 ${refreshed.length} 段预览，另有 ${unlinked.length} 段待同步` });
-    } else if (unlinked.length > 0) {
-      props.wb.notify?.({ type: 'warning', title: `道具已更新，${unlinked.length} 个旧段落待同步` });
-    } else {
-      props.wb.notify?.({ type: 'success', title: '道具已更新' });
-    }
-    if (activePropLibrary.value.sheetUrl && !refreshed.length) {
-      propSheetModalOpen.value = true;
-    }
-  } catch (err) {
-    if (isCancelledError(err)) {
-      props.wb.notify?.({ type: 'info', title: '已停止道具精绘，原有道具与视频已保留' });
-    } else {
-      errorMsg.value = err.message;
-    }
-  } finally {
-    endVideoProgress();
-    busyAction.value = '';
-    if (!succeeded) {
-      try {
-        await loadProjectDetail(projectId, { preserveError: true });
-      } catch {
-      }
-    }
-  }
-}
-
-async function runSyncPropsToScenes(sceneIdsOverride = null) {
-  if (!activeProject.value) return;
-  const projectId = activeProject.value.id;
-  const targetIds = Array.isArray(sceneIdsOverride) && sceneIdsOverride.length
-    ? sceneIdsOverride
-    : propSyncUnlinkedScenes.value.map((s) => s.sceneId).filter(Boolean);
-  if (!targetIds.length) return;
-  clearErrorState();
-  busyAction.value = 'sync_props';
-  let succeeded = false;
-  try {
-    const res = await props.wb.request(`/api/video/projects/${projectId}/props/sync-scenes`, {
-      method: 'POST',
-      body: {
-        sceneIds: targetIds,
-        async: true,
-        ...buildVlmBodyFields(),
-      },
-    });
-    if (res.async && res.jobId) {
-      await awaitVideoJob(res.jobId, `正在为 ${targetIds.length} 个旧段落接入新道具并重绘预览…`, {
-        label: '视频道具同步重绘',
-        projectId,
-      });
-    }
-    succeeded = true;
-    propSyncUnlinkedScenes.value = [];
-    await loadProjectDetail(projectId, { preserveError: false });
-    previewTab.value = 'scene';
-    props.wb.notify?.({ type: 'success', title: `已完成 ${targetIds.length} 个旧段落的新道具接入与视频刷新` });
-  } catch (err) {
-    if (isCancelledError(err)) {
-      props.wb.notify?.({ type: 'info', title: '已停止接入同步，已完成段落已保留' });
-    } else {
-      errorMsg.value = err.message;
-    }
-  } finally {
-    endVideoProgress();
-    busyAction.value = '';
-    if (!succeeded) {
-      try {
-        await loadProjectDetail(projectId, { preserveError: true });
-      } catch {
-      }
-    }
-  }
 }
 
 function openVlmRefineModal() {
@@ -4742,17 +4467,6 @@ onMounted(() => {
   align-items: center;
   justify-content: center;
 }
-.vp-phone-frame {
-  width: 280px;
-  aspect-ratio: 9 / 16;
-  border-radius: 20px;
-  overflow: hidden;
-  background: #0b1120;
-  border: 1.5px solid rgba(148, 163, 184, 0.24);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-}
 .vp-video-el { width: 100%; height: 100%; object-fit: contain; background: #000; }
 .vp-stage-empty { display: flex; align-items: center; justify-content: center; }
 
@@ -5202,34 +4916,6 @@ onMounted(() => {
   max-width: 100%;
   flex: 0 0 auto;
 }
-.vp-props-col {
-  padding: 22px;
-  border-radius: 14px;
-  border: 1px solid var(--border-subtle, rgba(0, 0, 0, 0.08));
-  background: rgba(148, 163, 184, 0.06);
-}
-.vp-prop-mini-thumb {
-  border-radius: 10px;
-  overflow: hidden;
-  border: 1px solid var(--border-subtle, rgba(0, 0, 0, 0.1));
-  background: #f8f5ef;
-  cursor: pointer;
-}
-.vp-prop-mini-thumb img {
-  display: block;
-  width: 100%;
-  max-height: 320px;
-  object-fit: contain;
-}
-.vp-prop-unlinked-box {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  padding: 10px;
-  border-radius: 10px;
-  border: 1px solid rgba(245, 158, 11, 0.35);
-  background: rgba(245, 158, 11, 0.1);
-}
 .vp-drawer-ops-row {
   display: flex;
   align-items: center;
@@ -5247,27 +4933,6 @@ onMounted(() => {
 @keyframes vp-progress-slide {
   0% { transform: translateX(-100%); }
   100% { transform: translateX(300%); }
-}
-.vp-props-sync-bar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 10px 14px;
-  border-radius: 12px;
-  border: 1px solid rgba(245, 158, 11, 0.35);
-  background: rgba(245, 158, 11, 0.08);
-  font-size: 12.5px;
-}
-.vp-props-sync-text {
-  line-height: 1.5;
-  color: var(--text-primary);
-}
-.vp-props-sync-ops {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  flex-shrink: 0;
 }
 .vp-history-preview-banner {
   display: flex;
@@ -5466,59 +5131,6 @@ onMounted(() => {
   font-size: 11.5px;
   line-height: 1.5;
   color: var(--text-secondary);
-}
-.vp-prop-chips {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-}
-.vp-prop-chip {
-  font-size: 11.5px;
-  padding: 2px 8px;
-  border-radius: 999px;
-  border: 1px solid var(--border-subtle, rgba(0, 0, 0, 0.1));
-  background: var(--surface-elevated, #ffffff);
-  color: var(--text-primary);
-}
-.vp-prop-ops {
-  display: flex;
-  gap: 6px;
-}
-.vp-modal-card.vp-modal-wide {
-  width: min(1120px, 94vw);
-  max-width: 94vw;
-  padding: 26px 32px;
-  box-sizing: border-box;
-}
-.vp-prop-sheet-wrap {
-  border-radius: 12px;
-  overflow: hidden;
-  border: 1px solid var(--border-subtle, rgba(0, 0, 0, 0.1));
-  background: #0b1120;
-}
-.vp-prop-sheet-img {
-  display: block;
-  width: 100%;
-  height: auto;
-}
-.vp-prop-manifest-list {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-.vp-prop-manifest-item {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
-  font-size: 12px;
-  padding: 6px 10px;
-  border-radius: 8px;
-  background: rgba(148, 163, 184, 0.08);
-}
-.vp-prop-manifest-item code {
-  font-size: 11.5px;
-  color: var(--accent, #f43f5e);
 }
 
 .vp-modal-card {

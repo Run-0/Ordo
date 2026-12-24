@@ -30,7 +30,7 @@
 | **跨服务索引一致性** | Java 写库与 Python 建索引异步解耦，存在延迟与并发覆写风险 | `AFTER_COMMIT` 异步触发 + Python 读时同步兜底（`ensure_sources_indexed`）+ PG 行锁 `SELECT ... FOR UPDATE` + 外键级联删除 | 首次未索引资料查询略有补建耗时；无需引入 Kafka/MQ 等额外重型中间件 |
 | **2C4G 轻量云部署方案** | 需同时控制服务器成本与 SSE 实时体验 | `docker-compose.prod.yml` 对 5 服务严格限额（总计 ~2.6GB），Caddy 配 `flush_interval -1` 零缓冲透传 HTTPS/SSE | 单机单 Worker 适合个人与小团队并发；未来扩容可独立水平扩展 Java/Python 无状态层 |
 | **原生 Skia 服务端视频引擎（Canvas 2D · V3 16:9 纯无旁白电影升级）** | V2 9:16 3–4 秒硬切与模板卡片导致 PPT 感；重型 Chromium 方案内存高、易闪帧 | 收口至纯 Canvas 2D（`core/lib.js`）+ Node `@napi-rs/canvas` 原生 Skia 直推 FFmpeg `rawvideo` 管道（Docker `internal:true` 沙箱）；V3 升级为主推 **1920×1080（16:9）连续长段（14–26s 撑 3–6 句底部电影字幕）**、两阶段导演流（先找日常具象物再写逐句动作分镜）、放开 `video_scene_code*` 至 `6144` tokens（150–350 行从零手绘）、双套 6 帧 3×2 拼图 + 可选 BYOK VLM 无字幕盲测 4 问、30 秒首段样片门禁、`cinema_sfx` 事件拟音 + `-28dBFS` 环境底噪，每段首尾统一 `0.35s` 黑场淡入淡出继续保持 `<1s -c:v copy` 无损瞬拼与 0ms SRT 漂移，同时向后兼容历史 9:16 项目与 `narrated`/`beat_sync` | 单段 6144 tokens 仅限视频代码生成白名单，由首段 30 秒样片门禁与日预算严格控本；本地无系统 FFmpeg 时由 `ffmpeg-static` 兜底 |
-| **V5 声明式 HTML+CSS+SVG 渲染管线与 V6 按段配版 / Design Token 主题库** | Canvas 2D 需手算像素坐标易重叠；3 选 1 死赛道过板；内置风格仍残留 Canvas 2D 文案且声音控件拆分难懂 | 16:9 切换为 Node 22 原生 WebSocket CDP + `motion_runtime.js` + `html_runner.mjs` 声明式 HTML+CSS+SVG 引擎；V6 取消整片硬模板改为「按段自由配版（`auto`）+ 可选轻倾向提示」，新增 Flyway `V13` 将内置风格升级为 7 套差异化 HTML/CSS Design Token 主题卡（含 `AI 自动匹配` 与一句话自定义），合并「背景声音」为单一控件（默认仅画面音效）并全面精简冗余提示；保留现有三服务底座不推倒重写，待体验稳定后专场拆分 `VideoPage.vue` / `VideoService.java` 并冻结旧 9:16 `lib.js` | 无头 Chromium 需禁用 `backdrop-filter` 并坚持单任务串行渲染（2C4G 覆写限额 `1024m`）；跨三服务传参需克制新增硬字段，优先复用 `factBundle` 轻透传 |
+| **V5/V6 声明式 HTML+CSS+SVG 渲染管线与阶段 A 单轨减重** | Canvas 2D 需手算像素坐标易重叠；双引擎（Canvas 2D + HTML）与道具库/9:16/配音旧分支造成构建沉重与维护困难 | 彻底收口为单轨 **16:9 无头浏览器（Node 22 原生 WebSocket CDP + `motion_runtime.js` + `html_runner.mjs`）** 引擎，帧差检测与 6 帧/锚点拼图全迁至浏览器离屏 `<canvas>`，`render-worker-node` 生产依赖清零（删除 `lib.js`/`readcheck.js`/`ctx_proxy.js`/`fonts.mjs` 及 `@napi-rs/canvas`，`Dockerfile` 无需 `npm install`）；解除 `agent-python` 对渲染器的硬启动依赖；前端移除未使用的 `@webav/av-cliper`，并清理道具库、`LocalStoryboardService` 及 9:16/`narrated` 历史分支（保留独立 `edge-tts` 基础模块）；V6 实现 4 种非卡片画法与 7 套去卡片化 Design Token 主题解耦（Flyway `V13`/`V14`） | 无头 Chromium 需禁用 `backdrop-filter` 并坚持单任务串行渲染（2C4G 覆写限额 `1024m`）；旧版 Canvas 2D 历史片段明确提示点「整段重新生成」升级；本地 Windows 无系统 `ffmpeg` 时由 `devDependencies` 中的 `ffmpeg-static` 动态兜底 |
 
 ---
 
@@ -41,9 +41,9 @@
 ### 3.1 实际引入的核心开源依赖
 - **后端 Java (`backend-java/pom.xml`)**：Spring Boot `3.4.3` (Apache-2.0)、MyBatis-Plus `3.5.10.1` (Apache-2.0)、Flyway (Apache-2.0)、Redisson `3.45.0` (Apache-2.0)、JJWT `0.12.6` (Apache-2.0)、PostgreSQL JDBC Driver (BSD-2-Clause)。
 - **后端 Python (`agent-python/pyproject.toml`)**：FastAPI (MIT)、LangGraph (MIT)、Pydantic (MIT)、HTTPX (BSD-3-Clause)、psycopg 3 (LGPL-3.0)、jieba (MIT)、fastembed (Apache-2.0，默认模型 `BAAI/bge-small-zh-v1.5` MIT)、edge-tts (LGPL-3.0)。
-- **前端 (`frontend/package.json`)**：Vue `^3.5.46` (MIT)、Naive UI `^2.45.3` (MIT)、Vite `^8.4.1` (MIT)、`pdfjs-dist@^6.5.438` (Apache-2.0)、`@webav/av-cliper@^1.2.8` (Apache-2.0)、`@wxperia/liquid-glass-vue@^1.0.9` (MIT)。
+- **前端 (`frontend/package.json`)**：Vue `^3.5.46` (MIT)、Naive UI `^2.45.3` (MIT)、Vite `^8.4.1` (MIT)、`pdfjs-dist@^6.5.438` (Apache-2.0)、`@wxperia/liquid-glass-vue@^1.0.9` (MIT)。
 - **基础设施 (`deploy/`)**：PostgreSQL 16 + pgvector (PostgreSQL License)、Redis 7、Caddy 2 (Apache-2.0)。
-- **视频原生渲染服务 (`render-worker-node/package.json`)**：`@napi-rs/canvas@^0.1.78` (MIT，Google Skia 原生 2D 引擎)、`ffmpeg-static@^5.2.0` (GPL-3.0 静态构建包装，仅用于本地无系统 `ffmpeg` 时开发兜底，Docker 生产镜像使用 Debian 系统 `ffmpeg`)。
+- **视频无头渲染服务 (`render-worker-node/package.json`)**：**零生产第三方 npm 依赖**（纯 Node 22 原生 WebSocket CDP 驱动系统 Chromium/Edge + FFmpeg）；`devDependencies` 仅保留 `ffmpeg-static@^5.2.0` (GPL-3.0 静态构建包装，仅用于本地 Windows 无系统 `ffmpeg` 时动态开发兜底，Docker 生产镜像使用 Debian 系统 `ffmpeg` 且跳过 `npm install`)。
 
 ### 3.2 公开思路调研（未复制第三方源码）
 - **多租户与 BYOK 审计思路**：参考 Memos（租户隔离与简洁存储契约）、LibreChat / Open WebUI（BYOK 密钥托管与周期用量审计）与 OWASP 认证/加密实践，全部原创实现。

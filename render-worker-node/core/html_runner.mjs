@@ -6,21 +6,57 @@
  * and performs automated DOM bounding-box QC (overlap, safe-area overflow, subtitle band).
  */
 
-import { spawn, execSync } from 'node:child_process';
+import { spawn, spawnSync, execSync } from 'node:child_process';
 import { once } from 'node:events';
 import fs from 'node:fs';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL, fileURLToPath } from 'node:url';
-import { createCanvas, loadImage } from '@napi-rs/canvas';
-import ffmpegStatic from 'ffmpeg-static';
-
-import { buildBeats, resolveStyleTokens } from './lib.js';
-import { computeRgbaDiffRatio, buildContactSheetPng } from './readcheck.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const MOTION_RUNTIME_SOURCE = fs.readFileSync(path.join(__dirname, 'motion_runtime.js'), 'utf8');
+
+function buildBeats(duration, bpm = 120, offsetMs = 0) {
+  const safeBpm = Math.max(40, Math.min(240, Number(bpm) || 120));
+  const step = 60 / safeBpm;
+  const offsetSec = (Number(offsetMs) || 0) / 1000;
+  let first = offsetSec % step;
+  if (first < 0) first += step;
+  const beats = [];
+  for (let t = first; t <= duration + 1e-6; t += step) {
+    beats.push(Number(t.toFixed(4)));
+  }
+  return beats.length ? beats : [0];
+}
+
+function resolveStyleTokens(meta = {}) {
+  const m = meta && typeof meta === 'object' ? meta : {};
+  const bgStops = Array.isArray(m.bgStops) && m.bgStops.length >= 2
+    ? m.bgStops
+    : ['#FBF8F1', '#F5EFE3', '#EDE5D5'];
+  const firstBg = String(bgStops[0] || '#0B0F17').toLowerCase();
+  const isLight = m.isLight === true
+    || firstBg.startsWith('#f')
+    || firstBg.startsWith('#e')
+    || String(m.textPrimary || '').toLowerCase().startsWith('#1');
+  if (isLight) {
+    return Object.freeze({
+      isLight: true,
+      bgStops,
+      ink: m.textPrimary || '#1C1917',
+      muted: m.textSecondary || '#57534E',
+      accent: m.accent || '#DC2626',
+    });
+  }
+  return Object.freeze({
+    isLight: false,
+    bgStops,
+    ink: m.textPrimary || '#F1F5F9',
+    muted: m.textSecondary || '#94A3B8',
+    accent: m.accent || '#F59E0B',
+  });
+}
 
 const HTML_FORBIDDEN_PATTERNS = [
   { re: /<script[^>]+src\s*=/i, reason: '禁止引入外部 <script src>' },
@@ -86,11 +122,32 @@ export function resolveBrowserBin() {
   return found;
 }
 
-function resolveFfmpegBin() {
+let _cachedFfmpegBin = null;
+
+async function resolveFfmpegBin() {
+  if (_cachedFfmpegBin) return _cachedFfmpegBin;
   const envBin = String(process.env.FFMPEG_BIN || '').trim();
-  if (envBin && fs.existsSync(envBin)) return envBin;
-  if (ffmpegStatic && fs.existsSync(ffmpegStatic)) return ffmpegStatic;
-  return 'ffmpeg';
+  if (envBin && fs.existsSync(envBin)) {
+    _cachedFfmpegBin = envBin;
+    return _cachedFfmpegBin;
+  }
+  try {
+    const probe = spawnSync('ffmpeg', ['-version'], { stdio: 'ignore' });
+    if (probe.status === 0) {
+      _cachedFfmpegBin = 'ffmpeg';
+      return _cachedFfmpegBin;
+    }
+  } catch {}
+  try {
+    const mod = await import('ffmpeg-static');
+    const bin = mod?.default || '';
+    if (bin && fs.existsSync(bin)) {
+      _cachedFfmpegBin = bin;
+      return _cachedFfmpegBin;
+    }
+  } catch {}
+  _cachedFfmpegBin = 'ffmpeg';
+  return _cachedFfmpegBin;
 }
 
 function findFreePort() {
@@ -740,7 +797,7 @@ async function encodeFramesToMp4(cdp, { width, height, renderScale, fps, duratio
     mobile: false,
   });
 
-  const ff = resolveFfmpegBin();
+  const ff = await resolveFfmpegBin();
   const ffmpeg = spawn(
     ff,
     [
@@ -791,12 +848,231 @@ async function encodeFramesToMp4(cdp, { width, height, renderScale, fps, duratio
   return { outputPath, totalFrames, fps, width: outW, height: outH };
 }
 
-async function pngBufferToCanvas(pngBuf, width, height) {
-  const img = await loadImage(pngBuf);
-  const c = createCanvas(width, height);
-  const ctx = c.getContext('2d');
-  ctx.drawImage(img, 0, 0, width, height);
-  return c;
+async function computeFreezeDiffsInBrowser(cdp, frameBase64List) {
+  if (!Array.isArray(frameBase64List) || frameBase64List.length < 2) {
+    return { diff02_05: 1, diff05_08: 1, diff02_08: 1 };
+  }
+  const first = frameBase64List[0];
+  const mid = frameBase64List[Math.floor(frameBase64List.length / 2)];
+  const last = frameBase64List[frameBase64List.length - 1];
+  const expr = `(async () => {
+    const load = (b64) => new Promise((resolve, reject) => {
+      const img = new Image();
+      img.onload = () => resolve(img);
+      img.onerror = () => reject(new Error('decode keyframe failed'));
+      img.src = 'data:image/png;base64,' + b64;
+    });
+    const toData = (img) => {
+      const w = 480, h = 270;
+      const cv = document.createElement('canvas');
+      cv.width = w; cv.height = h;
+      const ctx = cv.getContext('2d', { willReadFrequently: true });
+      ctx.drawImage(img, 0, 0, w, h);
+      return ctx.getImageData(0, 0, w, h).data;
+    };
+    const diffRatio = (a, b) => {
+      if (!a || !b || a.length !== b.length) return 1;
+      let changed = 0;
+      const total = a.length / 4;
+      for (let i = 0; i < a.length; i += 4) {
+        const d = Math.abs(a[i] - b[i]) + Math.abs(a[i + 1] - b[i + 1]) + Math.abs(a[i + 2] - b[i + 2]);
+        if (d > 24) changed += 1;
+      }
+      return total ? changed / total : 1;
+    };
+    const [img0, img1, img2] = await Promise.all([
+      load(${safeJsonForScript(first)}),
+      load(${safeJsonForScript(mid)}),
+      load(${safeJsonForScript(last)}),
+    ]);
+    const d0 = toData(img0), d1 = toData(img1), d2 = toData(img2);
+    return {
+      diff02_05: Number(diffRatio(d0, d1).toFixed(5)),
+      diff05_08: Number(diffRatio(d1, d2).toFixed(5)),
+      diff02_08: Number(diffRatio(d0, d2).toFixed(5)),
+    };
+  })()`;
+  const ev = await cdp.send('Runtime.evaluate', { expression: expr, awaitPromise: true, returnByValue: true });
+  return ev?.result?.value || { diff02_05: 1, diff05_08: 1, diff02_08: 1 };
+}
+
+async function buildContactSheetInBrowser(cdp, frameBase64List, labels = [], options = {}) {
+  const fmt = String(options?.format || 'png').trim().toLowerCase();
+  const mime = (fmt === 'jpeg' || fmt === 'jpg') ? 'image/jpeg' : 'image/png';
+  const quality = Math.max(0.4, Math.min(0.95, Number(options?.quality || 85) / 100));
+  const drawAnchors = Boolean(options?.visualAnchors);
+  const expr = `(async () => {
+    const frames = ${safeJsonForScript(frameBase64List)};
+    const labels = ${safeJsonForScript(labels)};
+    const drawAnchors = ${Boolean(drawAnchors)};
+    const load = (b64) => new Promise((resolve, reject) => {
+      const img = new Image();
+      img.onload = () => resolve(img);
+      img.onerror = () => reject(new Error('decode keyframe failed'));
+      img.src = 'data:image/png;base64,' + b64;
+    });
+    const imgs = await Promise.all(frames.map(load));
+    const count = Math.max(1, imgs.length);
+    const isGrid = count >= 4;
+    const cols = isGrid ? 3 : count;
+    const rows = isGrid ? Math.ceil(count / cols) : 1;
+    const sheetW = isGrid ? 1920 : 1080;
+    const sheetH = isGrid ? 780 : 640;
+
+    const cv = document.createElement('canvas');
+    cv.width = sheetW; cv.height = sheetH;
+    const sctx = cv.getContext('2d');
+    sctx.fillStyle = '#0B1120';
+    sctx.fillRect(0, 0, sheetW, sheetH);
+
+    const gap = 16;
+    const labelH = 30;
+    const cellW = Math.floor((sheetW - gap * (cols + 1)) / cols);
+    const cellH = Math.floor((sheetH - gap * (rows + 1)) / rows) - labelH;
+
+    function drawVisualAnchors(dx, dy, dw, dh) {
+      sctx.save();
+      const xLeft = dx + Math.round((220 / 1920) * dw);
+      const xMid = dx + Math.round(0.5 * dw);
+      const xRight = dx + Math.round((1700 / 1920) * dw);
+      const yMid = dy + Math.round((420 / 1080) * dh);
+      const ySubWarn = dy + Math.round((840 / 1080) * dh);
+      sctx.strokeStyle = 'rgba(59, 130, 246, 0.34)';
+      sctx.lineWidth = 1;
+      sctx.setLineDash([4, 4]);
+      sctx.beginPath();
+      sctx.moveTo(xLeft, dy); sctx.lineTo(xLeft, ySubWarn);
+      sctx.moveTo(xMid, dy); sctx.lineTo(xMid, ySubWarn);
+      sctx.moveTo(xRight, dy); sctx.lineTo(xRight, ySubWarn);
+      sctx.moveTo(dx, yMid); sctx.lineTo(dx + dw, yMid);
+      sctx.stroke();
+      sctx.fillStyle = 'rgba(220, 38, 38, 0.07)';
+      sctx.fillRect(dx, ySubWarn, dw, dy + dh - ySubWarn);
+      sctx.strokeStyle = 'rgba(220, 38, 38, 0.72)';
+      sctx.lineWidth = 1.5;
+      sctx.setLineDash([6, 4]);
+      sctx.beginPath();
+      sctx.moveTo(dx, ySubWarn); sctx.lineTo(dx + dw, ySubWarn);
+      sctx.stroke();
+      sctx.setLineDash([]);
+      sctx.font = '700 11px sans-serif';
+      sctx.fillStyle = 'rgba(37, 99, 235, 0.85)';
+      sctx.fillText('x=220', xLeft + 3, dy + 13);
+      sctx.fillText('x=960', xMid + 3, dy + 13);
+      sctx.fillText('y=420', dx + 4, yMid - 3);
+      sctx.fillStyle = 'rgba(220, 38, 38, 0.92)';
+      sctx.fillText('y=840 字幕区红线', dx + dw - 102, ySubWarn - 4);
+      sctx.restore();
+    }
+
+    for (let i = 0; i < count; i++) {
+      const src = imgs[i];
+      if (!src) continue;
+      const col = i % cols;
+      const row = Math.floor(i / cols);
+      const cellX = gap + col * (cellW + gap);
+      const cellY = gap + row * (cellH + labelH + gap);
+      const scale = Math.min(cellW / src.width, cellH / src.height);
+      const dw = Math.round(src.width * scale);
+      const dh = Math.round(src.height * scale);
+      const dx = cellX + Math.floor((cellW - dw) / 2);
+      const dy = cellY + labelH + Math.floor((cellH - dh) / 2);
+      sctx.drawImage(src, dx, dy, dw, dh);
+      if (drawAnchors && src.width > src.height) {
+        drawVisualAnchors(dx, dy, dw, dh);
+      }
+      sctx.strokeStyle = 'rgba(255,255,255,0.22)';
+      sctx.lineWidth = 2;
+      sctx.strokeRect(dx, dy, dw, dh);
+      sctx.fillStyle = '#E2E8F0';
+      sctx.font = '700 18px sans-serif';
+      sctx.fillText(labels[i] || ('Frame ' + String(i + 1).padStart(2, '0')), dx + 6, cellY + 22);
+    }
+    const dataUrl = cv.toDataURL(${safeJsonForScript(mime)}, ${quality});
+    return dataUrl.split(',')[1] || '';
+  })()`;
+  const ev = await cdp.send('Runtime.evaluate', { expression: expr, awaitPromise: true, returnByValue: true });
+  const b64 = String(ev?.result?.value || '');
+  if (!b64) throw new Error('浏览器离屏合成六帧拼图失败');
+  return Buffer.from(b64, 'base64');
+}
+
+export async function annotateContactSheet(inputPath, outputPath) {
+  if (!inputPath || !fs.existsSync(inputPath)) {
+    throw new Error('拼图源文件不存在');
+  }
+  const dest = outputPath || inputPath.replace(/\.png$/i, '_anchors.jpg');
+  const ext = path.extname(inputPath).toLowerCase();
+  const inMime = (ext === '.jpg' || ext === '.jpeg') ? 'image/jpeg' : 'image/png';
+  const rawB64 = fs.readFileSync(inputPath).toString('base64');
+  const outBuf = await withHeadlessPage('<!doctype html><html><body style="margin:0;background:#0B1120;"></body></html>', { width: 1920, height: 780 }, async (cdp) => {
+    const expr = `(async () => {
+      const img = await new Promise((resolve, reject) => {
+        const el = new Image();
+        el.onload = () => resolve(el);
+        el.onerror = () => reject(new Error('load contact sheet failed'));
+        el.src = 'data:${inMime};base64,' + ${safeJsonForScript(rawB64)};
+      });
+      const sheetW = img.width || 1920;
+      const sheetH = img.height || 780;
+      const cv = document.createElement('canvas');
+      cv.width = sheetW; cv.height = sheetH;
+      const sctx = cv.getContext('2d');
+      sctx.drawImage(img, 0, 0, sheetW, sheetH);
+      const cols = 3, rows = 2, gap = 16, labelH = 30;
+      const cellW = Math.floor((sheetW - gap * (cols + 1)) / cols);
+      const cellH = Math.floor((sheetH - gap * (rows + 1)) / rows) - labelH;
+      const scale = Math.min(cellW / 1920, cellH / 1080);
+      const dw = Math.round(1920 * scale);
+      const dh = Math.round(1080 * scale);
+      for (let i = 0; i < 6; i++) {
+        const col = i % cols;
+        const row = Math.floor(i / cols);
+        const cellX = gap + col * (cellW + gap);
+        const cellY = gap + row * (cellH + labelH + gap);
+        const dx = cellX + Math.floor((cellW - dw) / 2);
+        const dy = cellY + labelH + Math.floor((cellH - dh) / 2);
+        const xLeft = dx + Math.round((220 / 1920) * dw);
+        const xMid = dx + Math.round(0.5 * dw);
+        const xRight = dx + Math.round((1700 / 1920) * dw);
+        const yMid = dy + Math.round((420 / 1080) * dh);
+        const ySubWarn = dy + Math.round((840 / 1080) * dh);
+        sctx.save();
+        sctx.strokeStyle = 'rgba(59, 130, 246, 0.34)';
+        sctx.lineWidth = 1;
+        sctx.setLineDash([4, 4]);
+        sctx.beginPath();
+        sctx.moveTo(xLeft, dy); sctx.lineTo(xLeft, ySubWarn);
+        sctx.moveTo(xMid, dy); sctx.lineTo(xMid, ySubWarn);
+        sctx.moveTo(xRight, dy); sctx.lineTo(xRight, ySubWarn);
+        sctx.moveTo(dx, yMid); sctx.lineTo(dx + dw, yMid);
+        sctx.stroke();
+        sctx.fillStyle = 'rgba(220, 38, 38, 0.07)';
+        sctx.fillRect(dx, ySubWarn, dw, dy + dh - ySubWarn);
+        sctx.strokeStyle = 'rgba(220, 38, 38, 0.72)';
+        sctx.lineWidth = 1.5;
+        sctx.setLineDash([6, 4]);
+        sctx.beginPath();
+        sctx.moveTo(dx, ySubWarn); sctx.lineTo(dx + dw, ySubWarn);
+        sctx.stroke();
+        sctx.setLineDash([]);
+        sctx.font = '700 11px sans-serif';
+        sctx.fillStyle = 'rgba(37, 99, 235, 0.85)';
+        sctx.fillText('x=220', xLeft + 3, dy + 13);
+        sctx.fillText('x=960', xMid + 3, dy + 13);
+        sctx.fillText('y=420', dx + 4, yMid - 3);
+        sctx.fillStyle = 'rgba(220, 38, 38, 0.92)';
+        sctx.fillText('y=840 字幕区红线', dx + dw - 102, ySubWarn - 4);
+        sctx.restore();
+      }
+      return cv.toDataURL('image/jpeg', 0.85).split(',')[1] || '';
+    })()`;
+    const ev = await cdp.send('Runtime.evaluate', { expression: expr, awaitPromise: true, returnByValue: true });
+    return Buffer.from(String(ev?.result?.value || ''), 'base64');
+  });
+  fs.mkdirSync(path.dirname(dest), { recursive: true });
+  fs.writeFileSync(dest, outBuf);
+  return { ok: true, mode: 'annotate_sheet', outputPath: dest };
 }
 
 export async function runHtmlSceneJob(job) {
@@ -886,21 +1162,24 @@ export async function runHtmlSceneJob(job) {
 
     // QC (and optional qc_and_preview)
     const useSixFrameCinema = isLandscape || (Array.isArray(job.sampleTimes) && job.sampleTimes.length >= 4);
-    const customTimes = Array.isArray(job.sampleTimes) && job.sampleTimes.length > 0
-      ? job.sampleTimes
-          .map((v) => Number(v))
-          .filter((v) => Number.isFinite(v))
-          .map((v) => Math.max(0.05, Math.min(Math.max(0.08, duration - 0.05), v)))
-          .slice(0, 6)
-      : (useSixFrameCinema
-        ? [0.12, 0.28, 0.45, 0.62, 0.78, 0.92]
-        : [0.2, 0.5, 0.8]
-      ).map((f) => Number((duration * f).toFixed(4)));
+    const defaultFractions = useSixFrameCinema ? [0.12, 0.28, 0.45, 0.62, 0.78, 0.92] : [0.2, 0.5, 0.8];
+    const defaultTimes = defaultFractions.map((f) => Number((duration * f).toFixed(4)));
+    let customTimes = defaultTimes;
+    if (Array.isArray(job.sampleTimes) && job.sampleTimes.length > 0) {
+      const clamped = job.sampleTimes
+        .map((v) => Number(v))
+        .filter((v) => Number.isFinite(v))
+        .map((v) => Math.max(0.05, Math.min(Math.max(0.08, duration - 0.05), v)))
+        .slice(0, 6);
+      if (clamped.length >= 2 && (Math.max(...clamped) - Math.min(...clamped)) >= 0.1) {
+        customTimes = clamped;
+      }
+    }
 
     const samples = [];
-    const keyframeCanvases = [];
+    const keyframeBase64List = [];
+    const keyframePngBuffers = [];
     const keyframeLabels = [];
-    const keyframeBuffers = [];
     const frameTimesMs = [];
 
     for (let idx = 0; idx < customTimes.length; idx++) {
@@ -916,25 +1195,16 @@ export async function runHtmlSceneJob(job) {
       const shot = await cdp.send('Page.captureScreenshot', { format: 'png', fromSurface: true });
       frameTimesMs.push(performance.now() - t0);
 
-      const pngBuf = Buffer.from(shot.data, 'base64');
-      const canvas = await pngBufferToCanvas(pngBuf, width, height);
-      keyframeCanvases.push(canvas);
+      keyframeBase64List.push(shot.data);
+      keyframePngBuffers.push(Buffer.from(shot.data, 'base64'));
       keyframeLabels.push(`${String(idx + 1).padStart(2, '0')} · ${t.toFixed(1)}s`);
-      keyframeBuffers.push(Buffer.from(canvas.data()));
       const insp = boxEval?.result?.value;
       const sampleBoxes = Array.isArray(insp) ? insp : (Array.isArray(insp?.boxes) ? insp.boxes : []);
       const visualStats = (insp && !Array.isArray(insp) && insp.visualStats) ? insp.visualStats : {};
       samples.push({ t, boxes: sampleBoxes, visualStats });
     }
 
-    const firstBuf = keyframeBuffers[0] || null;
-    const midBuf = keyframeBuffers[Math.floor(keyframeBuffers.length / 2)] || null;
-    const lastBuf = keyframeBuffers[keyframeBuffers.length - 1] || null;
-    const freezeDiffs = {
-      diff02_05: Number(computeRgbaDiffRatio(firstBuf, midBuf).toFixed(5)),
-      diff05_08: Number(computeRgbaDiffRatio(midBuf, lastBuf).toFixed(5)),
-      diff02_08: Number(computeRgbaDiffRatio(firstBuf, lastBuf).toFixed(5)),
-    };
+    const freezeDiffs = await computeFreezeDiffsInBrowser(cdp, keyframeBase64List);
     const avgFrameMs = frameTimesMs.length ? frameTimesMs.reduce((a, b) => a + b, 0) / frameTimesMs.length : 0;
     const maxFrameMs = frameTimesMs.length ? Math.max(...frameTimesMs) : 0;
 
@@ -957,22 +1227,25 @@ export async function runHtmlSceneJob(job) {
     let vlmAnchorSheetPath = '';
     if (job.outputDir) {
       fs.mkdirSync(job.outputDir, { recursive: true });
-      for (let i = 0; i < keyframeCanvases.length; i++) {
+      for (let i = 0; i < keyframePngBuffers.length; i++) {
         const fname = `kf_${String(i + 1).padStart(2, '0')}.png`;
         const p = path.join(job.outputDir, fname);
-        fs.writeFileSync(p, keyframeCanvases[i].toBuffer('image/png'));
+        fs.writeFileSync(p, keyframePngBuffers[i]);
         savedKeyframes.push(p);
       }
+      const contactSheetBuf = await buildContactSheetInBrowser(cdp, keyframeBase64List, keyframeLabels);
       contactSheetPath = path.join(job.outputDir, 'contact_sheet.png');
-      fs.writeFileSync(contactSheetPath, buildContactSheetPng(createCanvas, keyframeCanvases, keyframeLabels));
+      fs.writeFileSync(contactSheetPath, contactSheetBuf);
       if (useSixFrameCinema) {
         blindContactSheetPath = path.join(job.outputDir, 'blind_contact_sheet.png');
-        fs.writeFileSync(blindContactSheetPath, buildContactSheetPng(createCanvas, keyframeCanvases, keyframeLabels));
+        fs.writeFileSync(blindContactSheetPath, contactSheetBuf);
         vlmAnchorSheetPath = path.join(job.outputDir, 'vlm_anchor_sheet.jpg');
-        fs.writeFileSync(
-          vlmAnchorSheetPath,
-          buildContactSheetPng(createCanvas, keyframeCanvases, keyframeLabels, { visualAnchors: true, format: 'jpeg', quality: 85 }),
-        );
+        const vlmBuf = await buildContactSheetInBrowser(cdp, keyframeBase64List, keyframeLabels, {
+          visualAnchors: true,
+          format: 'jpeg',
+          quality: 85,
+        });
+        fs.writeFileSync(vlmAnchorSheetPath, vlmBuf);
       }
     }
 

@@ -150,7 +150,7 @@ def test_scene_code_vlm_retry_and_qc_warn_degradation(tmp_path: Path):
     res = generate_scene_code_with_qc(
         scene=scene,
         scene_index=0,
-        aspect_ratio="9:16",
+        aspect_ratio="16:9",
         style_slug=BUILTIN_STYLES[0]["slug"],
         audio_mode="beat_sync",
         max_retries=2,
@@ -161,34 +161,40 @@ def test_scene_code_vlm_retry_and_qc_warn_degradation(tmp_path: Path):
     assert res["attempts"] == 2
     assert res["status"] == "QC_WARN"
     assert Path(res["previewClipPath"]).exists()
-    assert len(res["keyframes"]) == 3
+    assert len(res["keyframes"]) == 6
 
 
-def test_end_to_end_beat_sync_and_narrated_plus_fast_remux(tmp_path: Path):
-    """Phase 1 acceptance: NONE + beat_sync, KB + narrated, and single-scene edit + lossless -c:v copy remux."""
+def test_end_to_end_16x9_beat_sync_and_cinema_sfx_plus_fast_remux(tmp_path: Path):
+    """Single-track 16:9 HTML+SVG end-to-end: NONE + beat_sync, KB + cinema_sfx, and lossless -c:v copy remux."""
     client = SkiaRenderClient()
 
-    # 1. NONE + beat_sync (legacy 9:16 regression check)
+    # 1. NONE + beat_sync (16:9 HTML+SVG)
     sb_beat = run_storyboard_pipeline(
-        topic="原生 Skia 渲染提速原理",
+        topic="单轨浏览器渲染提速原理",
         knowledge_mode="NONE",
         audio_mode="beat_sync",
-        aspect_ratio="9:16",
-        reference_text="跳过浏览器壳，直接把 RGBA 内存管道送给 FFmpeg。单幕修改后支持零重编码秒级重拼。",
+        aspect_ratio="16:9",
+        reference_text="直接用无头浏览器 CDP 逐帧输出给 FFmpeg。单段修改后支持零重编码秒级重拼。",
         bgm_id="pulse-minimal-120",
-        scene_count=3,
+        scene_count=2,
     )
     assert sb_beat["factBundle"]["knowledgeMode"] == "NONE"
-    assert len(sb_beat["scenes"]) == 3
+    assert len(sb_beat["scenes"]) == 2
 
     rendered = []
     for idx, scene in enumerate(sb_beat["scenes"][:2]):
-        short_scene = {**scene, "durationSec": 1.5, "beats": [0.0, 0.5, 1.0]}
+        short_scene = {
+            **scene,
+            "durationSec": 1.5,
+            "beats": [0.0, 0.5, 1.0],
+            "sampleTimes": [],
+            "subtitles": [{"startSec": 0.0, "endSec": 1.5, "text": f"第 {idx + 1} 段节拍演示"}],
+        }
         s_dir = tmp_path / f"beat_s{idx}"
         gen = generate_scene_code_with_qc(
             scene=short_scene,
             scene_index=idx,
-            aspect_ratio="9:16",
+            aspect_ratio="16:9",
             style_slug="ordo-swiss-cinema",
             audio_mode="beat_sync",
             work_dir=s_dir,
@@ -201,9 +207,10 @@ def test_end_to_end_beat_sync_and_narrated_plus_fast_remux(tmp_path: Path):
             duration=short_scene["durationSec"],
             output_path=clip,
             fps=30,
-            width=1080,
-            height=1920,
+            width=1920,
+            height=1080,
             beats=short_scene["beats"],
+            subtitles=short_scene["subtitles"],
         )
         rendered.append({**short_scene, "clipPath": str(clip), "sfxEvents": gen["sfxEvents"]})
 
@@ -227,32 +234,35 @@ def test_end_to_end_beat_sync_and_narrated_plus_fast_remux(tmp_path: Path):
     remux_sec = time.perf_counter() - t0
     assert remux_only.exists() and remux_sec < 3.0
 
-    # 2. KB + narrated (legacy 9:16 regression check with burned subtitles + SRT)
+    # 2. KB + cinema_sfx (16:9 HTML+SVG with host subtitles + SRT)
     sb_kb = run_storyboard_pipeline(
         topic="父子分块策略",
         knowledge_mode="KB",
-        audio_mode="narrated",
-        aspect_ratio="9:16",
+        audio_mode="cinema_sfx",
+        aspect_ratio="16:9",
         kb_sources=[
             {"id": "kb_1", "title": "RAG 手册", "kind": "knowledge", "content": "父子分块兼顾精准召回与上下文完整，召回率提升 25%。"}
         ],
-        scene_count=3,
-        synthesize_tts=False,
+        scene_count=2,
     )
     assert sb_kb["factBundle"]["knowledgeMode"] == "KB"
-    nar_scene = {**sb_kb["scenes"][0], "durationSec": 1.5}
-    gen_nar = generate_scene_code_with_qc(
-        scene=nar_scene,
+    kb_scene = {
+        **sb_kb["scenes"][0],
+        "durationSec": 1.5,
+        "sampleTimes": [],
+        "subtitles": [{"startSec": 0.0, "endSec": 1.5, "text": "父子分块兼顾精准召回与上下文完整"}],
+    }
+    gen_kb = generate_scene_code_with_qc(
+        scene=kb_scene,
         scene_index=0,
-        aspect_ratio="9:16",
+        aspect_ratio="16:9",
         style_slug="ordo-paper-explainer",
-        audio_mode="narrated",
-        burn_subtitles=True,
-        work_dir=tmp_path / "nar_s0",
+        audio_mode="cinema_sfx",
+        work_dir=tmp_path / "kb_s0",
         render_client=client,
     )
-    assert gen_nar["status"] == "CODE_READY"
-    srt = generate_srt_content([nar_scene])
+    assert gen_kb["status"] == "CODE_READY"
+    srt = generate_srt_content([kb_scene])
     assert "-->" in srt
 
 
@@ -261,7 +271,7 @@ def test_video_internal_fastapi_routes():
 
     r_styles = tc.get("/internal/video/styles/builtins", headers=AUTH_HEADERS)
     assert r_styles.status_code == 200
-    assert len(r_styles.json()["styles"]) == 3
+    assert len(r_styles.json()["styles"]) == 7
 
     r_bgm = tc.get("/internal/video/bgm/catalog", headers=AUTH_HEADERS)
     assert r_bgm.status_code == 200
@@ -376,12 +386,26 @@ def test_refresh_timing_and_zero_token_preview_only():
     assert body["audioDurationMs"] == 6000
     assert body["beats"][0] == 0.1
 
-    code = (
-        "export default { render(ctx, t, duration, lib, beats, style) {"
-        " const hero = lib.drawStageChrome(ctx, { t, duration, sceneIndex: 0, totalScenes: 4, stepTag: 'SWITCH', title: '零Token换肤', caption: '即时重渲', style });"
-        " lib.drawCalloutCard(ctx, { title: '换肤成功', subtitle: '0 TOKEN', y: hero.cy - 60, progress: lib.seg(t, 0.05, 0.6), style });"
-        " lib.finishStage(ctx, t, style, 2026); } };"
-    )
+    code = """<!doctype html>
+<html lang="zh-CN">
+<head><style>
+  body { background: var(--bg); color: var(--ink); font-family: var(--font-sans); }
+  .stage { position: absolute; inset: 0; padding: 64px 88px 156px; display: flex; flex-direction: column; justify-content: center; gap: 28px; }
+  .title { font-size: 64px; font-weight: 800; }
+  .bar { height: 28px; border-radius: 14px; background: var(--accent); width: 180px; }
+</style></head>
+<body>
+  <div class="stage">
+    <div class="title">零 Token 换肤即时重渲</div>
+    <div id="bar" class="bar"></div>
+  </div>
+  <script>
+    OrdoMotion.registerScene((t, dur) => {
+      document.getElementById('bar').style.width = (180 + (t / dur) * 900) + 'px';
+    });
+  </script>
+</body>
+</html>"""
     r_prev = tc.post(
         "/internal/video/scenes/preview-only",
         json={
@@ -389,7 +413,7 @@ def test_refresh_timing_and_zero_token_preview_only():
             "projectId": "p1",
             "sceneId": "s1",
             "code": code,
-            "aspectRatio": "9:16",
+            "aspectRatio": "16:9",
             "durationSec": 1.2,
             "beats": [0.0, 0.5, 1.0],
             "styleMeta": {"bgStops": ["#0B1221", "#162238", "#090E1A"], "textPrimary": "#F8FAFC", "accent": "#F59E0B"},
@@ -399,7 +423,7 @@ def test_refresh_timing_and_zero_token_preview_only():
     )
     assert r_prev.status_code == 200
     assert r_prev.json()["previewClipUrl"].startswith("/api/video/media/u_1/")
-    assert len(r_prev.json()["previewFrames"]) == 3
+    assert len(r_prev.json()["previewFrames"]) == 6
 
 
 def test_v3_16x9_cinema_concepts_storyboard_blind_vlm_and_sfx_mux(tmp_path: Path):
@@ -1312,80 +1336,67 @@ def test_long_instruction_dual_memory_and_preview_timeout_preservation(tmp_path:
     assert "6 帧抽查图已安全保留" in out["previewWarning"]
 
 
-def test_prop_library_generation_injection_and_vlm_on_demand_refine(tmp_path: Path, monkeypatch):
+def test_vlm_on_demand_refine_html_scene(tmp_path: Path, monkeypatch):
     from app.llm.client import LlmChatResult, LlmConfig
-    from app.video.workflows.prop_library_graph import generate_prop_library
-    from app.video.workflows.scene_code_graph import (
-        _fit_scene_messages_to_byte_budget,
-        refine_scene_with_vlm_audit,
-    )
-
-    # 1. Deterministic prop library renders a valid 2x2 showcase PNG + manifest
-    prop_out = generate_prop_library(
-        topic="微波炉是怎么加热食物的",
-        visual_bible="暖米白纸底 + 白瓷米饭碗 + 红蓝双色小磁针",
-        concept_metaphors=[
-            {"concept": "容器", "everydayMetaphor": "白瓷米饭碗", "visualAnchor": "剖面碗"},
-            {"concept": "水分子", "everydayMetaphor": "红蓝双色磁针", "visualAnchor": "双极小针"},
-        ],
-        world_preset="fable",
-        work_dir=tmp_path / "props",
-    )
-    assert prop_out["code"]
-    assert len(prop_out["manifest"]) == 3
-    assert prop_out["manifest"][0]["label"] == "白瓷米饭碗"
-    assert Path(prop_out["sheetPath"]).exists()
-
-    # 2. Scene prompt injects <project_prop_library> manifest cleanly
-    msgs = _fit_scene_messages_to_byte_budget(
-        "sys",
-        header="hdr\n",
-        visual_bible="vb",
-        metaphors=[],
-        prev_summary="",
-        style_md="spec",
-        brief_label="brief:",
-        brief_obj={"title": "t"},
-        instruction="",
-        feedback="",
-        prop_library_manifest=prop_out["manifest"],
-    )
-    assert "<project_prop_library>" in msgs[1]["content"]
-    assert "lib.props.drawPrimaryVessel" in msgs[1]["content"]
-
-    # 3. On-demand VLM refine audits existing blind sheet and patches code when defects found
-    sheet_png = tmp_path / "blind_sheet.png"
-    sheet_png.write_bytes(Path(prop_out["sheetPath"]).read_bytes())
+    from app.video.workflows.scene_code_graph import refine_scene_with_vlm_audit
 
     vlm_calls = {"count": 0}
     def fake_vlm_review(sheet_p, _style_md, _scene):
         vlm_calls["count"] += 1
+        assert Path(sheet_p).exists()
         if vlm_calls["count"] == 1:
             return {
                 "enabled": True,
                 "passed": False,
                 "severity": "critical",
-                "defects": [{"frame": "02", "issue": "双手画成椭圆", "fixInstruction": "改用清晰五指 SVG Path2D 剪影并居中到 x=960"}],
-                "feedback": "请修复第 2 帧手部轮廓并居中构图",
+                "defects": [{"frame": "02", "issue": "主体偏小且偏右", "fixInstruction": "放大 SVG 舞台到宽度 85% 并居中"}],
+                "feedback": "请修复第 2 帧主体比例并居中构图",
             }
         return {"enabled": True, "passed": True, "severity": "none", "defects": [], "feedback": ""}
 
-    refined_scene_code = """
-export default {
-  render(ctx, t, duration, lib, beats, style) {
-    lib.drawGradientSky(ctx, style.bgStops, 180);
-    lib.props.drawPrimaryVessel(ctx, 960, 440, 620, { heat: t / duration }, style);
-    lib.props.drawActiveUnit(ctx, 960 + Math.sin(t * 4) * 160, 340, 140, { phase: t * 0.5 }, style);
-  },
-  sfxEvents() { return [{ at: 0.5, type: 'click', gain: 0.4 }]; }
-};
-""".strip()
+    base_html = """<!doctype html>
+<html lang="zh-CN">
+<head><style>
+  body { background: var(--bg); color: var(--ink); font-family: var(--font-sans); }
+  .stage { position: absolute; inset: 0; padding: 56px 88px 156px; }
+  .bar { height: 28px; background: var(--accent); width: 120px; }
+</style></head>
+<body>
+  <div class="stage"><div id="bar" class="bar"></div></div>
+  <script>OrdoMotion.registerScene((t, dur) => { document.getElementById('bar').style.width = (120 + (t / dur) * 500) + 'px'; });</script>
+</body>
+</html>"""
+
+    refined_html = """<!doctype html>
+<html lang="zh-CN">
+<head><style>
+  body { background: var(--bg); color: var(--ink); font-family: var(--font-sans); }
+  .stage { position: absolute; inset: 0; padding: 56px 88px 156px; display: flex; flex-direction: column; justify-content: center; align-items: center; gap: 24px; }
+  svg { width: 85%; height: 480px; }
+</style></head>
+<body>
+  <div class="stage">
+    <svg id="hero" viewBox="0 0 1200 480">
+      <circle id="dot" cx="120" cy="240" r="56" fill="var(--accent)" />
+      <rect id="track" x="120" y="340" width="200" height="24" rx="12" fill="var(--ink)" />
+    </svg>
+  </div>
+  <script>
+    OrdoMotion.registerSfx(() => [{ at: 0.4, type: 'click', gain: 0.4 }]);
+    OrdoMotion.registerScene((t, dur) => {
+      const p = OrdoMotion.clamp01(t / dur);
+      document.getElementById('dot').setAttribute('cx', (140 + p * 920).toFixed(1));
+      document.getElementById('track').setAttribute('width', (200 + p * 840).toFixed(1));
+    });
+  </script>
+</body>
+</html>"""
 
     async def fake_stream(self, messages, *, response_format=None, task_label="AI", on_delta=None, max_output_tokens=None):
         assert "VLM 视觉导演看图精修指令" in messages[1]["content"]
-        assert "双手画成椭圆" in messages[1]["content"]
+        assert "主体偏小且偏右" in messages[1]["content"]
         return LlmChatResult(
-            content=f"```js\n{refined_scene_code}\n```",
+            content=f"```html\n{refined_html}\n```",
             finish_reason="stop",
             usage={"prompt_tokens": 120, "completion_tokens": 80, "total_tokens": 200},
             estimated_cny=0.002,
@@ -1397,11 +1408,8 @@ export default {
 
     monkeypatch.setattr("app.llm.client.AsyncLlmClient.chat_stream", fake_stream)
     ref_out = refine_scene_with_vlm_audit(
-        scene={"sceneOrder": 1, "durationSec": 4.0, "subtitles": []},
-        existing_code="export default { render(ctx, t, d, lib) { lib.drawGradientSky(ctx, lib.style.bgStops); } };",
-        prop_library_code=prop_out["code"],
-        prop_library_manifest=prop_out["manifest"],
-        existing_blind_sheet_path=sheet_png,
+        scene={"sceneOrder": 1, "durationSec": 2.0, "subtitles": []},
+        existing_code=base_html,
         work_dir=tmp_path / "vlm_refine",
         llm_config=LlmConfig(
             provider_id="OpenAI",
@@ -1415,7 +1423,7 @@ export default {
     )
     assert ref_out["refined"] is True
     assert ref_out["vlmAudit"]["passed"] is False
-    assert "lib.props.drawPrimaryVessel" in ref_out["code"]
+    assert "viewBox=\"0 0 1200 480\"" in ref_out["code"]
     assert ref_out["status"] == "CODE_READY"
     assert Path(ref_out["previewClipPath"]).exists()
 

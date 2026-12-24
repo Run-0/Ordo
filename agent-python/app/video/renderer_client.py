@@ -139,7 +139,6 @@ class SkiaRenderClient:
         preview_output_path: Path | None = None,
         preview_fps: int = 30,
         force_preview: bool = False,
-        prop_library_code: str = "",
         visual_mode: str = "auto",
     ) -> dict[str, Any]:
         payload: dict[str, Any] = {
@@ -152,15 +151,10 @@ class SkiaRenderClient:
             "width": width,
             "height": height,
             "styleMeta": style_meta or {},
-            "reserveSubtitleBand": reserve_subtitle_band,
-            "burnSubtitles": burn_subtitles,
-            "audioWords": audio_words or [],
             "previewFps": preview_fps,
             "forcePreview": force_preview,
             "visualMode": visual_mode or "auto",
         }
-        if prop_library_code:
-            payload["propLibraryCode"] = prop_library_code
         if sample_times:
             payload["sampleTimes"] = sample_times
         if subtitles:
@@ -197,7 +191,6 @@ class SkiaRenderClient:
         audio_words: list[dict[str, Any]] | None = None,
         subtitles: list[dict[str, Any]] | None = None,
         segment_fade_sec: float | None = None,
-        prop_library_code: str = "",
     ) -> dict[str, Any]:
         payload: dict[str, Any] = {
             "mode": "preview",
@@ -209,17 +202,12 @@ class SkiaRenderClient:
             "width": width,
             "height": height,
             "styleMeta": style_meta or {},
-            "reserveSubtitleBand": reserve_subtitle_band,
-            "burnSubtitles": burn_subtitles,
-            "audioWords": audio_words or [],
             "previewFps": preview_fps,
             "fps": preview_fps,
             "previewOutputPath": str(preview_output_path.resolve()),
         }
         if render_scale is not None:
             payload["renderScale"] = render_scale
-        if prop_library_code:
-            payload["propLibraryCode"] = prop_library_code
         if subtitles:
             payload["subtitles"] = subtitles
         if segment_fade_sec is not None:
@@ -246,7 +234,6 @@ class SkiaRenderClient:
         audio_words: list[dict[str, Any]] | None = None,
         subtitles: list[dict[str, Any]] | None = None,
         segment_fade_sec: float | None = None,
-        prop_library_code: str = "",
     ) -> dict[str, Any]:
         payload: dict[str, Any] = {
             "mode": "render",
@@ -259,42 +246,16 @@ class SkiaRenderClient:
             "width": width,
             "height": height,
             "styleMeta": style_meta or {},
-            "reserveSubtitleBand": reserve_subtitle_band,
-            "burnSubtitles": burn_subtitles,
-            "audioWords": audio_words or [],
             "outputPath": str(output_path.resolve()),
         }
         if hide_subtitles:
             payload["hideSubtitles"] = True
-        if prop_library_code:
-            payload["propLibraryCode"] = prop_library_code
         if subtitles:
             payload["subtitles"] = subtitles
         if segment_fade_sec is not None:
             payload["segmentFadeSec"] = segment_fade_sec
         timeout = max(95.0, float(duration) * 7.5) if fps <= 30 else max(130.0, float(duration) * 15.5)
         return self._post_rpc("/internal/render/scene", payload, timeout_sec=timeout)
-
-    def render_prop_sheet(
-        self,
-        *,
-        prop_library_code: str,
-        output_path: Path,
-        prop_names: list[str] | None = None,
-        prop_labels: dict[str, str] | None = None,
-        style_meta: dict[str, Any] | None = None,
-    ) -> dict[str, Any]:
-        payload: dict[str, Any] = {
-            "mode": "prop_sheet",
-            "propLibraryCode": prop_library_code,
-            "outputPath": str(output_path.resolve()),
-            "styleMeta": style_meta or {},
-        }
-        if prop_names:
-            payload["propNames"] = prop_names
-        if prop_labels:
-            payload["propLabels"] = prop_labels
-        return self._post_rpc("/internal/render/props", payload, timeout_sec=40.0)
 
     def annotate_vlm_sheet(
         self,
