@@ -27,17 +27,29 @@ import java.util.concurrent.TimeUnit;
 @RestController
 public class VideoController {
 
-    private final VideoService videoService;
+    private final VideoAssetService assetService;
+    private final VideoPlanningService planningService;
+    private final VideoRenderOrchestrator renderOrchestrator;
+    private final VideoExecutionSupport executionSupport;
     private final VideoProgressHub progressHub;
 
-    public VideoController(VideoService videoService, VideoProgressHub progressHub) {
-        this.videoService = videoService;
+    public VideoController(
+            VideoAssetService assetService,
+            VideoPlanningService planningService,
+            VideoRenderOrchestrator renderOrchestrator,
+            VideoExecutionSupport executionSupport,
+            VideoProgressHub progressHub
+    ) {
+        this.assetService = assetService;
+        this.planningService = planningService;
+        this.renderOrchestrator = renderOrchestrator;
+        this.executionSupport = executionSupport;
         this.progressHub = progressHub;
     }
 
     @GetMapping("/api/video/styles")
     public Map<String, Object> listStyles(@AuthenticationPrincipal AuthPrincipal principal) {
-        return videoService.listStyles(principal.userId());
+        return assetService.listStyles(principal.userId());
     }
 
     @PostMapping("/api/video/styles/import")
@@ -45,7 +57,7 @@ public class VideoController {
             @AuthenticationPrincipal AuthPrincipal principal,
             @RequestBody(required = false) Map<String, Object> body
     ) {
-        return videoService.importStyle(principal.userId(), body);
+        return assetService.importStyle(principal.userId(), body);
     }
 
     @PutMapping("/api/video/styles/{id}")
@@ -54,7 +66,7 @@ public class VideoController {
             @PathVariable("id") String styleId,
             @RequestBody(required = false) Map<String, Object> body
     ) {
-        return videoService.updateStyle(principal.userId(), styleId, body);
+        return assetService.updateStyle(principal.userId(), styleId, body);
     }
 
     @PostMapping("/api/video/styles/{id}/preview")
@@ -62,7 +74,7 @@ public class VideoController {
             @AuthenticationPrincipal AuthPrincipal principal,
             @PathVariable("id") String styleId
     ) {
-        return videoService.previewStyle(principal.userId(), styleId);
+        return assetService.previewStyle(principal.userId(), styleId);
     }
 
     @DeleteMapping("/api/video/styles/{id}")
@@ -70,12 +82,12 @@ public class VideoController {
             @AuthenticationPrincipal AuthPrincipal principal,
             @PathVariable("id") String styleId
     ) {
-        return videoService.deleteStyle(principal.userId(), styleId);
+        return assetService.deleteStyle(principal.userId(), styleId);
     }
 
     @GetMapping("/api/video/bgm")
     public Map<String, Object> listBgm(@AuthenticationPrincipal AuthPrincipal principal) {
-        return videoService.listBgmCatalog(principal.userId());
+        return assetService.listBgmCatalog(principal.userId());
     }
 
     @PostMapping(value = "/api/video/bgm/upload", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
@@ -86,7 +98,7 @@ public class VideoController {
             @RequestParam(value = "bpm", required = false) Integer bpm,
             @RequestParam(value = "beatOffsetMs", required = false) Integer beatOffsetMs
     ) {
-        return videoService.uploadBgm(principal.userId(), file, name, bpm, beatOffsetMs);
+        return assetService.uploadBgm(principal.userId(), file, name, bpm, beatOffsetMs);
     }
 
     @DeleteMapping("/api/video/bgm/{id}")
@@ -94,12 +106,12 @@ public class VideoController {
             @AuthenticationPrincipal AuthPrincipal principal,
             @PathVariable("id") String bgmId
     ) {
-        return videoService.deleteBgm(principal.userId(), bgmId);
+        return assetService.deleteBgm(principal.userId(), bgmId);
     }
 
     @GetMapping("/api/video/projects")
     public Map<String, Object> listProjects(@AuthenticationPrincipal AuthPrincipal principal) {
-        return videoService.listProjects(principal.userId());
+        return planningService.listProjects(principal.userId());
     }
 
     @PostMapping("/api/video/projects")
@@ -107,7 +119,7 @@ public class VideoController {
             @AuthenticationPrincipal AuthPrincipal principal,
             @RequestBody(required = false) Map<String, Object> body
     ) {
-        return videoService.createProject(principal.userId(), body);
+        return planningService.createProject(principal.userId(), body);
     }
 
     @GetMapping("/api/video/projects/{id}")
@@ -115,7 +127,7 @@ public class VideoController {
             @AuthenticationPrincipal AuthPrincipal principal,
             @PathVariable("id") String projectId
     ) {
-        return videoService.getProjectDetail(principal.userId(), projectId);
+        return planningService.getProjectDetail(principal.userId(), projectId);
     }
 
     @DeleteMapping("/api/video/projects/{id}")
@@ -123,7 +135,7 @@ public class VideoController {
             @AuthenticationPrincipal AuthPrincipal principal,
             @PathVariable("id") String projectId
     ) {
-        return videoService.deleteProject(principal.userId(), projectId);
+        return planningService.deleteProject(principal.userId(), projectId);
     }
 
     @PostMapping("/api/video/projects/{id}/concepts")
@@ -132,7 +144,7 @@ public class VideoController {
             @PathVariable("id") String projectId,
             @RequestBody(required = false) Map<String, Object> body
     ) {
-        return videoService.generateConcepts(principal.userId(), projectId, body);
+        return planningService.generateConcepts(principal.userId(), projectId, body);
     }
 
     @PutMapping("/api/video/projects/{id}/concepts")
@@ -141,7 +153,7 @@ public class VideoController {
             @PathVariable("id") String projectId,
             @RequestBody(required = false) Map<String, Object> body
     ) {
-        return videoService.updateConcepts(principal.userId(), projectId, body);
+        return planningService.updateConcepts(principal.userId(), projectId, body);
     }
 
     @PostMapping("/api/video/projects/{id}/storyboard")
@@ -150,7 +162,7 @@ public class VideoController {
             @PathVariable("id") String projectId,
             @RequestBody(required = false) Map<String, Object> body
     ) {
-        return videoService.generateStoryboard(principal.userId(), projectId, body);
+        return planningService.generateStoryboard(principal.userId(), projectId, body);
     }
 
     @PostMapping("/api/video/projects/{id}/sample-approve")
@@ -158,7 +170,7 @@ public class VideoController {
             @AuthenticationPrincipal AuthPrincipal principal,
             @PathVariable("id") String projectId
     ) {
-        return videoService.approveSample(principal.userId(), projectId);
+        return planningService.approveSample(principal.userId(), projectId);
     }
 
     @PostMapping("/api/video/projects/{id}/generate-all-scenes")
@@ -167,7 +179,7 @@ public class VideoController {
             @PathVariable("id") String projectId,
             @RequestBody(required = false) Map<String, Object> body
     ) {
-        return videoService.generateAllScenes(principal.userId(), projectId, body);
+        return renderOrchestrator.generateAllScenes(principal.userId(), projectId, body);
     }
 
     @PostMapping("/api/video/projects/{id}/preview-full")
@@ -175,7 +187,7 @@ public class VideoController {
             @AuthenticationPrincipal AuthPrincipal principal,
             @PathVariable("id") String projectId
     ) {
-        return videoService.buildFullPreview(principal.userId(), projectId);
+        return renderOrchestrator.buildFullPreview(principal.userId(), projectId);
     }
 
     @PutMapping("/api/video/projects/{id}/style")
@@ -184,7 +196,7 @@ public class VideoController {
             @PathVariable("id") String projectId,
             @RequestBody(required = false) Map<String, Object> body
     ) {
-        return videoService.switchProjectStyle(principal.userId(), projectId, body);
+        return renderOrchestrator.switchProjectStyle(principal.userId(), projectId, body);
     }
 
     @PutMapping("/api/video/scenes/{sceneId}")
@@ -193,7 +205,7 @@ public class VideoController {
             @PathVariable("sceneId") String sceneId,
             @RequestBody(required = false) Map<String, Object> body
     ) {
-        return videoService.updateScene(principal.userId(), sceneId, body);
+        return planningService.updateScene(principal.userId(), sceneId, body);
     }
 
     @PostMapping("/api/video/scenes/{sceneId}/regenerate-code")
@@ -202,7 +214,7 @@ public class VideoController {
             @PathVariable("sceneId") String sceneId,
             @RequestBody(required = false) Map<String, Object> body
     ) {
-        return videoService.regenerateSceneCode(principal.userId(), sceneId, body);
+        return renderOrchestrator.regenerateSceneCode(principal.userId(), sceneId, body);
     }
 
     @PostMapping("/api/video/scenes/{sceneId}/rollback")
@@ -211,7 +223,7 @@ public class VideoController {
             @PathVariable("sceneId") String sceneId,
             @RequestBody(required = false) Map<String, Object> body
     ) {
-        return videoService.rollbackSceneCode(principal.userId(), sceneId, body);
+        return renderOrchestrator.rollbackSceneCode(principal.userId(), sceneId, body);
     }
 
     @PostMapping("/api/video/scenes/{sceneId}/versions/delete")
@@ -220,7 +232,7 @@ public class VideoController {
             @PathVariable("sceneId") String sceneId,
             @RequestBody(required = false) Map<String, Object> body
     ) {
-        return videoService.deleteSceneVersion(principal.userId(), sceneId, body);
+        return renderOrchestrator.deleteSceneVersion(principal.userId(), sceneId, body);
     }
 
     @PostMapping("/api/video/scenes/{sceneId}/preview-only")
@@ -229,7 +241,7 @@ public class VideoController {
             @PathVariable("sceneId") String sceneId,
             @RequestBody(required = false) Map<String, Object> body
     ) {
-        return videoService.previewSceneOnly(principal.userId(), sceneId, body);
+        return renderOrchestrator.previewSceneOnly(principal.userId(), sceneId, body);
     }
 
     @PostMapping("/api/video/scenes/{sceneId}/vlm-refine")
@@ -238,7 +250,7 @@ public class VideoController {
             @PathVariable("sceneId") String sceneId,
             @RequestBody(required = false) Map<String, Object> body
     ) {
-        return videoService.vlmRefineScene(principal.userId(), sceneId, body);
+        return renderOrchestrator.vlmRefineScene(principal.userId(), sceneId, body);
     }
 
     @PostMapping("/api/video/scenes/{sceneId}/dismiss-qc")
@@ -246,7 +258,7 @@ public class VideoController {
             @AuthenticationPrincipal AuthPrincipal principal,
             @PathVariable("sceneId") String sceneId
     ) {
-        return videoService.dismissSceneQcWarning(principal.userId(), sceneId);
+        return renderOrchestrator.dismissSceneQcWarning(principal.userId(), sceneId);
     }
 
     @PostMapping("/api/video/projects/{id}/render")
@@ -255,14 +267,14 @@ public class VideoController {
             @PathVariable("id") String projectId,
             @RequestBody(required = false) Map<String, Object> body
     ) {
-        return videoService.renderProject(principal.userId(), projectId, body);
+        return renderOrchestrator.renderProject(principal.userId(), projectId, body);
     }
 
     @GetMapping("/api/video/jobs/active")
     public Map<String, Object> getActiveJob(
             @AuthenticationPrincipal AuthPrincipal principal
     ) {
-        return videoService.findActiveJob(principal.userId());
+        return executionSupport.findActiveJob(principal.userId());
     }
 
     @GetMapping("/api/video/jobs/{jobId}")
@@ -270,7 +282,7 @@ public class VideoController {
             @AuthenticationPrincipal AuthPrincipal principal,
             @PathVariable("jobId") String jobId
     ) {
-        return Map.of("ok", true, "job", videoService.getJobSnapshot(principal.userId(), jobId));
+        return Map.of("ok", true, "job", executionSupport.getJobSnapshot(principal.userId(), jobId));
     }
 
     @PostMapping("/api/video/jobs/{jobId}/cancel")
@@ -278,7 +290,7 @@ public class VideoController {
             @AuthenticationPrincipal AuthPrincipal principal,
             @PathVariable("jobId") String jobId
     ) {
-        return videoService.cancelJob(principal.userId(), jobId);
+        return executionSupport.cancelJob(principal.userId(), jobId);
     }
 
     @GetMapping(value = "/api/video/jobs/{jobId}/stream", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
@@ -286,7 +298,7 @@ public class VideoController {
             @AuthenticationPrincipal AuthPrincipal principal,
             @PathVariable("jobId") String jobId
     ) {
-        Map<String, Object> snapshot = videoService.getJobSnapshot(principal.userId(), jobId);
+        Map<String, Object> snapshot = executionSupport.getJobSnapshot(principal.userId(), jobId);
         return progressHub.register(jobId, snapshot);
     }
 
@@ -304,7 +316,7 @@ public class VideoController {
         String prefix = "/api/video/media/";
         String rel = uri.startsWith(prefix) ? uri.substring(prefix.length()) : "";
         Long authUserId = principal != null ? principal.userId() : null;
-        Path file = videoService.resolveMediaFileWithAuthOrSignature(authUserId, rel, exp, sig);
+        Path file = executionSupport.resolveMediaFileWithAuthOrSignature(authUserId, rel, exp, sig);
 
         MediaType mediaType = MediaType.APPLICATION_OCTET_STREAM;
         String lower = file.getFileName().toString().toLowerCase();
@@ -325,6 +337,6 @@ public class VideoController {
             @PathVariable("jobId") String jobId,
             @RequestBody(required = false) Map<String, Object> body
     ) {
-        return videoService.handleInternalCallback(token, jobId, body != null ? body : Map.of());
+        return executionSupport.handleInternalCallback(token, jobId, body != null ? body : Map.of());
     }
 }

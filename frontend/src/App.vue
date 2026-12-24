@@ -45,7 +45,7 @@
           <PlanningPage v-show="!wb.settingsOpen.value && wb.page.value === 'planning'" :wb="wb" />
           <IdeaPage v-show="!wb.settingsOpen.value && wb.page.value === 'idea'" :wb="wb" />
           <StudioPage v-show="!wb.settingsOpen.value && wb.page.value === 'studio'" :wb="wb" />
-          <VideoPage v-show="!wb.settingsOpen.value && wb.page.value === 'video'" :wb="wb" />
+          <VideoPage v-if="videoMounted" v-show="!wb.settingsOpen.value && wb.page.value === 'video'" :wb="wb" />
           <SourcesPage v-show="!wb.settingsOpen.value && wb.page.value === 'sources'" :wb="wb" />
           <PublishPage v-show="!wb.settingsOpen.value && wb.page.value === 'publish'" :wb="wb" />
           <ReportPage v-show="!wb.settingsOpen.value && wb.page.value === 'report'" :wb="wb" />
@@ -119,7 +119,7 @@
 </template>
 
 <script setup>
-import { computed, onMounted, onBeforeUnmount } from 'vue';
+import { computed, defineAsyncComponent, onMounted, onBeforeUnmount, ref, watch } from 'vue';
 import { NConfigProvider, NNotificationProvider, NSpin, NButton, NModal, darkTheme, zhCN, dateZhCN, enUS, dateEnUS } from 'naive-ui';
 import { buildThemeOverrides } from './theme.js';
 import { useWorkbench } from './composables/useWorkbench.js';
@@ -131,13 +131,22 @@ import SettingsModal from './components/SettingsModal.vue';
 import PlanningPage from './pages/PlanningPage.vue';
 import IdeaPage from './pages/IdeaPage.vue';
 import StudioPage from './pages/StudioPage.vue';
-import VideoPage from './pages/VideoPage.vue';
 import SourcesPage from './pages/SourcesPage.vue';
 import PublishPage from './pages/PublishPage.vue';
 import ReportPage from './pages/ReportPage.vue';
 import DiagnosePage from './pages/DiagnosePage.vue';
 
+const VideoPage = defineAsyncComponent(() => import('./pages/VideoPage.vue'));
+
 const wb = useWorkbench();
+const videoMounted = ref(false);
+watch(
+  () => wb.page.value,
+  (p) => {
+    if (p === 'video') videoMounted.value = true;
+  },
+  { immediate: true },
+);
 const activeThemeOverrides = computed(() => buildThemeOverrides({
   dark: wb.resolvedDark.value,
   accent: wb.prefs.accentColor,
