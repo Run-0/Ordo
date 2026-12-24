@@ -39,7 +39,8 @@ services:
   render-worker-node:
     environment:
       INTERNAL_TOKEN: ${INTERNAL_TOKEN:?INTERNAL_TOKEN must be set in .env}
-    mem_limit: 384m
+    shm_size: 256m
+    mem_limit: 1024m
 
   agent-python:
     ports: !reset []

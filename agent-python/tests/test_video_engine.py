@@ -666,11 +666,67 @@ def test_motion_graphics_business_data_coffee_concepts_and_templates():
     c_tech = generate_deterministic_cinema_16x9_code(scene=sb["scenes"][0], style_meta={}, scene_index=0, content_track="tech_architecture")
     c_think = generate_deterministic_cinema_16x9_code(scene=sb["scenes"][0], style_meta={}, scene_index=0, content_track="thinking_cards")
 
-    assert "drawCostBreakdownBar" in c0 and "drawBigMetric" in c0 and "drawSourceBadge" in c0
-    assert "drawKpiCompareCards" in c1
-    assert "drawEditorialChart" in c2
-    assert "drawArchFlow" in c_tech
-    assert "drawKeyPointList" in c_think
+    assert "<!doctype html>" in c0 and "OrdoMotion.registerScene" in c0
+    assert "OrdoMotion.renderSubtitle" not in c0 and "data-ordo-subtitle" not in c0
+    assert "var(--bg)" in c0 and "var(--accent)" in c0
+    assert "咖啡豆" not in c_tech and "Redis" not in c0
+    assert "TECH EXPLAINER" in c_tech
+    assert "KEY INSIGHT" in c_think
+
+
+def test_auto_content_track_and_seven_html_design_token_styles():
+    from app.video.styles import BUILTIN_STYLES, compile_style_spec, recommend_builtin_style_slug
+    from app.video.workflows.storyboard_graph import run_concepts_pipeline
+
+    assert len(BUILTIN_STYLES) == 7
+    for st in BUILTIN_STYLES:
+        assert "lib.draw" not in st["compiledStyleMarkdown"]
+        assert "var(--" in st["compiledStyleMarkdown"]
+        assert st["meta"].get("tone") in ("dark", "light")
+        assert st["meta"].get("cardRadius")
+
+    assert recommend_builtin_style_slug("Apple 芯片设计哲学") == "ordo-apple-light"
+    assert recommend_builtin_style_slug("Redis 集群架构解析") == "ordo-data-brief"
+    assert recommend_builtin_style_slug("费曼学习法效率笔记") == "ordo-fresh-studio"
+
+    concepts = run_concepts_pipeline(
+        topic="普通人如何用 AI 提升写作效率",
+        knowledge_mode="NONE",
+        direction_hint="偏清单干货",
+    )
+    assert concepts["recommendedStyleSlug"] in {s["slug"] for s in BUILTIN_STYLES}
+    assert len(concepts["conceptMetaphors"]) >= 3
+
+    compiled = compile_style_spec("极简苹果纯白风，配蓝灰卡片", name="我的苹果风")
+    assert "Canvas 2D" not in compiled["compiledStyleMarkdown"]
+    assert "var(--bg)" in compiled["compiledStyleMarkdown"]
+    assert compiled["meta"]["tone"] == "light"
+
+    # Verify all 4 non-card visual modes generate genuinely distinct non-card code & per-segment visualMode
+    from app.video.workflows.scene_templates import generate_deterministic_cinema_16x9_code
+
+    locked_concepts = run_concepts_pipeline(
+        topic="为什么高速公路会出现幽灵堵车",
+        knowledge_mode="NONE",
+        visual_mode="simulation_stage",
+    )
+    assert all(m.get("visualMode") == "simulation_stage" for m in locked_concepts["conceptMetaphors"])
+
+    sample_scene = {
+        "keyword": "幽灵刹车波",
+        "durationSec": 12.0,
+        "subtitles": [
+            {"startSec": 0.2, "endSec": 4.0, "text": "前车轻踩一脚刹车，车流开始压缩"},
+            {"startSec": 4.2, "endSec": 8.0, "text": "后车延迟半秒反应，刹车波向后扩散"},
+            {"startSec": 8.2, "endSec": 11.5, "text": "没有事故，也能凭空制造大拥堵"},
+        ],
+    }
+    sim_html = generate_deterministic_cinema_16x9_code(scene=sample_scene, style_meta={}, visual_mode="simulation_stage")
+    wb_html = generate_deterministic_cinema_16x9_code(scene=sample_scene, style_meta={}, visual_mode="whiteboard_sketch")
+    typo_html = generate_deterministic_cinema_16x9_code(scene=sample_scene, style_meta={}, visual_mode="kinetic_typo")
+    assert "OrdoMotion.camera" in sim_html and "shockRing" in sim_html
+    assert "OrdoMotion.sketchCircle" in wb_html and "OrdoMotion.drawStroke" in wb_html and "OrdoMotion.highlightSweep" in wb_html
+    assert "heroWord" in typo_html and "112px" in typo_html
 
 
 def test_layout_fix_instruction_unlocks_reposition_and_normal_edit_stays_locked(monkeypatch, tmp_path: Path):
@@ -682,7 +738,7 @@ def test_layout_fix_instruction_unlocks_reposition_and_normal_edit_stays_locked(
     async def fake_chat_stream(self, messages, *, on_delta=None, task_label="AI", max_output_tokens=None, temperature=None):
         captured_prompts.append(messages[0]["content"] + "\n" + messages[1]["content"])
         return LlmChatResult(
-            content="```js\nexport default { render(ctx, t, d, lib) {} };\n```",
+            content="```html\n<!doctype html><html><body><script>OrdoMotion.registerScene(() => {});</script></body></html>\n```",
             finish_reason="stop",
             usage={"prompt_tokens": 50, "completion_tokens": 20, "total_tokens": 70},
             estimated_cny=0.001,
@@ -722,12 +778,18 @@ def test_layout_fix_instruction_unlocks_reposition_and_normal_edit_stays_locked(
         scene=base_scene,
         existing_code=existing,
         instruction="t=10.10s 时文字「¥0.5」与「毛利率」发生重叠",
+        style_meta={"bgStops": ["#FBF8F1", "#F4EDE0"], "textPrimary": "#1C1917", "accent": "#DC2626"},
         work_dir=tmp_path / "w1",
         llm_config=llm_cfg,
         render_client=FakeRenderClient(),
     )
     assert "布局硬伤修复授权" in captured_prompts[-1]
-    assert "禁止卡片套娃" in captured_prompts[-1]
+    assert "OrdoMotion.registerScene" in captured_prompts[-1]
+    assert "底部字幕由渲染引擎自动托管" in captured_prompts[-1]
+    assert "浅色暖纸主题 (Light Paper)" in captured_prompts[-1]
+    assert "严禁在 `<style>` 中重写 `:root" in captured_prompts[-1]
+    assert "position: absolute" in captured_prompts[-1] and "bottom >= 180px" in captured_prompts[-1]
+    assert "不要只缩小字号" in captured_prompts[-1]
 
     # 2. Normal copy tweak -> keeps strict partial edit lock
     generate_scene_code_with_qc(
@@ -746,14 +808,14 @@ def test_batch3_narrated_template_no_kb_copy_and_silent_sfx_skip(tmp_path: Path,
     from app.video.audio import mux as mux_mod
     from app.video.workflows.scene_templates import generate_deterministic_cinema_16x9_code
 
-    # 1. Narrated 16:9 template omits drawCinemaSubtitle to avoid double captions
+    # 1. Host engine manages subtitles for all 16:9 modes; templates omit duplicate subtitle DOM/calls
     code_nar = generate_deterministic_cinema_16x9_code(
         scene={"keyword": "旁白测试", "durationSec": 12.0, "subtitles": []},
         style_meta={},
         world_preset="nocturne",
         audio_mode="narrated",
     )
-    assert "lib.drawCinemaSubtitle(" not in code_nar
+    assert "OrdoMotion.renderSubtitle(" not in code_nar and "subtitlePill" not in code_nar
 
     code_cin = generate_deterministic_cinema_16x9_code(
         scene={"keyword": "无旁白测试", "durationSec": 12.0, "subtitles": []},
@@ -761,7 +823,61 @@ def test_batch3_narrated_template_no_kb_copy_and_silent_sfx_skip(tmp_path: Path,
         world_preset="nocturne",
         audio_mode="cinema_sfx",
     )
-    assert "lib.drawCinemaSubtitle(" in code_cin
+    assert "OrdoMotion.renderSubtitle(" not in code_cin and "subtitlePill" not in code_cin
+
+    # 1a. Storyboard normalization re-indexes skipped empty cues and closes gaps seamlessly
+    from app.video.workflows.storyboard_graph import _normalize_cinema_segments
+
+    norm_segs = _normalize_cinema_segments(
+        [
+            {
+                "segmentOrder": 1,
+                "title": "缺角实验",
+                "durationSec": 20.0,
+                "subtitles": [
+                    {"startSec": 0.0, "endSec": 3.6, "text": "第一句"},
+                    {"startSec": 3.6, "endSec": 7.2, "text": "第二句"},
+                    {"startSec": 7.2, "endSec": 9.4, "text": "   "},
+                    {"startSec": 9.4, "endSec": 13.4, "text": "第三句"},
+                    {"startSec": 13.4, "endSec": 17.6, "text": "第四句"},
+                ],
+            }
+        ],
+        knowledge_mode="NONE",
+    )
+    norm_subs = norm_segs[0]["subtitles"]
+    assert [s["index"] for s in norm_subs] == [1, 2, 3, 4]
+    assert norm_subs[1]["endSec"] == 9.4
+    assert norm_subs[3]["endSec"] == 20.0
+
+    # 1b. Upgraded drum-groove WAV synthesis + silent export mode
+    from app.video.audio.bgm_catalog import synthesize_procedural_bgm_wav
+    import subprocess
+    import wave
+
+    wav_path = tmp_path / "drum_groove.wav"
+    synthesize_procedural_bgm_wav(wav_path, duration_sec=2.0, bpm=120, mood="tech_minimal")
+    with wave.open(str(wav_path), "rb") as wf:
+        assert wf.getframerate() == 44100 and wf.getnframes() >= 88000
+
+    silent_clip = tmp_path / "s1.mp4"
+    ff_bin = mux_mod.resolve_ffmpeg_bin()
+    subprocess.run(
+        [ff_bin, "-y", "-f", "lavfi", "-i", "color=c=#0b1221:s=320x180:d=1", "-c:v", "libx264", "-pix_fmt", "yuv420p", str(silent_clip)],
+        capture_output=True, check=True, timeout=20,
+    )
+    silent_out = tmp_path / "out_silent.mp4"
+    silent_srt = tmp_path / "out_silent.srt"
+    s_res = mux_mod.mux_final_video(
+        scenes=[{"clipPath": str(silent_clip), "durationSec": 1.0, "subtitles": [{"startSec": 0.0, "endSec": 1.0, "text": "静音测试"}]}],
+        output_mp4_path=silent_out,
+        output_srt_path=silent_srt,
+        audio_mode="silent",
+        work_dir=tmp_path / "mux_silent",
+        ffmpeg_bin=ff_bin,
+    )
+    assert s_res["silentExport"] is True and s_res["audioMode"] == "silent"
+    assert silent_out.exists() and silent_out.stat().st_size > 1000 and "静音测试" in silent_srt.read_text(encoding="utf-8")
 
     # 2. No-KB fallback copy no longer says PPT "左栏 / 右栏"
     bundle = NoKbFactProvider().build_facts("复利效应", {})

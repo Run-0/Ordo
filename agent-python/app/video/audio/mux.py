@@ -6,7 +6,7 @@ import shutil
 import subprocess
 from typing import Any, Sequence
 
-from app.video.audio.bgm_catalog import get_bgm_info, synthesize_procedural_bgm_wav
+from app.video.audio.bgm_catalog import BUILTIN_BGM_CATALOG, get_bgm_info, synthesize_procedural_bgm_wav
 from app.video.audio.sfx import synthesize_ambient_drone_wav, synthesize_sfx_wav
 
 
@@ -163,18 +163,34 @@ def mux_final_video(
     srt_content = generate_srt_content(scenes)
     output_srt_path.write_text(srt_content, encoding="utf-8")
 
+    # 1b. Pure silent export (for Jianying / PR manual music editing): lossless video concat, no audio stream
+    if str(audio_mode or "").strip().lower() == "silent":
+        concat_scenes_lossless(clip_paths, output_mp4_path, ffmpeg_bin=ff)
+        return {
+            "outputMp4Path": str(output_mp4_path),
+            "outputSrtPath": str(output_srt_path),
+            "totalDurationSec": round(total_duration, 3),
+            "sceneCount": len(scenes),
+            "audioMode": "silent",
+            "losslessVideoCopy": True,
+            "silentExport": True,
+        }
+
     # 2. Lossless video concat
     video_only = tmp / "concat_video_only.mp4"
     concat_scenes_lossless(clip_paths, video_only, ffmpeg_bin=ff)
 
-    # 3. Prepare BGM / Ambient drone track
-    bgm_disabled = (bgm_path is None) and (not bgm_id or str(bgm_id).strip().lower() in ("none", ""))
+    # 3. Prepare BGM / Ambient drone track (beat_sync defaults to first built-in drum groove if unset)
+    norm_bgm_id = str(bgm_id or "").strip()
+    if audio_mode == "beat_sync" and bgm_path is None and norm_bgm_id.lower() in ("none", ""):
+        norm_bgm_id = str(BUILTIN_BGM_CATALOG[0]["id"])
+    bgm_disabled = (bgm_path is None) and (not norm_bgm_id or norm_bgm_id.lower() in ("none", ""))
     resolved_bgm: Path | None = None
     using_ambient_drone = False
     if bgm_path and bgm_path.exists():
         resolved_bgm = bgm_path
     elif not bgm_disabled:
-        bgm_meta = get_bgm_info(bgm_id)
+        bgm_meta = get_bgm_info(norm_bgm_id)
         effective_bpm = int(bgm_bpm or bgm_meta["bpm"])
         resolved_bgm = synthesize_procedural_bgm_wav(
             tmp / f"bgm_{bgm_meta['id']}_{effective_bpm}.wav",

@@ -47,6 +47,7 @@ import {
 import { wrapContextForTextCapture, transformRect } from './ctx_proxy.js';
 import { computeRgbaDiffRatio, evaluateReadcheck, buildContactSheetPng, drawVisualAnchorsOnTile } from './readcheck.js';
 import { ensureFontsRegistered } from './fonts.mjs';
+import { isHtmlSceneCode, runHtmlSceneJob } from './html_runner.mjs';
 
 const FORBIDDEN_PATTERNS = [
   { re: /\bimport\s*\(/, reason: '禁止动态 import()' },
@@ -628,6 +629,10 @@ export async function runSandboxJob(job) {
       passed: emptyProps.length === 0,
       sheetPath: outPath,
     };
+  }
+
+  if (isHtmlSceneCode(job.code)) {
+    return runHtmlSceneJob(job);
   }
 
   const scene = compileSceneInSandbox(job.code, {

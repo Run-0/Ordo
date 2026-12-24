@@ -71,7 +71,8 @@ class ConceptsRequest(BaseModel):
     userId: int | None = None
     topic: str
     knowledgeMode: str | None = None
-    contentTrack: str = "business_data"
+    contentTrack: str = "auto"
+    visualMode: str = "auto"
     referenceText: str = ""
     kbSources: list[dict[str, Any]] | None = None
     styleName: str = ""
@@ -87,13 +88,15 @@ class StoryboardRequest(BaseModel):
     userId: int | None = None
     topic: str
     knowledgeMode: str | None = None
-    contentTrack: str = "business_data"
+    contentTrack: str = "auto"
+    visualMode: str = "auto"
     audioMode: str = "cinema_sfx"
     aspectRatio: str = "16:9"
     worldPreset: str = ""
     conceptMetaphors: list[dict[str, Any]] | None = None
     skipConcepts: bool = False
     visualBible: str = ""
+    directionHint: str = ""
     referenceText: str = ""
     kbSources: list[dict[str, Any]] | None = None
     bgmId: str = ""
@@ -131,7 +134,8 @@ class GenerateSceneCodeRequest(BaseModel):
     sceneIndex: int = 0
     totalScenes: int = 3
     aspectRatio: str = "16:9"
-    contentTrack: str = "business_data"
+    contentTrack: str = "auto"
+    visualMode: str = "auto"
     worldPreset: str = "nocturne"
     conceptMetaphors: list[dict[str, Any]] | None = None
     visualBible: str = ""
@@ -160,7 +164,8 @@ class VlmRefineSceneRequest(BaseModel):
     sceneIndex: int = 0
     totalScenes: int = 3
     aspectRatio: str = "16:9"
-    contentTrack: str = "business_data"
+    contentTrack: str = "auto"
+    visualMode: str = "auto"
     worldPreset: str = "nocturne"
     conceptMetaphors: list[dict[str, Any]] | None = None
     visualBible: str = ""
@@ -196,6 +201,7 @@ class RenderSceneRequest(BaseModel):
     styleMeta: dict[str, Any] | None = None
     audioMode: str = "cinema_sfx"
     burnSubtitles: bool = True
+    hideSubtitles: bool = False
     audioWords: list[dict[str, Any]] = Field(default_factory=list)
 
 
@@ -349,6 +355,7 @@ def generate_concepts(req: ConceptsRequest):
         topic=req.topic,
         knowledge_mode=str(req.knowledgeMode).strip().upper(),
         content_track=req.contentTrack,
+        visual_mode=req.visualMode,
         reference_text=req.referenceText,
         user_id=req.userId,
         kb_sources=req.kbSources,
@@ -375,12 +382,14 @@ def generate_storyboard(req: StoryboardRequest):
         topic=req.topic,
         knowledge_mode=str(req.knowledgeMode).strip().upper(),
         content_track=req.contentTrack,
+        visual_mode=req.visualMode,
         audio_mode=req.audioMode,
         aspect_ratio=req.aspectRatio,
         world_preset=req.worldPreset,
         concept_metaphors=req.conceptMetaphors,
         skip_concepts=req.skipConcepts,
         visual_bible=req.visualBible,
+        direction_hint=req.directionHint,
         reference_text=req.referenceText,
         user_id=req.userId,
         kb_sources=req.kbSources,
@@ -541,6 +550,7 @@ def generate_scene_code(req: GenerateSceneCodeRequest):
             total_scenes=req.totalScenes,
             aspect_ratio=req.aspectRatio,
             content_track=req.contentTrack,
+            visual_mode=req.visualMode,
             world_preset=req.worldPreset,
             concept_metaphors=req.conceptMetaphors,
             visual_bible=req.visualBible,
@@ -633,6 +643,7 @@ def vlm_refine_scene(req: VlmRefineSceneRequest):
             total_scenes=req.totalScenes,
             aspect_ratio=req.aspectRatio,
             content_track=req.contentTrack,
+            visual_mode=req.visualMode,
             world_preset=req.worldPreset,
             concept_metaphors=req.conceptMetaphors,
             visual_bible=req.visualBible,
@@ -726,12 +737,14 @@ def render_scene_clip(req: RenderSceneRequest):
             style_meta=req.styleMeta,
             reserve_subtitle_band=(req.audioMode == "narrated"),
             burn_subtitles=req.burnSubtitles and (req.audioMode == "narrated"),
+            hide_subtitles=req.hideSubtitles,
             audio_words=req.audioWords,
             subtitles=req.subtitles or None,
             prop_library_code=req.propLibraryCode or "",
         )
+        suffix = "_nosub" if req.hideSubtitles else ""
         clip_url = storage.save_file(
-            out_mp4, f"u_{req.userId}/projects/{req.projectId}/scenes/{req.sceneId}/clip_{req.fps}fps.mp4"
+            out_mp4, f"u_{req.userId}/projects/{req.projectId}/scenes/{req.sceneId}/clip_{req.fps}fps{suffix}.mp4"
         )
         return {
             "ok": True,

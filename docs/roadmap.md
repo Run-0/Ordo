@@ -30,6 +30,7 @@
 | **跨服务索引一致性** | Java 写库与 Python 建索引异步解耦，存在延迟与并发覆写风险 | `AFTER_COMMIT` 异步触发 + Python 读时同步兜底（`ensure_sources_indexed`）+ PG 行锁 `SELECT ... FOR UPDATE` + 外键级联删除 | 首次未索引资料查询略有补建耗时；无需引入 Kafka/MQ 等额外重型中间件 |
 | **2C4G 轻量云部署方案** | 需同时控制服务器成本与 SSE 实时体验 | `docker-compose.prod.yml` 对 5 服务严格限额（总计 ~2.6GB），Caddy 配 `flush_interval -1` 零缓冲透传 HTTPS/SSE | 单机单 Worker 适合个人与小团队并发；未来扩容可独立水平扩展 Java/Python 无状态层 |
 | **原生 Skia 服务端视频引擎（Canvas 2D · V3 16:9 纯无旁白电影升级）** | V2 9:16 3–4 秒硬切与模板卡片导致 PPT 感；重型 Chromium 方案内存高、易闪帧 | 收口至纯 Canvas 2D（`core/lib.js`）+ Node `@napi-rs/canvas` 原生 Skia 直推 FFmpeg `rawvideo` 管道（Docker `internal:true` 沙箱）；V3 升级为主推 **1920×1080（16:9）连续长段（14–26s 撑 3–6 句底部电影字幕）**、两阶段导演流（先找日常具象物再写逐句动作分镜）、放开 `video_scene_code*` 至 `6144` tokens（150–350 行从零手绘）、双套 6 帧 3×2 拼图 + 可选 BYOK VLM 无字幕盲测 4 问、30 秒首段样片门禁、`cinema_sfx` 事件拟音 + `-28dBFS` 环境底噪，每段首尾统一 `0.35s` 黑场淡入淡出继续保持 `<1s -c:v copy` 无损瞬拼与 0ms SRT 漂移，同时向后兼容历史 9:16 项目与 `narrated`/`beat_sync` | 单段 6144 tokens 仅限视频代码生成白名单，由首段 30 秒样片门禁与日预算严格控本；本地无系统 FFmpeg 时由 `ffmpeg-static` 兜底 |
+| **V5 声明式 HTML+CSS+SVG 渲染管线与 V6 按段配版 / Design Token 主题库** | Canvas 2D 需手算像素坐标易重叠；3 选 1 死赛道过板；内置风格仍残留 Canvas 2D 文案且声音控件拆分难懂 | 16:9 切换为 Node 22 原生 WebSocket CDP + `motion_runtime.js` + `html_runner.mjs` 声明式 HTML+CSS+SVG 引擎；V6 取消整片硬模板改为「按段自由配版（`auto`）+ 可选轻倾向提示」，新增 Flyway `V13` 将内置风格升级为 7 套差异化 HTML/CSS Design Token 主题卡（含 `AI 自动匹配` 与一句话自定义），合并「背景声音」为单一控件（默认仅画面音效）并全面精简冗余提示；保留现有三服务底座不推倒重写，待体验稳定后专场拆分 `VideoPage.vue` / `VideoService.java` 并冻结旧 9:16 `lib.js` | 无头 Chromium 需禁用 `backdrop-filter` 并坚持单任务串行渲染（2C4G 覆写限额 `1024m`）；跨三服务传参需克制新增硬字段，优先复用 `factBundle` 轻透传 |
 
 ---
 
@@ -50,6 +51,7 @@
 - **用户级嵌入模型切换与重建交互参考**：调研 Dify（切换确认与后台异步迁移进度/失败单篇重试）、Cherry Studio（`/models` 名称特征筛选嵌入候选 + 强前置验证）与 AnythingLLM（独立 Embedder 偏好区块），未复制第三方源码，结合本系统 `sources` 原文持久与 BM25 混合检索能力独立实现。
 - **代码驱动知识视频视觉与风格体系参考**：调研 `HeyChengC/vibe-knowledge-film`（夜曲/寓言双母版调性、三层视差舞台、80% 纯净画面与底部极简单行电影字幕）、`lemomo-ai/lemo-opuscar`（`DIRECTOR` 镜头语言与长篇 `STYLE.md` 视觉规范解耦）与 `andyhuo520/vibe-knowledge`（知识溯源与渲染期画面质检），未复制第三方源码，结合本系统服务端原生 Skia（`@napi-rs/canvas`）与多租户安全沙箱完全原创实现。
 - **代码视频多轮视觉精修与情景记忆参考**：调研 `showlab/Code2Video`（ICML，Critic 视觉锚点网格辅助 VLM 精确坐标纠偏）、`jwj1342/Paper2Manim`（ManimAgent，EMNLP，正/负双通道情景记忆 $\mathcal{M}^+/\mathcal{M}^-$ 分离用户意图与已验证避坑清单）、`TIGER-AI-Lab/TheoremExplainAgent`（ACL Oral，局部补丁纠错与视觉质检轮次解耦及严重度分级）与 `stackblitz/bolt.new` / `langchain-ai/open-canvas`（默认收起的单行可勾选诊断条与一键续修交互），未复制第三方源码，全部结合 Ordo v2 的 Skia 渲染管线与多租户版本史原创落地实现。
+- **V5/V6 声明式 HTML+CSS+SVG 渲染管线、按段配版与设计变量体系参考**：借鉴 Remotion / Motion Canvas / `heygen-com/hyperframes` / `anymotion-agent/anymotion` 的「确定性时间函数驱动 + 语义设计 Token（Design Tokens）+ Flexbox/Grid 自动排版」以及 `tensorgarden/ai-presentation-design-system` 的「按段内容自适应配版（Content-Aware Layout）」理念；未引入商业授权包或第三方源码，基于 Node 22 原生 WebSocket CDP 与本地 headless Chromium/Edge 完全自建 MIT 零新增 npm 依赖实现。
 
 ---
 

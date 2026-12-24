@@ -54,6 +54,12 @@ class SkiaRenderClient:
             "TEMP": os.environ.get("TEMP", "/tmp"),
             "TMP": os.environ.get("TMP", "/tmp"),
             "FFMPEG_BIN": os.environ.get("FFMPEG_BIN", ""),
+            "RENDER_BROWSER_BIN": os.environ.get("RENDER_BROWSER_BIN", ""),
+            "LOCALAPPDATA": os.environ.get("LOCALAPPDATA", ""),
+            "USERPROFILE": os.environ.get("USERPROFILE", ""),
+            "PROGRAMFILES": os.environ.get("PROGRAMFILES", ""),
+            "PROGRAMFILES(X86)": os.environ.get("PROGRAMFILES(X86)", ""),
+            "HOME": os.environ.get("HOME", ""),
             "NODE_ENV": "production",
         }
         try:
@@ -134,6 +140,7 @@ class SkiaRenderClient:
         preview_fps: int = 30,
         force_preview: bool = False,
         prop_library_code: str = "",
+        visual_mode: str = "auto",
     ) -> dict[str, Any]:
         payload: dict[str, Any] = {
             "mode": "qc_and_preview" if preview_output_path else "qc",
@@ -150,6 +157,7 @@ class SkiaRenderClient:
             "audioWords": audio_words or [],
             "previewFps": preview_fps,
             "forcePreview": force_preview,
+            "visualMode": visual_mode or "auto",
         }
         if prop_library_code:
             payload["propLibraryCode"] = prop_library_code
@@ -177,7 +185,7 @@ class SkiaRenderClient:
         duration: float,
         preview_output_path: Path,
         preview_fps: int = 30,
-        render_scale: float = 0.5,
+        render_scale: float | None = None,
         bpm: int = 120,
         beat_offset_ms: int = 0,
         beats: list[float] | None = None,
@@ -206,9 +214,10 @@ class SkiaRenderClient:
             "audioWords": audio_words or [],
             "previewFps": preview_fps,
             "fps": preview_fps,
-            "renderScale": render_scale,
             "previewOutputPath": str(preview_output_path.resolve()),
         }
+        if render_scale is not None:
+            payload["renderScale"] = render_scale
         if prop_library_code:
             payload["propLibraryCode"] = prop_library_code
         if subtitles:
@@ -233,6 +242,7 @@ class SkiaRenderClient:
         style_meta: dict[str, Any] | None = None,
         reserve_subtitle_band: bool = False,
         burn_subtitles: bool = False,
+        hide_subtitles: bool = False,
         audio_words: list[dict[str, Any]] | None = None,
         subtitles: list[dict[str, Any]] | None = None,
         segment_fade_sec: float | None = None,
@@ -254,6 +264,8 @@ class SkiaRenderClient:
             "audioWords": audio_words or [],
             "outputPath": str(output_path.resolve()),
         }
+        if hide_subtitles:
+            payload["hideSubtitles"] = True
         if prop_library_code:
             payload["propLibraryCode"] = prop_library_code
         if subtitles:

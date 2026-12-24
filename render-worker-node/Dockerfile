@@ -2,6 +2,7 @@ FROM node:22-slim
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ffmpeg \
+    chromium \
     fonts-noto-cjk \
     fonts-jetbrains-mono \
     ca-certificates \
@@ -22,6 +23,7 @@ USER node
 ENV NODE_ENV=production \
     RENDER_WORKER_PORT=8002 \
     FFMPEG_BIN=/usr/bin/ffmpeg \
+    RENDER_BROWSER_BIN=/usr/bin/chromium \
     VIDEO_TMP_DIR=/data/video_tmp
 
 EXPOSE 8002

@@ -1172,4 +1172,80 @@ class VideoServiceTest {
         verify(pythonVideoClient).generateSceneCode(cap.capture(), anyString());
         assertThat(cap.getValue().get("contentTrack")).isEqualTo("business_data");
     }
+
+    @Test
+    void createProjectDefaultsToCinemaSfxAndAutoContentTrackAndSupportsSilentOverrideExport() {
+        when(repository.findProject(eq(1L), org.mockito.ArgumentMatchers.startsWith("vproj_"))).thenReturn(Optional.of(Map.of(
+                "id", "vproj_def",
+                "topic", "测试选题",
+                "aspectRatio", "16:9",
+                "worldPreset", "nocturne",
+                "audioMode", "cinema_sfx",
+                "bgmId", "",
+                "bgmBpm", 120,
+                "bgmBeatOffsetMs", 0,
+                "targetFps", 60
+        )));
+        Map<String, Object> created = service.createProject(1L, Map.of(
+                "topic", "测试选题",
+                "knowledgeMode", "NONE",
+                "visualMode", "simulation_stage",
+                "directionHint", "偏案例叙事"
+        ));
+        org.mockito.ArgumentCaptor<Map<String, Object>> insertCap = org.mockito.ArgumentCaptor.forClass(Map.class);
+        verify(repository).insertProject(insertCap.capture());
+        assertThat(insertCap.getValue().get("audioMode")).isEqualTo("cinema_sfx");
+        assertThat(insertCap.getValue().get("bgmId")).isEqualTo("");
+        @SuppressWarnings("unchecked")
+        Map<String, Object> fb = (Map<String, Object>) insertCap.getValue().get("factBundle");
+        assertThat(fb.get("contentTrack")).isEqualTo("auto");
+        assertThat(fb.get("visualMode")).isEqualTo("simulation_stage");
+        assertThat(fb.get("directionHint")).isEqualTo("偏案例叙事");
+        assertThat(created).isNotNull();
+
+        Map<String, Object> silentProj = new LinkedHashMap<>();
+        silentProj.put("id", "vproj_s1");
+        silentProj.put("aspectRatio", "16:9");
+        silentProj.put("worldPreset", "nocturne");
+        silentProj.put("audioMode", "beat_sync");
+        silentProj.put("bgmId", "pulse-minimal-120");
+        silentProj.put("bgmBpm", 120);
+        silentProj.put("bgmBeatOffsetMs", 0);
+        silentProj.put("targetFps", 30);
+        silentProj.put("burnSubtitles", false);
+
+        Map<String, Object> sc = new LinkedHashMap<>();
+        sc.put("id", "vsc_s1");
+        sc.put("projectId", "vproj_s1");
+        sc.put("sceneOrder", 1);
+        sc.put("codeContent", "<!doctype html><html></html>");
+        sc.put("renderedClipUrl", "/api/video/media/u_1/s1.mp4");
+        sc.put("renderedFps", 30);
+        sc.put("durationSec", 4.0);
+
+        when(repository.findProject(1L, "vproj_s1")).thenReturn(Optional.of(silentProj));
+        when(repository.listScenes(1L, "vproj_s1")).thenReturn(List.of(sc));
+        when(pythonVideoClient.muxProject(anyMap(), anyString())).thenReturn(Map.of(
+                "ok", true,
+                "outputVideoUrl", "/api/video/media/u_1/out_silent.mp4",
+                "outputSrtUrl", "/api/video/media/u_1/out_silent.srt"
+        ));
+
+        service.renderProject(1L, "vproj_s1", Map.of("fps", 30, "audioModeOverride", "silent"));
+        org.mockito.ArgumentCaptor<Map<String, Object>> muxCap = org.mockito.ArgumentCaptor.forClass(Map.class);
+        verify(pythonVideoClient).muxProject(muxCap.capture(), anyString());
+        assertThat(muxCap.getValue().get("audioMode")).isEqualTo("silent");
+        assertThat(muxCap.getValue().get("bgmId")).isEqualTo("");
+
+        // hideSubtitles + silent bypasses cached subtitled clip and never overwrites updateSceneRenderedClip
+        when(pythonVideoClient.renderScene(anyMap(), anyString())).thenReturn(Map.of(
+                "ok", true,
+                "renderedClipUrl", "/api/video/media/u_1/s1_nosub.mp4"
+        ));
+        service.renderProject(1L, "vproj_s1", Map.of("fps", 30, "audioModeOverride", "silent", "hideSubtitles", true));
+        org.mockito.ArgumentCaptor<Map<String, Object>> renderCap = org.mockito.ArgumentCaptor.forClass(Map.class);
+        verify(pythonVideoClient).renderScene(renderCap.capture(), anyString());
+        assertThat(renderCap.getValue().get("hideSubtitles")).isEqualTo(true);
+        verify(repository, org.mockito.Mockito.never()).updateSceneRenderedClip(eq(1L), eq("vsc_s1"), anyString(), eq(30));
+    }
 }

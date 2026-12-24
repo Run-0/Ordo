@@ -128,13 +128,12 @@
       @change="onStyleFileSelected"
     />
 
-    <!-- 新建视频工作区：宽幅双栏（默认 16:9 纯无旁白电影模式） -->
+    <!-- 新建视频工作区 -->
     <div v-if="!activeProject" class="vp-create-wrap">
       <div class="vp-create-card ios-card">
         <div class="vp-create-head">
           <div class="vp-create-title-row">
-            <h2 class="vp-create-title">{{ wb.l('新建 16:9 信息动效短片', 'New 16:9 Motion Graphics') }}</h2>
-            <span class="vp-pill">1920×1080 · 排版 + 图表 + 动效</span>
+            <h2 class="vp-create-title">{{ wb.l('新建视频', 'New Video') }}</h2>
           </div>
           <div class="vp-create-head-actions">
             <n-select
@@ -158,81 +157,128 @@
         </div>
 
         <div class="vp-create-grid">
-          <!-- 左：模板选择、选题与正文 -->
+          <!-- 左：选题、可选表达倾向与参考素材 -->
           <div class="vp-col-main">
-            <div class="vp-field">
-              <label>内容模板</label>
-              <div id="video-track-picker" class="vp-track-grid" role="radiogroup" aria-label="内容模板">
-                <button
-                  v-for="opt in contentTrackOptions"
-                  :key="opt.value"
-                  type="button"
-                  role="radio"
-                  :aria-checked="createForm.contentTrack === opt.value"
-                  class="vp-track-card"
-                  :class="{ active: createForm.contentTrack === opt.value }"
-                  :disabled="busy"
-                  @click="createForm.contentTrack = opt.value"
-                >
-                  <strong>{{ opt.label }}</strong>
-                  <span>{{ opt.desc }}</span>
-                </button>
-              </div>
-            </div>
-
             <div class="vp-field">
               <label for="video-topic-input">视频选题</label>
               <n-input
                 v-model:value="createForm.topic"
                 :input-props="{ id: 'video-topic-input', maxlength: 200 }"
-                :placeholder="activeTrackPlaceholder"
+                placeholder="输入想讲的主题或观点"
+                :disabled="busy"
+              />
+            </div>
+
+            <div class="vp-field">
+              <label>画面画法</label>
+              <div id="video-visual-mode-chips" class="vp-chip-row" role="radiogroup" aria-label="画面画法">
+                <button
+                  v-for="opt in visualModeOptions"
+                  :key="opt.value"
+                  type="button"
+                  role="radio"
+                  :aria-checked="createForm.visualMode === opt.value"
+                  class="vp-dir-chip"
+                  :class="{ active: createForm.visualMode === opt.value }"
+                  :disabled="busy"
+                  @click="createForm.visualMode = opt.value"
+                >
+                  {{ opt.label }}
+                </button>
+              </div>
+              <n-input
+                v-model:value="createForm.directionNote"
+                :input-props="{ id: 'video-direction-input', maxlength: 240 }"
+                size="small"
+                clearable
+                placeholder="补充画面或讲法要求（选填）"
                 :disabled="busy"
               />
             </div>
 
             <div class="vp-field vp-field-grow">
-              <label>参考正文或数据（选填）</label>
+              <label>参考素材（选填）</label>
               <n-input
                 v-model:value="createForm.referenceText"
                 type="textarea"
                 :autosize="{ minRows: 6, maxRows: 11 }"
-                placeholder="粘贴提纲、关键数据或成本项；留空时将按『行业测算示意』生成演示数据"
+                placeholder="粘贴提纲、正文或数据"
                 :disabled="busy"
               />
             </div>
           </div>
 
-          <!-- 右：风格 / 声音 / 配乐配置 -->
+          <!-- 右：可视化风格卡与合并后的背景声音 -->
           <div class="vp-col-side">
             <div class="vp-field">
               <div class="vp-field-head">
                 <label>视觉风格</label>
                 <n-button id="video-open-style-modal-btn" text size="tiny" type="primary" :disabled="busy" @click="openStyleModal">
-                  + 导入风格
+                  + 自定义风格
                 </n-button>
               </div>
-              <n-select
-                v-model:value="createForm.styleId"
-                :options="styleSelectOptions"
-                :disabled="busy"
-              />
+              <div id="video-style-grid" class="vp-style-grid" role="radiogroup" aria-label="视觉风格">
+                <button
+                  type="button"
+                  role="radio"
+                  :aria-checked="!createForm.styleId"
+                  class="vp-style-card"
+                  :class="{ active: !createForm.styleId }"
+                  :disabled="busy"
+                  @click="createForm.styleId = ''"
+                >
+                  <span class="vp-style-swatch vp-style-swatch-auto" aria-hidden="true">
+                    <span class="vp-swatch-auto-dot" />
+                  </span>
+                  <span class="vp-style-name">AI 自动匹配</span>
+                </button>
+                <button
+                  v-for="st in styles"
+                  :key="st.id"
+                  type="button"
+                  role="radio"
+                  :aria-checked="createForm.styleId === st.id"
+                  class="vp-style-card"
+                  :class="{ active: createForm.styleId === st.id }"
+                  :disabled="busy"
+                  @click="createForm.styleId = st.id"
+                >
+                  <span class="vp-style-swatch" :style="getStyleSwatchBg(st)" aria-hidden="true">
+                    <span class="vp-swatch-card" :style="getStyleSwatchCard(st)">
+                      <span class="vp-swatch-line" :style="getStyleSwatchInk(st)" />
+                      <span class="vp-swatch-bar" :style="getStyleSwatchAccent(st)" />
+                    </span>
+                  </span>
+                  <span class="vp-style-name">{{ st.name }}</span>
+                </button>
+              </div>
             </div>
 
             <div class="vp-field">
-              <label>声音驱动</label>
-              <n-select
-                v-model:value="createForm.audioMode"
-                :options="audioModeOptions"
-                :disabled="busy"
-              />
+              <label>背景声音</label>
+              <div id="video-audio-mode-picker" class="vp-audio-seg" role="radiogroup" aria-label="背景声音">
+                <button
+                  v-for="opt in audioModeOptions"
+                  :key="opt.value"
+                  type="button"
+                  role="radio"
+                  :aria-checked="createForm.audioMode === opt.value"
+                  class="vp-audio-seg-btn"
+                  :class="{ active: createForm.audioMode === opt.value }"
+                  :disabled="busy"
+                  @click="onAudioModeChange(opt.value)"
+                >
+                  {{ opt.label }}
+                </button>
+              </div>
             </div>
 
-            <div class="vp-field">
+            <div v-if="createForm.audioMode === 'beat_sync'" class="vp-field">
               <div class="vp-field-head">
-                <label>配乐 BGM</label>
+                <label>选择配乐</label>
                 <div class="vp-field-ops">
                   <n-button
-                    v-if="createForm.bgmId"
+                    v-if="createForm.bgmId && !createForm.bgmId.startsWith('pulse-') && !createForm.bgmId.startsWith('data-') && !createForm.bgmId.startsWith('warm-')"
                     text
                     size="tiny"
                     type="error"
@@ -250,31 +296,17 @@
                     :disabled="busy"
                     @click="triggerBgmUpload"
                   >
-                    + 导入配乐
+                    + 上传 MP3
                   </n-button>
                 </div>
               </div>
               <n-select
+                id="video-bgm-select"
                 v-model:value="createForm.bgmId"
                 :options="bgmSelectOptions"
                 :disabled="busy"
                 @update:value="onBgmChange"
               />
-            </div>
-
-            <div v-show="createForm.audioMode === 'narrated'" class="vp-field">
-              <label>口播音色</label>
-              <n-select
-                id="video-voice-select"
-                v-model:value="createForm.voiceId"
-                :options="voiceSelectOptions"
-                :disabled="busy"
-              />
-            </div>
-
-            <div v-if="createForm.audioMode === 'narrated'" class="vp-inline-switch">
-              <n-switch v-model:value="createForm.burnSubtitles" size="small" :disabled="busy" />
-              <span>烧录底部硬字幕</span>
             </div>
 
             <div class="vp-side-foot">
@@ -286,7 +318,7 @@
                 :disabled="!canCreateProject || busy"
                 @click="createAndFindConcepts"
               >
-                第一步：规划论点与图表
+                规划分镜结构
               </n-button>
               <n-button
                 id="video-quick-storyboard-btn"
@@ -297,7 +329,7 @@
                 :disabled="!canCreateProject || busy"
                 @click="createAndGenerateStoryboard"
               >
-                跳过规划确认，直接生成分镜
+                跳过规划，直接出分镜
               </n-button>
             </div>
           </div>
@@ -351,23 +383,22 @@
         </nav>
       </div>
 
-      <!-- Step 1 视图：概念与日常具象形象确认/编辑 -->
+      <!-- Step 1 视图：分段结构与视觉形式确认/编辑 -->
       <div v-if="isLandscapeCinema && (studioStep === 'concepts' || scenes.length === 0)" class="vp-concepts-panel ios-card">
         <div class="vp-concepts-head">
           <div>
-            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-              <h2 class="vp-create-title">{{ activeProject.title || activeProject.topic }}</h2>
-              <span class="vp-pill">{{ activeProjectTrackLabel }}</span>
-            </div>
+            <h2 class="vp-create-title">{{ activeProject.title || activeProject.topic }}</h2>
             <p v-if="conceptsMeta.oneLineThesis" class="vp-thesis-line">{{ conceptsMeta.oneLineThesis }}</p>
           </div>
           <div class="vp-concepts-actions">
             <n-select
-              v-model:value="conceptsWorldPreset"
+              id="video-concepts-style-select"
+              :value="activeProject.styleId || ''"
               size="small"
-              style="width: 196px;"
-              :options="worldPresetOptions"
+              style="width: 176px;"
+              :options="styleSelectOptions"
               :disabled="busy"
+              @update:value="runSwitchProjectStyle"
             />
             <n-button id="video-regen-concepts-btn" size="small" secondary :loading="busyAction === 'concepts'" :disabled="busy" @click="runGenerateConcepts">
               重新规划
@@ -383,7 +414,7 @@
               :disabled="busy"
               @click="confirmConceptsAndStoryboard"
             >
-              确认规划，生成连续分镜 →
+              生成分镜 →
             </n-button>
           </div>
         </div>
@@ -395,27 +426,26 @@
             size="small"
             clearable
             :disabled="busy"
-            placeholder="可选：告诉 AI 重点拆解方向（如「重点对比传统店与快取店的面积和人效差」）；留空点「重新规划」也会切换视角"
+            placeholder="输入想调整的方向或切角（选填）"
             @keyup.enter="runGenerateConcepts"
           />
           <span v-if="lockedConceptCount > 0" class="vp-concepts-lock-pill">
-            已锁定 {{ lockedConceptCount }} 张卡片（重找时保留）
+            已锁定 {{ lockedConceptCount }} 项
           </span>
         </div>
 
         <div v-if="conceptHistoryList.length > 0" id="video-concepts-history-bar" class="vp-concepts-history-bar">
-          <span class="vp-concepts-history-label">规划版本：</span>
-          <span class="vp-concepts-ver-pill active">当前 v{{ currentConceptVersion }}</span>
+          <span class="vp-concepts-history-label">历史方案</span>
+          <span class="vp-concepts-ver-pill active">v{{ currentConceptVersion }}</span>
           <button
             v-for="(hist, hIdx) in conceptHistoryList"
             :key="`${hist.version}-${hIdx}`"
             type="button"
             class="vp-concepts-ver-pill"
             :disabled="busy"
-            :title="hist.visualBible || '点击切回此版方案'"
             @click="restoreConceptHistory(hIdx)"
           >
-            切回 v{{ hist.version || (hIdx + 1) }}
+            v{{ hist.version || (hIdx + 1) }}
             <span v-if="hist.conceptMetaphors?.[0]?.everydayMetaphor" class="vp-concepts-ver-preview">
               · {{ String(hist.conceptMetaphors[0].everydayMetaphor).slice(0, 12) }}
             </span>
@@ -424,11 +454,11 @@
 
         <div class="vp-concepts-bible-row">
           <div class="vp-field">
-            <label>全片视觉基调与数据口径</label>
+            <label>全片视觉基调</label>
             <n-input v-model:value="conceptsVisualBible" type="textarea" :autosize="{ minRows: 2, maxRows: 4 }" size="small" />
           </div>
           <div v-if="conceptsMeta.ahaMoment" class="vp-aha-box">
-            <strong>核心反转 / 关键结论：</strong>{{ conceptsMeta.ahaMoment }}
+            <strong>核心反转：</strong>{{ conceptsMeta.ahaMoment }}
           </div>
         </div>
 
@@ -449,29 +479,38 @@
                   :disabled="busy"
                   @click="item.locked = !item.locked"
                 >
-                  {{ item.locked ? '已锁定' : '锁定保留' }}
+                  {{ item.locked ? '已锁定' : '锁定' }}
                 </button>
                 <n-button text size="tiny" type="error" :disabled="busy" @click="removeMetaphor(idx)">删除</n-button>
               </div>
             </div>
             <div class="vp-field">
-              <label>核心拆解维度</label>
-              <n-input v-model:value="item.concept" size="small" placeholder="本段要讲清楚的论点" />
+              <label>本段论点</label>
+              <n-input v-model:value="item.concept" size="small" placeholder="本段核心观点" />
             </div>
             <div class="vp-field">
-              <label>推荐视觉模块</label>
-              <n-input v-model:value="item.everydayMetaphor" size="small" placeholder="如：大数字滚动 + 横向成本拆解条 / 双栏对比卡" />
+              <label>画面画法</label>
+              <n-select
+                v-model:value="item.visualMode"
+                size="small"
+                :options="segmentVisualModeOptions"
+                :disabled="busy"
+              />
             </div>
             <div class="vp-field">
-              <label>数据与结构清单</label>
-              <n-input v-model:value="item.visualAnchor" size="small" placeholder="咖啡豆 ¥1.8、房租人工 ¥3.5、净利 ¥0.4（行业测算示意）" />
+              <label>视觉演法</label>
+              <n-input v-model:value="item.everydayMetaphor" size="small" placeholder="如：俯视公路车流刹车波 / 白板逐笔草图 / 全屏巨型大字" />
             </div>
             <div class="vp-field">
-              <label>观众看懂的反转点</label>
+              <label>核心内容</label>
+              <n-input v-model:value="item.visualAnchor" size="small" placeholder="要上屏的数字、步骤或对比项" />
+            </div>
+            <div class="vp-field">
+              <label>亮点 / 反转</label>
               <n-input v-model:value="item.whyItClicks" type="textarea" :autosize="{ minRows: 2, maxRows: 3 }" size="small" />
             </div>
           </article>
-          <button type="button" class="vp-metaphor-add" :disabled="busy" @click="addMetaphor">+ 添加信息模块</button>
+          <button type="button" class="vp-metaphor-add" :disabled="busy" @click="addMetaphor">+ 添加段落</button>
         </div>
       </div>
 
@@ -553,19 +592,17 @@
         <!-- 可折叠视觉主线说明 -->
         <div v-if="activeVisualBible && visualBibleExpanded" class="vp-visual-bible-drawer ios-card">
           <div class="vp-visual-bible-text">
-            <strong>{{ activeProject.worldPreset === 'fable' ? '寓言暖纸' : '夜曲深空' }} · 视觉主线：</strong>
+            <strong>{{ activeStyleName || '视觉基调' }}：</strong>
             <span>{{ activeVisualBible }}</span>
           </div>
           <button type="button" class="vp-icon-close" aria-label="收起视觉主线" @click="visualBibleExpanded = false">×</button>
         </div>
 
-        <!-- 道具重绘后的旧段落智能同步提示条 -->
+        <!-- 道具重绘后的旧段落同步提示条 -->
         <div v-if="propSyncUnlinkedScenes.length" id="video-props-sync-bar" class="vp-props-sync-bar ios-card">
           <div class="vp-props-sync-text">
             <strong>新道具已就绪：</strong>
-            <span>
-              有 {{ propSyncUnlinkedScenes.length }} 个旧段落（{{ propSyncUnlinkedScenes.map((s) => `第 ${s.sceneOrder} 段`).join('、') }}）尚未接入 <code>lib.props</code>，重绘道具不会自动改动旧画法。
-            </span>
+            <span>{{ propSyncUnlinkedScenes.map((s) => `第 ${s.sceneOrder} 段`).join('、') }}尚未同步。</span>
           </div>
           <div class="vp-props-sync-ops">
             <n-button
@@ -576,7 +613,7 @@
               :disabled="busy"
               @click="runSyncPropsToScenes()"
             >
-              用新道具接入并重绘旧段落 ({{ propSyncUnlinkedScenes.length }} 段)
+              同步旧段落 ({{ propSyncUnlinkedScenes.length }})
             </n-button>
             <button type="button" class="vp-icon-close" aria-label="关闭同步提示" @click="propSyncUnlinkedScenes = []">×</button>
           </div>
@@ -606,10 +643,10 @@
                   class="vp-mini-tag vp-tag-vlm-degraded"
                   :title="activeSceneVlmDegradedReason"
                 >
-                  VLM 降级未生效
+                  审片未触发
                 </span>
                 <span v-if="previewTab !== 'full' && activePreviewSnapshot" class="vp-mini-tag vp-tag-hist-view">
-                  浏览历史 v{{ activePreviewSnapshot.codeVersion ?? ((previewingHistoryIndex ?? 0) + 1) }}
+                  历史 v{{ activePreviewSnapshot.codeVersion ?? ((previewingHistoryIndex ?? 0) + 1) }}
                 </span>
                 <span v-else-if="previewTab !== 'full' && activeScene?.codeVersion > 1" class="vp-mini-tag">
                   v{{ activeScene.codeVersion }}
@@ -637,7 +674,7 @@
                   :disabled="busy"
                   @click="openVlmRefineModal"
                 >
-                  VLM 看图精修
+                  AI 看图精修
                 </n-button>
                 <div class="vp-seg-tabs" role="tablist" aria-label="预览模式切换">
                   <button
@@ -676,15 +713,15 @@
             </div>
 
             <div class="vp-stage-wrap">
-              <!-- 历史版本只读预览提示条（点击版本线中任意历史版本即可直接看视频，不覆盖当前生效版） -->
+              <!-- 历史版本只读预览条 -->
               <div v-if="previewTab !== 'full' && activePreviewSnapshot" id="video-history-preview-banner" class="vp-history-preview-banner">
                 <div class="vp-history-preview-text">
-                  <strong>正在只读浏览历史版本 v{{ activePreviewSnapshot.codeVersion ?? ((previewingHistoryIndex ?? 0) + 1) }}</strong>
-                  <span>（未覆盖当前生效版 v{{ activeScene?.codeVersion || 1 }}）· {{ activePreviewSnapshot.instruction || '初版生成' }}</span>
+                  <strong>历史版本 v{{ activePreviewSnapshot.codeVersion ?? ((previewingHistoryIndex ?? 0) + 1) }}</strong>
+                  <span v-if="activePreviewSnapshot.instruction"> · {{ activePreviewSnapshot.instruction }}</span>
                 </div>
                 <div class="vp-history-preview-ops">
                   <n-button id="video-exit-history-preview-btn" size="tiny" secondary @click="previewingHistoryIndex = null">
-                    回到当前版 v{{ activeScene?.codeVersion || 1 }}
+                    回到当前版
                   </n-button>
                   <n-button
                     id="video-apply-history-preview-btn"
@@ -694,7 +731,7 @@
                     :disabled="busy"
                     @click="runRollbackSceneCode(activePreviewSnapshot.historyIndex ?? previewingHistoryIndex)"
                   >
-                    设为当前生效版
+                    恢复此版
                   </n-button>
                 </div>
               </div>
@@ -757,7 +794,6 @@
                   />
                   <div v-else-if="activePreviewSnapshot" class="vp-stage-empty">
                     <div class="vp-stage-empty-ops">
-                      <span class="vp-budget-note">该历史版本未保留视频文件，可切到「6 帧抽查」或直接设为当前生效版后 0 Token 重渲。</span>
                       <n-button size="small" secondary @click="previewingHistoryIndex = null">回到当前版</n-button>
                     </div>
                   </div>
@@ -772,7 +808,7 @@
                         :disabled="busy"
                         @click="runPreviewSceneOnly(30)"
                       >
-                        0 Token 重渲 30fps 预览
+                        重新渲染预览
                       </n-button>
                       <n-button
                         v-if="activeScene?.codeContent"
@@ -782,7 +818,7 @@
                         :disabled="busy"
                         @click="runPreviewSceneOnly(15)"
                       >
-                        极速 15fps 预览
+                        快速预览
                       </n-button>
                       <n-button
                         size="small"
@@ -794,38 +830,38 @@
                       >
                         {{
                           activeScene?.codeContent
-                            ? '重新生成本段代码'
-                            : (isLandscapeCinema && activeScene?.sceneOrder === 1 ? '生成第 1 段 30 秒样片' : '生成本段预览')
+                            ? '重新生成本段'
+                            : (isLandscapeCinema && activeScene?.sceneOrder === 1 ? '生成第 1 段样片' : '生成本段预览')
                         }}
                       </n-button>
                     </div>
                   </div>
                 </div>
 
-                <!-- 当前播放字幕实时提示条（轻量化，不挤占高度） -->
+                <!-- 当前播放字幕实时提示条 -->
                 <div v-if="previewTab === 'scene' && activePlayingCue" class="vp-live-cue-bar">
                   <span class="vp-live-cue-time">{{ formatCueRange(activePlayingCue) }}</span>
                   <span class="vp-live-cue-text">{{ activePlayingCue.text }}</span>
                 </div>
 
-                <!-- 紧凑单行质检诊断条（借鉴 Bolt.new / Open Canvas：默认折叠不占屏，支持勾选修复或一键忽略） -->
+                <!-- 预览补渲提示与质检诊断条 -->
                 <div v-if="previewTab !== 'full' && activeScenePreviewWarning" id="video-preview-warning-box" class="vp-qc-warn-box vp-warn-recoverable">
                   <div>
-                    <strong>成果已保留（预览片待补渲）：</strong>
+                    <strong>预览待补渲：</strong>
                     <span>{{ activeScenePreviewWarning }}</span>
                   </div>
                   <div class="vp-recovery-actions">
                     <n-button id="video-warn-rerender-30-btn" size="tiny" type="primary" secondary :loading="busyAction === 'preview_only'" :disabled="busy" @click="runPreviewSceneOnly(30)">
-                      0 Token 重渲 30fps
+                      重新渲染预览
                     </n-button>
                     <n-button size="tiny" secondary :loading="busyAction === 'preview_only'" :disabled="busy" @click="runPreviewSceneOnly(15)">
-                      极速 15fps 预览
+                      快速预览
                     </n-button>
                     <n-button size="tiny" secondary :loading="busyAction === 'scene_code'" :disabled="busy" @click="runOptimizeScenePerformance">
-                      让 AI 精简绘制
+                      精简绘制
                     </n-button>
                     <n-button v-if="previewTab === 'scene' && hasContactSheet" size="tiny" tertiary @click="previewTab = 'sheet'">
-                      看 6 帧抽查
+                      6 帧抽查
                     </n-button>
                   </div>
                 </div>
@@ -1002,18 +1038,18 @@
                 </div>
                 <div v-if="activeScenePreviewWarning" id="video-preview-warning-box-sheet" class="vp-qc-warn-box vp-warn-recoverable">
                   <div>
-                    <strong>成果已保留（预览片待补渲）：</strong>
+                    <strong>预览待补渲：</strong>
                     <span>{{ activeScenePreviewWarning }}</span>
                   </div>
                   <div class="vp-recovery-actions">
                     <n-button id="video-warn-rerender-30-btn" size="tiny" type="primary" secondary :loading="busyAction === 'preview_only'" :disabled="busy" @click="runPreviewSceneOnly(30)">
-                      0 Token 重渲 30fps
+                      重新渲染预览
                     </n-button>
                     <n-button size="tiny" secondary :loading="busyAction === 'preview_only'" :disabled="busy" @click="runPreviewSceneOnly(15)">
-                      极速 15fps 预览
+                      快速预览
                     </n-button>
                     <n-button size="tiny" secondary :loading="busyAction === 'scene_code'" :disabled="busy" @click="runOptimizeScenePerformance">
-                      让 AI 精简绘制
+                      精简绘制
                     </n-button>
                   </div>
                 </div>
@@ -1059,15 +1095,14 @@
                 >
                   版本 v{{ activeScene.codeVersion || 1 }}<template v-if="activeScene.codeHistory?.length"> ({{ activeScene.codeHistory.length }})</template> {{ versionHistoryOpen ? '▴' : '▾' }}
                 </n-button>
-                <n-button text size="tiny" type="primary" :disabled="busy" @click="openStyleModal">导入风格</n-button>
+                <n-button text size="tiny" type="primary" :disabled="busy" @click="openStyleModal">自定义风格</n-button>
               </div>
             </div>
 
-            <!-- Git 式可视化版本历史（支持点击直接预览视频、无损设为当前版、删除不需要的版本） -->
+            <!-- 版本历史 -->
             <div v-if="activeScene?.codeContent && versionHistoryOpen" id="video-version-history-panel" class="vp-version-panel">
               <div class="vp-version-panel-head">
-                <strong>本段版本线与微调记忆</strong>
-                <span class="vp-version-mem-hint">点击任意版本即可在左侧直接预览视频</span>
+                <strong>版本历史</strong>
               </div>
               <div class="vp-version-list">
                 <div
@@ -1142,19 +1177,18 @@
                   <div class="vp-version-desc">{{ ver.instruction || '初版生成' }}</div>
                 </div>
                 <div v-if="!(activeScene.codeHistory?.length)" class="vp-version-empty">
-                  暂无历史版本，下次微调后将自动归档当前版本（最多保留 8 版）。
+                  暂无历史版本
                 </div>
               </div>
             </div>
 
-            <!-- 右栏 Tab 1：画面微调（勾选片段原地展开 + 吸底公共指令与提交栏） -->
+            <!-- 右栏 Tab 1：画面微调 -->
             <div v-if="activeScene && inspectorTab === 'tweak'" class="vp-tweak-pane">
               <div class="vp-tweak-scroll">
                 <template v-if="sceneEdit.subtitles.length">
-                  <div class="vp-tweak-bar">
-                    <span class="vp-tweak-hint">勾选要修改的时段（可多选，点时间可跳转预览）</span>
+                  <div v-if="activeScene?.codeContent" class="vp-tweak-bar">
+                    <span class="vp-tweak-hint">分句时间轴</span>
                     <n-button
-                      v-if="activeScene?.codeContent"
                       text
                       size="tiny"
                       type="primary"
@@ -1220,7 +1254,7 @@
                           :autosize="{ minRows: 1, maxRows: 3 }"
                           size="small"
                           :disabled="busy"
-                          :placeholder="`针对 ${formatCueRange(sub)} 怎么改？（留空则使用底部公共指令）`"
+                          placeholder="输入这一段的修改要求"
                         />
                       </div>
                     </div>
@@ -1229,7 +1263,6 @@
 
                 <!-- 兼容无多句字幕的 9:16 旧项目 -->
                 <div v-else class="vp-legacy-narration">
-                  <div class="vp-tweak-hint">当前片段文案（切到「分镜剧本」可编辑）</div>
                   <p class="vp-legacy-narration-text">{{ sceneEdit.narration || '暂无文案' }}</p>
                 </div>
               </div>
@@ -1381,15 +1414,15 @@
           <button type="button" class="vp-icon-close" aria-label="关闭错误提示" @click="clearErrorState">×</button>
         </div>
         <div class="vp-settings-grid" :class="{ 'single-col': !(activeProject && isLandscapeCinema) }">
-          <!-- 左栏：模型、VLM、画风与项目维护 -->
+          <!-- 左栏：模型、审片、画风与项目维护 -->
           <div class="vp-settings-col">
             <div class="vp-field">
-              <label>主生成模型（分镜与代码）</label>
+              <label>主生成模型</label>
               <ModelSelector id="video-model-selector" :wb="wb" />
             </div>
 
             <div class="vp-field">
-              <label>审片视觉模型 VLM（可选）</label>
+              <label>看图审片模型（可选）</label>
               <n-select
                 id="video-vlm-selector"
                 v-model:value="selectedVlmKey"
@@ -1397,15 +1430,15 @@
                 :options="vlmSelectOptions"
                 :consistent-menu-width="false"
                 :disabled="busy"
-                placeholder="审片模型(可选)"
+                placeholder="关闭"
               />
             </div>
 
             <div v-if="activeProject" class="vp-field">
               <div class="vp-field-head">
-                <label>当前画风</label>
+                <label>视觉风格</label>
                 <n-button text size="tiny" type="primary" :disabled="busy" @click="settingsDrawerOpen = false; openStyleModal()">
-                  + 导入自定义风格
+                  + 自定义风格
                 </n-button>
               </div>
               <n-select
@@ -1508,8 +1541,7 @@
 
             <div v-if="propSyncUnlinkedScenes.length" class="vp-prop-unlinked-box">
               <div class="vp-budget-note">
-                已自动 0 Token 刷新已接入段落；以下 {{ propSyncUnlinkedScenes.length }} 个旧段落尚未调用 <code>lib.props</code>：
-                {{ propSyncUnlinkedScenes.map((s) => `第 ${s.sceneOrder} 段`).join('、') }}
+                待同步段落：{{ propSyncUnlinkedScenes.map((s) => `第 ${s.sceneOrder} 段`).join('、') }}
               </div>
               <n-button
                 size="tiny"
@@ -1519,7 +1551,7 @@
                 :disabled="busy"
                 @click="settingsDrawerOpen = false; runSyncPropsToScenes()"
               >
-                一键接入新道具并重绘这些旧段落
+                同步这些段落
               </n-button>
             </div>
           </div>
@@ -1527,11 +1559,11 @@
       </div>
     </n-modal>
 
-    <!-- VLM 看图精修弹窗（每次点击均稳定弹出，可预览 6 帧审片图、切换 VLM 并填写精修重点；n-modal 内层根元素不加 v-if） -->
+    <!-- AI 看图精修弹窗（n-modal 内层根元素不加 v-if） -->
     <n-modal :show="vlmRefineModalOpen" :mask-closable="true" :close-on-esc="true" @update:show="v => { vlmRefineModalOpen = v; }">
       <div id="video-vlm-refine-modal" class="vp-modal-card vp-vlm-modal">
         <div class="vp-modal-head">
-          <h3>VLM 看图精修{{ activeScene ? ` · 第 ${activeScene.sceneOrder} 段` : '' }}</h3>
+          <h3>AI 看图精修{{ activeScene ? ` · 第 ${activeScene.sceneOrder} 段` : '' }}</h3>
           <button type="button" class="vp-icon-close" aria-label="关闭看图精修弹窗" @click="vlmRefineModalOpen = false">×</button>
         </div>
         <div class="vp-modal-body">
@@ -1542,7 +1574,7 @@
             />
           </div>
           <div class="vp-field">
-            <label>审片视觉模型 VLM</label>
+            <label>看图模型</label>
             <n-select
               id="video-vlm-modal-selector"
               v-model:value="selectedVlmKey"
@@ -1550,12 +1582,11 @@
               :options="vlmSelectOptions"
               :consistent-menu-width="false"
               :disabled="busy"
-              placeholder="请选择多模态视觉模型（VLM）"
+              placeholder="选择支持看图的模型"
             />
-            <span v-if="!selectedVlmKey" class="vp-budget-note">请先选择一个支持看图的多模态视觉模型，再开始看图精修。</span>
           </div>
           <div class="vp-field">
-            <label>重点精修意见（可选）</label>
+            <label>修改重点（可选）</label>
             <n-input
               id="video-vlm-focus-input"
               v-model:value="vlmRefineFocusInput"
@@ -1563,7 +1594,7 @@
               :autosize="{ minRows: 2, maxRows: 4 }"
               size="small"
               :disabled="busy"
-              placeholder="可选：告诉视觉模型重点修哪里（如「磁针颜色更深、碗体居中不要压底部字幕」）；留空则由 VLM 自动看图全面诊断并精修。"
+              placeholder="告诉 AI 重点调整哪里，留空则自动诊断"
             />
           </div>
           <div class="vp-vlm-modal-footer">
@@ -1576,36 +1607,34 @@
               :disabled="busy || !selectedVlmKey"
               @click="submitVlmRefineFromModal"
             >
-              开始 VLM 看图精修
+              开始精修
             </n-button>
           </div>
         </div>
       </div>
     </n-modal>
 
-    <!-- 本片专属道具 2×2 定妆照弹窗（n-modal 内层根元素不加 v-if） -->
+    <!-- 本片专属道具定妆照弹窗（n-modal 内层根元素不加 v-if） -->
     <n-modal :show="propSheetModalOpen" :mask-closable="true" :close-on-esc="true" @update:show="v => { propSheetModalOpen = v; }">
       <div id="video-props-modal" class="vp-modal-card vp-modal-wide">
         <div class="vp-modal-head">
-          <h3>本片专属可动道具 · 定妆抽查</h3>
+          <h3>本片专属道具</h3>
           <n-button size="tiny" quaternary @click="propSheetModalOpen = false">关闭</n-button>
         </div>
         <div class="vp-modal-body">
           <div v-if="activePropLibrary.sheetUrl" class="vp-prop-sheet-wrap">
-            <img :src="activePropLibrary.sheetUrl" alt="本片专属道具 2×2 定妆图" class="vp-prop-sheet-img" />
+            <img :src="activePropLibrary.sheetUrl" alt="本片专属道具定妆图" class="vp-prop-sheet-img" />
           </div>
-          <div v-else class="vp-version-empty">暂未生成道具定妆图，可点击下方按钮立即生成。</div>
+          <div v-else class="vp-version-empty">暂无道具定妆图</div>
           <div v-if="activePropLibrary.manifest.length" class="vp-prop-manifest-list">
             <div v-for="p in activePropLibrary.manifest" :key="p.name" class="vp-prop-manifest-item">
               <strong>{{ p.label || p.name }}</strong>
-              <code>lib.props.{{ p.name }}</code>
-              <span>参数：{{ p.params || 'progress, active' }}</span>
             </div>
           </div>
           <n-input
             v-model:value="propInstruction"
             size="small"
-            placeholder="对某个道具不满意？输入精修要求，如「把双手改成清晰五指轮廓、微波炉居中放正」"
+            placeholder="输入道具调整意见（可选）"
             :disabled="busy"
           />
           <div class="vp-btn-row">
@@ -1616,21 +1645,20 @@
               :disabled="busy"
               @click="runRegenerateProjectProps"
             >
-              按意见重新精绘道具库
+              重新绘制道具
             </n-button>
-            <span class="vp-budget-note">重绘后将自动 0 Token 刷新已接入道具的段落视频，未接入的旧段落支持一键同步。</span>
           </div>
         </div>
       </div>
     </n-modal>
 
-    <!-- 风格导入与 5 秒试妆弹窗（n-modal 内层根元素不加 v-if） -->
+    <!-- 自定义风格弹窗（n-modal 内层根元素不加 v-if） -->
     <n-modal :show="styleModalOpen" :mask-closable="true" :close-on-esc="true" @update:show="v => { styleModalOpen = v; }">
       <div class="vp-modal-card">
         <div class="vp-modal-head">
-          <h3>导入风格</h3>
+          <h3>自定义风格</h3>
           <div class="vp-modal-head-ops">
-            <n-button size="tiny" secondary :disabled="busy" @click="triggerStyleFileUpload">上传 .md 文件</n-button>
+            <n-button size="tiny" secondary :disabled="busy" @click="triggerStyleFileUpload">导入文档</n-button>
             <button type="button" class="vp-icon-close" @click="styleModalOpen = false">×</button>
           </div>
         </div>
@@ -1638,16 +1666,16 @@
         <div class="vp-modal-body">
           <div class="vp-field">
             <label>风格名称</label>
-            <n-input v-model:value="styleImportForm.name" maxlength="40" placeholder="输入风格名称" />
+            <n-input v-model:value="styleImportForm.name" maxlength="40" placeholder="如：任天堂清新红白风" />
           </div>
           <div class="vp-field">
-            <label>风格文档或描述</label>
+            <label>画风描述</label>
             <n-input
               v-model:value="styleImportForm.rawInput"
               type="textarea"
-              :autosize="{ minRows: 5, maxRows: 8 }"
+              :autosize="{ minRows: 4, maxRows: 8 }"
               maxlength="12000"
-              placeholder="粘贴 lemo-opuscar / vibe-knowledge 的 STYLE.md（最高 12000 字）或描述配色与氛围"
+              placeholder="用一句话描述想要的配色、字体或氛围（也可点右上角导入风格文档）"
             />
           </div>
 
@@ -1659,7 +1687,7 @@
               :disabled="busy || !styleImportForm.rawInput.trim()"
               @click="runImportStyle"
             >
-              编译风格
+              生成风格
             </n-button>
             <n-button
               v-if="importedStyle"
@@ -1669,7 +1697,7 @@
               :disabled="busy"
               @click="runPreviewImportedStyle"
             >
-              5 秒试妆
+              预览 5 秒
             </n-button>
             <n-button v-if="importedStyle" size="small" type="primary" ghost @click="useImportedStyle">
               选用
@@ -1766,12 +1794,14 @@ const styleFileInputRef = ref(null);
 
 const useKnowledgeBase = ref(false);
 const createForm = reactive({
-  contentTrack: 'business_data',
+  contentTrack: 'auto',
+  visualMode: 'auto',
+  directionNote: '',
   topic: '',
   referenceText: '',
   styleId: '',
   audioMode: 'cinema_sfx',
-  burnSubtitles: true,
+  burnSubtitles: false,
   bgmId: '',
   bgmBpm: 120,
   bgmBeatOffsetMs: 0,
@@ -1812,26 +1842,48 @@ const importedAdaptNotes = ref([]);
 const stylePreviewResult = reactive({ previewFrameUrl: '', previewClipUrl: '' });
 
 const audioModeOptions = [
-  { label: '纯无旁白电影拟音（默认）', value: 'cinema_sfx' },
-  { label: '纯音乐 BPM 踩点', value: 'beat_sync' },
-  { label: 'AI 口播旁白', value: 'narrated' },
+  { label: '仅画面音效', value: 'cinema_sfx' },
+  { label: '节奏配乐', value: 'beat_sync' },
+  { label: '纯静音', value: 'silent' },
 ];
-const contentTrackOptions = [
-  { label: '商业与数据对比', value: 'business_data', desc: '大数字 · 瀑布拆解 · 对比卡', placeholder: '如：9.9 元咖啡到底怎么赚钱？' },
-  { label: '技术与原理拆解', value: 'tech_architecture', desc: '架构流 · 数据包 · 延迟曲线', placeholder: '如：Redis 缓存击穿是怎么发生的？' },
-  { label: '思维模型与干货', value: 'thinking_cards', desc: '大字排版 · 编号清单 · 对照', placeholder: '如：费曼学习法三步走' },
+const segmentVisualModeOptions = [
+  { label: '动态仿真舞台', value: 'simulation_stage' },
+  { label: '手绘白板笔迹', value: 'whiteboard_sketch' },
+  { label: '全屏大字快剪', value: 'kinetic_typo' },
+  { label: '无框信息图', value: 'editorial_infographic' },
 ];
-const activeTrackPlaceholder = computed(() => (
-  contentTrackOptions.find((o) => o.value === createForm.contentTrack)?.placeholder || '输入视频选题'
-));
-const activeProjectTrackLabel = computed(() => {
-  const tr = String(activeProject.value?.factBundle?.contentTrack || 'business_data').toLowerCase();
-  return contentTrackOptions.find((o) => o.value === tr)?.label || '商业与数据对比';
-});
-const worldPresetOptions = [
-  { label: '深空金融终端风（默认）', value: 'nocturne' },
-  { label: '经济学人暖纸杂志风', value: 'fable' },
+const visualModeOptions = [
+  { label: 'AI 自动混搭', value: 'auto' },
+  { label: '动态仿真', value: 'simulation_stage' },
+  { label: '手绘白板', value: 'whiteboard_sketch' },
+  { label: '大字快剪', value: 'kinetic_typo' },
+  { label: '无框信息图', value: 'editorial_infographic' },
 ];
+
+function getStyleSwatchBg(st) {
+  const stops = Array.isArray(st?.meta?.bgStops) && st.meta.bgStops.length >= 2
+    ? st.meta.bgStops
+    : ['#0B1221', '#162238'];
+  return {
+    background: `linear-gradient(135deg, ${stops[0]} 0%, ${stops[1]} 100%)`,
+  };
+}
+
+function getStyleSwatchCard(st) {
+  return {
+    background: st?.meta?.surface || 'rgba(30, 41, 59, 0.85)',
+    borderColor: st?.meta?.surfaceBorder || 'rgba(148, 163, 184, 0.25)',
+    borderRadius: st?.meta?.cardRadius === '8px' ? '3px' : '5px',
+  };
+}
+
+function getStyleSwatchInk(st) {
+  return { background: st?.meta?.textPrimary || '#F8FAFC' };
+}
+
+function getStyleSwatchAccent(st) {
+  return { background: st?.meta?.accent || '#F59E0B' };
+}
 const beatCountOptions = [
   { label: '4 拍', value: 4 },
   { label: '6 拍', value: 6 },
@@ -1897,7 +1949,7 @@ const hasContactSheet = computed(() =>
 );
 
 const vlmSelectOptions = computed(() => {
-  const base = [{ label: '审片 VLM：关闭（人工看拼图）', value: '' }];
+  const base = [{ label: '关闭', value: '' }];
   const list = props.wb.connectionData?.value?.providers;
   if (!Array.isArray(list)) return base;
   const groups = list
@@ -1955,8 +2007,8 @@ const errorRecoveryActions = computed(() => {
     actions.push({ key: 'open_ai_settings', label: '去系统设置调整预算', primary: true });
   }
   if (isRenderTimeout && hasCode) {
-    actions.push({ key: 'optimize_perf', label: '让 AI 精简绘制开销', primary: true });
-    actions.push({ key: 'preview_15fps', label: '0 Token 极速 15fps 预览', primary: false });
+    actions.push({ key: 'optimize_perf', label: '精简绘制开销', primary: true });
+    actions.push({ key: 'preview_15fps', label: '快速预览 (15fps)', primary: false });
   }
   if (isCodeOrPatchFail && activeScene.value) {
     actions.push({ key: 'full_rewrite', label: '改用整段重写', primary: true });
@@ -2064,6 +2116,30 @@ function selectVersionForPreview(idx) {
   }
 }
 
+function formatPlainQcText(issueOrMsg) {
+  if (issueOrMsg && typeof issueOrMsg === 'object' && String(issueOrMsg.userMessage || '').trim()) {
+    return String(issueOrMsg.userMessage).trim();
+  }
+  const raw = typeof issueOrMsg === 'string' ? issueOrMsg : String(issueOrMsg?.message || '');
+  if (!raw.trim()) return '';
+  let text = raw.trim();
+  let timePrefix = '';
+  const tm = text.match(/^t=(\d+(?:\.\d+)?)s\s*/i);
+  if (tm) {
+    timePrefix = `第 ${Number(tm[1]).toFixed(1)} 秒：`;
+    text = text.slice(tm[0].length);
+  }
+  text = text
+    .replace(/\s*\((?:bottom|box|top|left|right)=[^)]*\)/gi, '')
+    .replace(/；检测到[\s\S]*$/g, '')
+    .replace(/文字「([^」]+)」侵入底部字幕带/, '文字「$1」位置偏低，可能会被底部字幕挡住')
+    .replace(/文字「([^」]+)」超出画面安全区/, '文字「$1」贴近或超出画面边缘，建议往里收一点')
+    .replace(/文字「([^」]+)」与「([^」]+)」发生重叠/, '「$1」与「$2」两段文字有重叠')
+    .replace(/\s*\b(SUBTITLE_BAND_POLLUTION|SAFE_AREA_OVERFLOW|TEXT_OVERLAP|CSS_SYNTAX_ERROR|SUBTITLE_MISSING|FREEZE_FRAME)\b\s*/g, ' ')
+    .trim();
+  return `${timePrefix}${text}`;
+}
+
 const activeQcDiagItems = computed(() => {
   const qc = activeScene.value?.qcReport;
   if (!qc || typeof qc !== 'object') return [];
@@ -2077,8 +2153,65 @@ const activeQcDiagItems = computed(() => {
   };
   const l1 = qc.level1 || qc;
   if (Array.isArray(l1?.issues)) {
+    const groupedSubBand = new Map();
+    const pendingOrder = [];
     l1.issues.forEach((it, idx) => {
-      if (it?.message) pushUnique(`l1-${idx}`, '画面质检', 'l1', it.message, it.message);
+      const rawMsg = String(it?.message || '').trim();
+      const fixMsg = String(it?.fixHint || rawMsg).trim();
+      if (!rawMsg && !it?.userMessage) return;
+      // Merge legacy fragmented same-row SUBTITLE_BAND_POLLUTION items into one plain-Chinese entry
+      const isSubBand = it?.code === 'SUBTITLE_BAND_POLLUTION' || rawMsg.includes('侵入底部字幕带');
+      const box0 = Array.isArray(it?.boxes) && it.boxes[0] ? it.boxes[0] : null;
+      const tMatch = rawMsg.match(/^t=(\d+(?:\.\d+)?)s/i);
+      const fragMatch = rawMsg.match(/文字「([^」]+)」/);
+      if (isSubBand && !it?.userMessage && box0 && tMatch && fragMatch) {
+        const yBucket = Math.round(Number(box0.y || 0) / 14);
+        const gKey = `${tMatch[1]}::${yBucket}`;
+        if (!groupedSubBand.has(gKey)) {
+          const entry = {
+            kind: 'sub_group',
+            id: `l1-sub-${idx}`,
+            timeSec: Number(tMatch[1]),
+            fragments: [],
+            fixes: [],
+          };
+          groupedSubBand.set(gKey, entry);
+          pendingOrder.push(entry);
+        }
+        const entry = groupedSubBand.get(gKey);
+        entry.fragments.push({ x: Number(box0.x || 0), text: fragMatch[1] });
+        if (fixMsg) entry.fixes.push(fixMsg);
+      } else {
+        pendingOrder.push({
+          kind: 'single',
+          id: `l1-${idx}`,
+          text: formatPlainQcText(it),
+          fix: fixMsg,
+        });
+      }
+    });
+    pendingOrder.forEach((entry) => {
+      if (entry.kind === 'sub_group') {
+        entry.fragments.sort((a, b) => a.x - b.x);
+        const merged = entry.fragments.map((f) => f.text).join('').slice(0, 48);
+        pushUnique(
+          entry.id,
+          '画面质检',
+          'l1',
+          `第 ${entry.timeSec.toFixed(1)} 秒：文字「${merged}」位置偏低，可能会被底部字幕挡住`,
+          entry.fixes.join('\n'),
+        );
+      } else {
+        pushUnique(entry.id, '画面质检', 'l1', entry.text, entry.fix);
+      }
+    });
+  }
+  if (Array.isArray(l1?.warnings)) {
+    l1.warnings.forEach((w, idx) => {
+      const rawMsg = String(w?.message || '').trim();
+      const fixMsg = String(w?.fixHint || rawMsg).trim();
+      if (!rawMsg && !w?.userMessage) return;
+      pushUnique(`l1-warn-${idx}`, '构图建议', 'l1', formatPlainQcText(w), fixMsg);
     });
   }
   const vlm = qc.level2Vlm;
@@ -2087,12 +2220,12 @@ const activeQcDiagItems = computed(() => {
     if (defects.length > 0) {
       defects.slice(0, 5).forEach((d, idx) => {
         const frameTag = d.frame ? `帧${String(d.frame).replace(/^帧/, '')}` : `建议${idx + 1}`;
-        const summary = String(d.issue || d.fixInstruction || '').trim();
+        const summary = formatPlainQcText(String(d.issue || d.fixInstruction || '').trim());
         const fix = String(d.fixInstruction || d.issue || '').trim();
         pushUnique(`vlm-${idx}`, frameTag, 'vlm', summary, `[${frameTag}] ${summary}${fix && fix !== summary ? ` -> ${fix}` : ''}`);
       });
     } else if (vlm.feedback) {
-      pushUnique('vlm-fb', '视觉审片', 'vlm', vlm.feedback, vlm.feedback);
+      pushUnique('vlm-fb', '视觉审片', 'vlm', formatPlainQcText(vlm.feedback), vlm.feedback);
     }
   }
   return items;
@@ -2166,13 +2299,13 @@ const projectSelectOptions = computed(() =>
   projects.value.map((p) => ({ label: `${p.aspectRatio === '9:16' ? '[9:16] ' : ''}${p.title || p.topic}`, value: p.id }))
 );
 const styleSelectOptions = computed(() => [
-  { label: '无（按世界观自动）', value: '' },
+  { label: 'AI 自动匹配', value: '' },
   ...styles.value.map((s) => ({ label: s.name, value: s.id })),
 ]);
-const bgmSelectOptions = computed(() => [
-  { label: '无（自动微弱空间底噪）', value: '' },
-  ...bgmTracks.value.map((b) => ({ label: `${b.name} (${b.bpm} BPM)`, value: b.id })),
-]);
+const bgmSelectOptions = computed(() => {
+  const list = bgmTracks.value.map((b) => ({ label: `${b.name} (${b.bpm} BPM)`, value: b.id }));
+  return list.length ? list : [{ label: '极简鼓点 · 科技律动 (120 BPM)', value: 'pulse-minimal-120' }];
+});
 const voiceSelectOptions = computed(() =>
   voices.value.map((v) => ({ label: v.label || v.id, value: v.id }))
 );
@@ -2183,8 +2316,10 @@ const allScenesHavePreview = computed(() =>
   scenes.value.length > 0 && scenes.value.every((s) => Boolean(s.previewClipUrl || s.renderedClipUrl))
 );
 const exportDropdownOptions = computed(() => [
-  { label: '导出 1080p 60fps MP4（默认）', key: 'export_60' },
-  { label: '导出 1080p 30fps MP4（极速）', key: 'export_30' },
+  { label: '导出 1080p 60fps MP4', key: 'export_60' },
+  { label: '导出 1080p 30fps MP4', key: 'export_30' },
+  { label: '导出纯静音 MP4', key: 'export_silent_30' },
+  { label: '导出无字幕纯静音 MP4', key: 'export_silent_nosub_30' },
   { type: 'divider', key: 'd1' },
   { label: '下载成片 MP4', key: 'download_mp4', disabled: !activeProject.value?.outputVideoUrl },
   { label: '下载字幕 SRT', key: 'download_srt', disabled: !activeProject.value?.outputSrtUrl },
@@ -2265,8 +2400,8 @@ const activePlayingCue = computed(() =>
 
 const commonInstructionPlaceholder = computed(() =>
   selectedCueItems.value.length > 0
-    ? '公共微调指令（可选）：如「选中的这几段镜头都放慢一点、主体放大 1.3 倍」'
-    : '整段通用微调指令：如「整体色调更暖一点、镜头推近更柔和」'
+    ? '输入选中片段的统一修改要求（可选）'
+    : '输入本段画面修改要求'
 );
 
 const composedEditInstruction = computed(() => {
@@ -2334,6 +2469,7 @@ function syncConceptsFromProject(proj) {
   const list = Array.isArray(proj.conceptMetaphors) ? proj.conceptMetaphors : [];
   conceptMetaphorsDraft.value = list.map((m) => ({
     concept: m.concept || '',
+    visualMode: segmentVisualModeOptions.some((o) => o.value === m.visualMode) ? m.visualMode : 'simulation_stage',
     everydayMetaphor: m.everydayMetaphor || '',
     visualAnchor: m.visualAnchor || '',
     whyItClicks: m.whyItClicks || '',
@@ -2414,19 +2550,19 @@ function formatSceneStatus(st) {
 async function bootstrapVideoStudio() {
   if (props.wb.authRequired?.value) return;
   try {
-    const [stRes, bgmRes, projRes, voiceRes, activeRes] = await Promise.all([
+    const [stRes, bgmRes, projRes, activeRes] = await Promise.all([
       props.wb.request('/api/video/styles').catch(() => ({ styles: [], knowledgeSourceCount: 0 })),
       props.wb.request('/api/video/bgm').catch(() => ({ tracks: [] })),
       props.wb.request('/api/video/projects').catch(() => ({ projects: [], knowledgeSourceCount: 0 })),
-      props.wb.request('/api/tts/voices').catch(() => ({ voices: [] })),
       props.wb.request('/api/video/jobs/active').catch(() => ({ activeJob: null })),
     ]);
     styles.value = stRes.styles || [];
     knowledgeSourceCount.value = Number(stRes.knowledgeSourceCount ?? projRes.knowledgeSourceCount ?? 0);
     bgmTracks.value = bgmRes.tracks || [];
     projects.value = projRes.projects || [];
-    if (Array.isArray(voiceRes.voices) && voiceRes.voices.length) {
-      voices.value = voiceRes.voices;
+    if (createForm.audioMode === 'beat_sync' && !createForm.bgmId && bgmTracks.value.length) {
+      createForm.bgmId = bgmTracks.value[0].id;
+      onBgmChange(createForm.bgmId);
     }
     if (activeRes?.activeJob?.id) {
       void resumeRecoveredVideoJob(activeRes.activeJob, { focusTarget: false });
@@ -2488,6 +2624,18 @@ function onImportArticle(itemId) {
   if (!item) return;
   createForm.topic = item.title || '';
   createForm.referenceText = (item.body || '').slice(0, 2000);
+}
+
+function onAudioModeChange(mode) {
+  createForm.audioMode = mode;
+  if (mode === 'beat_sync') {
+    if (!createForm.bgmId) {
+      createForm.bgmId = bgmTracks.value[0]?.id || 'pulse-minimal-120';
+    }
+    onBgmChange(createForm.bgmId);
+  } else {
+    createForm.bgmId = '';
+  }
 }
 
 function onBgmChange(id) {
@@ -2589,7 +2737,14 @@ function openFullPreviewTab() {
 }
 
 function addMetaphor() {
-  conceptMetaphorsDraft.value.push({ concept: '', everydayMetaphor: '', visualAnchor: '', whyItClicks: '', locked: false });
+  conceptMetaphorsDraft.value.push({
+    concept: '',
+    visualMode: createForm.visualMode !== 'auto' ? createForm.visualMode : 'simulation_stage',
+    everydayMetaphor: '',
+    visualAnchor: '',
+    whyItClicks: '',
+    locked: false,
+  });
 }
 
 function removeMetaphor(idx) {
@@ -2629,6 +2784,7 @@ async function loadProjectDetail(projectId, { preserveError = false, targetScene
 
 async function createBaseProject() {
   const knowledgeMode = useKnowledgeBase.value ? 'KB' : 'NONE';
+  const directionHint = createForm.directionNote.trim();
   const created = await props.wb.request('/api/video/projects', {
     method: 'POST',
     body: {
@@ -2641,9 +2797,11 @@ async function createBaseProject() {
       burnSubtitles: createForm.audioMode === 'narrated' ? createForm.burnSubtitles : false,
       targetFps: exportFps.value,
       aspectRatio: '16:9',
-      contentTrack: createForm.contentTrack,
+      contentTrack: 'auto',
+      visualMode: createForm.visualMode,
+      directionHint,
       worldPreset: 'nocturne',
-      bgmId: createForm.bgmId || '',
+      bgmId: createForm.audioMode === 'beat_sync' ? (createForm.bgmId || '') : '',
       bgmBpm: createForm.bgmBpm,
       bgmBeatOffsetMs: createForm.bgmBeatOffsetMs,
       voiceId: createForm.voiceId,
@@ -2666,8 +2824,8 @@ async function createAndFindConcepts() {
     scenes.value = [];
     studioStep.value = 'concepts';
 
-    const signal = beginSyncVideoProgress('正在调用模型寻找日常具象形象…', {
-      label: '视频具象概念策划',
+    const signal = beginSyncVideoProgress('正在规划分镜结构…', {
+      label: '视频结构规划',
       projectId: proj.id,
     });
     const res = await props.wb.request(`/api/video/projects/${proj.id}/concepts`, {
@@ -2682,7 +2840,7 @@ async function createAndFindConcepts() {
     syncConceptsFromProject(updated);
     scenes.value = [];
     studioStep.value = 'concepts';
-    props.wb.notify?.({ type: 'success', title: `已找到 ${conceptMetaphorsDraft.value.length} 个日常具象形象，确认后生成分镜` });
+    props.wb.notify?.({ type: 'success', title: `已规划 ${conceptMetaphorsDraft.value.length} 个段落` });
   } catch (err) {
     if (isCancelledError(err)) {
       props.wb.notify?.({ type: 'info', title: '已停止生成，项目已保留' });
@@ -2704,6 +2862,7 @@ async function runGenerateConcepts() {
       .filter((m) => Boolean(m?.locked) && (String(m.concept || '').trim() || String(m.everydayMetaphor || '').trim()))
       .map((m) => ({
         concept: String(m.concept || '').trim(),
+        visualMode: String(m.visualMode || 'simulation_stage').trim(),
         everydayMetaphor: String(m.everydayMetaphor || '').trim(),
         visualAnchor: String(m.visualAnchor || '').trim(),
         whyItClicks: String(m.whyItClicks || '').trim(),
@@ -2711,10 +2870,10 @@ async function runGenerateConcepts() {
     const hint = conceptsDirectionHint.value.trim();
     const signal = beginSyncVideoProgress(
       lockedCards.length > 0
-        ? `正在保留 ${lockedCards.length} 张锁定卡片，为其换一套全新具象形象…`
-        : '正在避开历史方案，重新构思全新日常具象形象…',
+        ? `保留 ${lockedCards.length} 项，重新规划其余段落…`
+        : '正在重新规划分镜结构…',
       {
-        label: '视频具象概念策划',
+        label: '视频结构规划',
         projectId: activeProject.value.id,
       }
     );
@@ -2722,7 +2881,6 @@ async function runGenerateConcepts() {
       method: 'POST',
       body: {
         knowledgeMode: activeProject.value.knowledgeMode,
-        worldPreset: conceptsWorldPreset.value,
         directionHint: hint,
         lockedMetaphors: lockedCards,
       },
@@ -2733,7 +2891,7 @@ async function runGenerateConcepts() {
       syncConceptsFromProject(res.project);
     }
     conceptsDirectionHint.value = '';
-    props.wb.notify?.({ type: 'success', title: `已生成新方案 v${currentConceptVersion.value}（可随时切回旧版对比）` });
+    props.wb.notify?.({ type: 'success', title: `已生成新规划 v${currentConceptVersion.value}` });
   } catch (err) {
     if (isCancelledError(err)) {
       props.wb.notify?.({ type: 'info', title: '已停止生成，原有形象已保留' });
@@ -2784,7 +2942,7 @@ async function runSaveConcepts() {
       activeProject.value = res.project;
       syncConceptsFromProject(res.project);
     }
-    props.wb.notify?.({ type: 'success', title: '具象形象与世界观已保存' });
+    props.wb.notify?.({ type: 'success', title: '规划已保存' });
   } catch (err) {
     errorMsg.value = err.message;
   } finally {
@@ -3083,8 +3241,8 @@ async function runRegenerateSceneCode(preserveExistingCode = true, instructionOv
     props.wb.notify?.({
       type: (latestScene?.status === 'QC_WARN' || hasPreviewWarn) ? 'warning' : 'success',
       title: hasPreviewWarn
-        ? '代码与 6 帧抽查图已保留（预览片可点 0 Token 重渲）'
-        : (latestScene?.status === 'QC_WARN' ? '预览已生成（含质检告警）' : '本段预览与 6 帧拼图已生成'),
+        ? '本段已保存，可重新渲染预览'
+        : (latestScene?.status === 'QC_WARN' ? '预览已生成（含质检告警）' : '本段预览已生成'),
     });
   } catch (err) {
     if (isCancelledError(err)) {
@@ -3112,7 +3270,7 @@ async function runPreviewSceneOnly(previewFps = 30) {
   clearErrorState();
   busyAction.value = 'preview_only';
   try {
-    const signal = beginSyncVideoProgress(`正在 0 Token 重渲 ${previewFps}fps 预览片…`, {
+    const signal = beginSyncVideoProgress(`正在重新渲染 ${previewFps}fps 预览…`, {
       label: '视频预览重渲染',
       projectId: activeProject.value?.id || '',
       sceneId,
@@ -3128,7 +3286,7 @@ async function runPreviewSceneOnly(previewFps = 30) {
     }
     previewingHistoryIndex.value = null;
     previewTab.value = 'scene';
-    props.wb.notify?.({ type: 'success', title: `已 0 Token 重渲 ${previewFps}fps 预览片` });
+    props.wb.notify?.({ type: 'success', title: `已更新 ${previewFps}fps 预览` });
   } catch (err) {
     if (isCancelledError(err)) {
       props.wb.notify?.({ type: 'info', title: '已停止重渲染，原有预览已保留' });
@@ -3180,13 +3338,13 @@ async function runRegenerateProjectProps() {
     propSyncUnlinkedScenes.value = unlinked;
     propInstruction.value = '';
     if (refreshed.length > 0 && unlinked.length === 0) {
-      props.wb.notify?.({ type: 'success', title: `道具精绘完成，已自动 0 Token 刷新 ${refreshed.length} 段预览视频` });
+      props.wb.notify?.({ type: 'success', title: `道具已更新，已刷新 ${refreshed.length} 段预览` });
     } else if (refreshed.length > 0 && unlinked.length > 0) {
-      props.wb.notify?.({ type: 'success', title: `已自动刷新 ${refreshed.length} 段预览，另有 ${unlinked.length} 个旧段落可一键接入新道具` });
+      props.wb.notify?.({ type: 'success', title: `已刷新 ${refreshed.length} 段预览，另有 ${unlinked.length} 段待同步` });
     } else if (unlinked.length > 0) {
-      props.wb.notify?.({ type: 'warning', title: `道具精绘已完成，${unlinked.length} 个旧段落尚未调用 lib.props，请点上方按钮一键接入` });
+      props.wb.notify?.({ type: 'warning', title: `道具已更新，${unlinked.length} 个旧段落待同步` });
     } else {
-      props.wb.notify?.({ type: 'success', title: '本片专属可动道具已精绘并更新定妆图' });
+      props.wb.notify?.({ type: 'success', title: '道具已更新' });
     }
     if (activePropLibrary.value.sheetUrl && !refreshed.length) {
       propSheetModalOpen.value = true;
@@ -3658,6 +3816,10 @@ async function onExportMenuSelect(key) {
   } else if (key === 'export_30') {
     exportFps.value = 30;
     await runRenderProject(30);
+  } else if (key === 'export_silent_30') {
+    await runRenderProject(30, 'silent');
+  } else if (key === 'export_silent_nosub_30') {
+    await runRenderProject(30, 'silent', true);
   } else if (key === 'download_mp4') {
     triggerFileDownload(activeProject.value?.outputVideoUrl, 'ordo-video-1080p.mp4');
   } else if (key === 'download_srt') {
@@ -3679,7 +3841,7 @@ async function runSwitchProjectStyle(newStyleId) {
     });
     activeProject.value = res.project;
     scenes.value = res.scenes || scenes.value;
-    props.wb.notify?.({ type: 'success', title: '已切换风格（0 Token，当前段预览已更新）' });
+    props.wb.notify?.({ type: 'success', title: '风格已切换' });
   } catch (err) {
     errorMsg.value = err.message;
   } finally {
@@ -3687,29 +3849,50 @@ async function runSwitchProjectStyle(newStyleId) {
   }
 }
 
-async function runRenderProject(fpsOverride) {
+async function runRenderProject(fpsOverride, audioModeOverride = '', hideSubtitles = false) {
   if (!activeProject.value) return;
   const targetFps = (fpsOverride === 30 || fpsOverride === 60) ? fpsOverride : exportFps.value;
-  exportFps.value = targetFps;
+  const isSilent = audioModeOverride === 'silent';
+  const isNoSubSilent = isSilent && Boolean(hideSubtitles);
+  if (!isSilent) exportFps.value = targetFps;
   errorMsg.value = '';
   busyAction.value = 'render';
   try {
+    const reqBody = { fps: targetFps, async: true, ...buildVlmBodyFields() };
+    if (isSilent) reqBody.audioModeOverride = 'silent';
+    if (hideSubtitles) reqBody.hideSubtitles = true;
     const res = await props.wb.request(`/api/video/projects/${activeProject.value.id}/render`, {
       method: 'POST',
-      body: { fps: targetFps, async: true, ...buildVlmBodyFields() },
+      body: reqBody,
     });
     if (res.async && res.jobId) {
-      await awaitVideoJob(res.jobId, `正在导出 ${targetFps}fps MP4 成片…`, {
-        label: '视频成片导出',
-        projectId: activeProject.value.id,
-      });
+      await awaitVideoJob(
+        res.jobId,
+        isNoSubSilent
+          ? '正在导出无字幕纯静音 MP4（剪映二创）…'
+          : (isSilent ? '正在导出纯静音 MP4（剪映后期）…' : `正在导出 ${targetFps}fps MP4 成片…`),
+        {
+          label: isNoSubSilent ? '无字幕纯静音视频导出' : (isSilent ? '纯静音视频导出' : '视频成片导出'),
+          projectId: activeProject.value.id,
+        },
+      );
     }
     await loadProjectDetail(activeProject.value.id);
     previewTab.value = 'full';
     if (activeProject.value?.outputVideoUrl) {
-      triggerFileDownload(activeProject.value.outputVideoUrl, `ordo-video-1080p-${targetFps}fps.mp4`);
+      triggerFileDownload(
+        activeProject.value.outputVideoUrl,
+        isNoSubSilent
+          ? 'ordo-video-1080p-silent-nosub.mp4'
+          : (isSilent ? 'ordo-video-1080p-silent.mp4' : `ordo-video-1080p-${targetFps}fps.mp4`),
+      );
     }
-    props.wb.notify?.({ type: 'success', title: `MP4 成片已导出 (${targetFps}fps)` });
+    props.wb.notify?.({
+      type: 'success',
+      title: isNoSubSilent
+        ? '无字幕纯静音 MP4 已导出'
+        : (isSilent ? '纯静音 MP4 已导出' : `MP4 已导出 (${targetFps}fps)`),
+    });
   } catch (err) {
     if (isCancelledError(err)) {
       props.wb.notify?.({ type: 'info', title: '已停止 MP4 导出' });
@@ -3953,34 +4136,146 @@ onMounted(() => {
   flex-wrap: wrap;
 }
 .vp-select-project { width: 240px; max-width: 54vw; }
-.vp-track-grid {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 8px;
-}
-.vp-track-card {
+.vp-chip-row {
   display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 3px;
-  padding: 9px 11px;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.vp-dir-chip {
+  padding: 5px 11px;
+  border-radius: 999px;
+  border: 1px solid var(--border-subtle, rgba(15, 23, 42, 0.12));
+  background: var(--bg-surface, rgba(255, 255, 255, 0.72));
+  color: var(--text-secondary);
+  font-size: 12.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: border-color 0.15s ease, background 0.15s ease, color 0.15s ease;
+}
+.vp-dir-chip:hover:not(:disabled) {
+  border-color: var(--accent, #e11d48);
+  color: var(--text-primary);
+}
+.vp-dir-chip.active {
+  border-color: var(--accent, #e11d48);
+  background: var(--accent-soft, rgba(225, 29, 72, 0.10));
+  color: var(--accent-text, var(--accent, #e11d48));
+  font-weight: 600;
+}
+.vp-style-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  max-height: 256px;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+.vp-style-card {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 7px 9px;
   border-radius: 10px;
-  border: 1px solid var(--border-subtle);
-  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle, rgba(15, 23, 42, 0.10));
+  background: var(--bg-surface, rgba(255, 255, 255, 0.72));
   color: var(--text-primary);
   text-align: left;
   cursor: pointer;
-  transition: border-color 0.16s ease, background 0.16s ease;
+  transition: border-color 0.15s ease, background 0.15s ease, box-shadow 0.15s ease;
+  min-width: 0;
 }
-.vp-track-card strong { font-size: 13px; font-weight: 650; }
-.vp-track-card span { font-size: 11.5px; color: var(--text-muted); }
-.vp-track-card.active {
-  border-color: var(--accent-border);
-  background: var(--accent-soft);
+.vp-style-card:hover:not(:disabled) {
+  border-color: var(--accent, #e11d48);
 }
-.vp-track-card.active strong { color: var(--accent-text); }
-@media (max-width: 640px) {
-  .vp-track-grid { grid-template-columns: 1fr; }
+.vp-style-card.active {
+  border-color: var(--accent, #e11d48);
+  background: var(--accent-soft, rgba(225, 29, 72, 0.09));
+  box-shadow: 0 0 0 1px var(--accent, #e11d48) inset;
+}
+.vp-style-swatch {
+  position: relative;
+  width: 44px;
+  height: 28px;
+  border-radius: 6px;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 4px;
+  box-sizing: border-box;
+  border: 1px solid rgba(15, 23, 42, 0.12);
+  overflow: hidden;
+}
+.vp-style-swatch-auto {
+  background: linear-gradient(135deg, #0B1221 0%, #3B82F6 45%, #F59E0B 78%, #FBF8F1 100%);
+}
+.vp-swatch-auto-dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: #ffffff;
+  box-shadow: 0 0 0 2px rgba(15, 23, 42, 0.22);
+}
+.vp-swatch-card {
+  width: 100%;
+  height: 100%;
+  border: 1px solid transparent;
+  padding: 3px 4px;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 3px;
+}
+.vp-swatch-line {
+  display: block;
+  width: 72%;
+  height: 2.5px;
+  border-radius: 2px;
+  opacity: 0.9;
+}
+.vp-swatch-bar {
+  display: block;
+  width: 46%;
+  height: 3px;
+  border-radius: 2px;
+}
+.vp-style-name {
+  font-size: 12.5px;
+  font-weight: 550;
+  color: var(--text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.vp-audio-seg {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 4px;
+  padding: 3px;
+  border-radius: 10px;
+  background: rgba(148, 163, 184, 0.14);
+}
+.vp-audio-seg-btn {
+  border: none;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 12.5px;
+  font-weight: 500;
+  padding: 7px 6px;
+  border-radius: 7px;
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease, box-shadow 0.15s ease;
+  white-space: nowrap;
+}
+.vp-audio-seg-btn.active {
+  background: var(--surface-elevated, #ffffff);
+  color: var(--text-primary);
+  font-weight: 600;
+  box-shadow: 0 1px 4px rgba(15, 23, 42, 0.10);
+}
+@media (max-width: 520px) {
+  .vp-style-grid { grid-template-columns: 1fr; }
 }
 .vp-btn-meta {
   margin-left: 6px;
@@ -4236,6 +4531,7 @@ onMounted(() => {
 .vp-custom-style-list label { font-size: 12px; color: var(--text-secondary); }
 .vp-custom-style-item { display: flex; align-items: center; justify-content: space-between; padding: 6px 10px; border-radius: 8px; background: rgba(148, 163, 184, 0.08); font-size: 13px; }
 .vp-inline-switch { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--text-secondary); padding-top: 2px; }
+.vp-silent-hint { padding: 10px 12px; border-radius: 10px; font-size: 12.5px; line-height: 1.5; color: var(--text-secondary); background: rgba(56, 189, 248, 0.08); border: 1px dashed rgba(56, 189, 248, 0.38); }
 .vp-side-foot { margin-top: 8px; display: flex; flex-direction: column; gap: 6px; }
 
 .vp-studio-shell {
@@ -4459,6 +4755,15 @@ onMounted(() => {
 }
 .vp-video-el { width: 100%; height: 100%; object-fit: contain; background: #000; }
 .vp-stage-empty { display: flex; align-items: center; justify-content: center; }
+
+.vp-quality-note {
+  width: 100%;
+  text-align: right;
+  font-size: 12px;
+  color: var(--text-tertiary, #64748b);
+  margin-top: -2px;
+  padding: 0 2px;
+}
 
 .vp-live-cue-bar {
   width: 100%;

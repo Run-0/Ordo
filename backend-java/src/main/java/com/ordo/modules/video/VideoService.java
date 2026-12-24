@@ -53,10 +53,33 @@ public class VideoService {
 
     private static final Logger log = LoggerFactory.getLogger(VideoService.class);
     private static final Set<String> VALID_KNOWLEDGE_MODES = Set.of("NONE", "KB");
-    private static final Set<String> VALID_AUDIO_MODES = Set.of("cinema_sfx", "beat_sync", "narrated");
+    private static final Set<String> VALID_AUDIO_MODES = Set.of("beat_sync", "cinema_sfx", "silent", "narrated");
     private static final Set<String> VALID_ASPECT_RATIOS = Set.of("16:9", "9:16");
     private static final Set<String> VALID_WORLD_PRESETS = Set.of("nocturne", "fable");
-    private static final Set<String> VALID_CONTENT_TRACKS = Set.of("business_data", "tech_architecture", "thinking_cards");
+    private static final Set<String> VALID_CONTENT_TRACKS = Set.of("auto", "business_data", "tech_architecture", "thinking_cards");
+    private static final Set<String> VALID_VISUAL_MODES = Set.of(
+            "auto",
+            "simulation_stage",
+            "whiteboard_sketch",
+            "kinetic_typo",
+            "editorial_infographic"
+    );
+
+    private static String resolveVisualMode(Map<String, Object> body, Map<String, Object> project) {
+        if (body != null && body.get("visualMode") != null) {
+            String candidate = stringVal(body.get("visualMode")).trim().toLowerCase();
+            if (VALID_VISUAL_MODES.contains(candidate)) {
+                return candidate;
+            }
+        }
+        if (project != null && project.get("factBundle") instanceof Map<?, ?> fb) {
+            String stored = stringVal(fb.get("visualMode")).trim().toLowerCase();
+            if (VALID_VISUAL_MODES.contains(stored)) {
+                return stored;
+            }
+        }
+        return "auto";
+    }
 
     private static String resolveContentTrack(Map<String, Object> body, Map<String, Object> project) {
         if (body != null && body.get("contentTrack") != null) {
@@ -71,7 +94,47 @@ public class VideoService {
                 return stored;
             }
         }
-        return "business_data";
+        return "auto";
+    }
+
+    @SuppressWarnings("unchecked")
+    private static String inferWorldPresetFromStyle(Map<String, Object> style, String fallback) {
+        if (style != null && style.get("meta") instanceof Map<?, ?> meta) {
+            String tone = stringVal(meta.get("tone")).trim().toLowerCase();
+            if ("light".equals(tone)) return "fable";
+            if ("dark".equals(tone)) return "nocturne";
+            if (meta.get("bgStops") instanceof List<?> stops && !stops.isEmpty()) {
+                String hex = stringVal(stops.get(0)).trim().replace("#", "");
+                if (hex.length() == 6) {
+                    try {
+                        double lum = (0.2126 * Integer.parseInt(hex.substring(0, 2), 16)
+                                + 0.7152 * Integer.parseInt(hex.substring(2, 4), 16)
+                                + 0.0722 * Integer.parseInt(hex.substring(4, 6), 16)) / 255.0;
+                        return lum > 0.55 ? "fable" : "nocturne";
+                    } catch (NumberFormatException ignored) {
+                        // ignore malformed hex
+                    }
+                }
+            }
+        }
+        return VALID_WORLD_PRESETS.contains(fallback) ? fallback : "nocturne";
+    }
+
+    private void bindRecommendedStyleIfAuto(long userId, String projectId, Map<String, Object> project, String recommendedSlug) {
+        if (recommendedSlug == null || recommendedSlug.isBlank()) return;
+        String currentStyleId = stringVal(project.get("styleId")).trim();
+        if (!currentStyleId.isEmpty()) return;
+        List<Map<String, Object>> styles = repository.listStyles(userId);
+        if (styles == null) return;
+        for (Map<String, Object> st : styles) {
+            if (recommendedSlug.equalsIgnoreCase(stringVal(st.get("slug")).trim())) {
+                String matchedId = stringVal(st.get("id")).trim();
+                if (!matchedId.isEmpty()) {
+                    repository.updateProjectStyle(userId, projectId, matchedId);
+                }
+                return;
+            }
+        }
     }
     private static final Set<String> VALID_SCENE_STATUSES = Set.of("DRAFT", "TIMING_READY", "CODE_READY", "QC_WARN", "QC_FAILED", "RENDERED");
     private static final Set<Integer> PHASE12_ALLOWED_FPS = Set.of(30, 60);
@@ -361,7 +424,7 @@ public class VideoService {
 
         String audioMode = stringVal(body.get("audioMode")).isBlank() ? "cinema_sfx" : stringVal(body.get("audioMode")).trim();
         if (!VALID_AUDIO_MODES.contains(audioMode)) {
-            throw ApiException.badRequest("audioMode 必须为 cinema_sfx、beat_sync 或 narrated。");
+            throw ApiException.badRequest("audioMode 必须为 beat_sync、cinema_sfx、silent 或 narrated。");
         }
 
         int targetFps = body.get("targetFps") instanceof Number n ? n.intValue() : 60;
@@ -382,12 +445,18 @@ public class VideoService {
         String rawStyleId = stringVal(body.get("styleId")).trim();
         String styleId = (rawStyleId.isEmpty() || "none".equalsIgnoreCase(rawStyleId)) ? null : rawStyleId;
         if (styleId != null) {
-            repository.findStyleAccessible(userId, styleId)
+            Map<String, Object> chosenStyle = repository.findStyleAccessible(userId, styleId)
                     .orElseThrow(() -> ApiException.badRequest("所选视频风格不存在或无权使用。"));
+            worldPreset = inferWorldPresetFromStyle(chosenStyle, worldPreset);
         }
 
         String rawBgmId = stringVal(body.get("bgmId")).trim();
         String bgmId = (rawBgmId.isEmpty() || "none".equalsIgnoreCase(rawBgmId)) ? "" : rawBgmId;
+        if ("silent".equals(audioMode)) {
+            bgmId = "";
+        } else if ("beat_sync".equals(audioMode) && bgmId.isEmpty()) {
+            bgmId = "pulse-minimal-120";
+        }
         int bgmBpm = body.get("bgmBpm") instanceof Number n ? Math.max(60, Math.min(200, n.intValue())) : 120;
         int bgmOffset = body.get("bgmBeatOffsetMs") instanceof Number n ? Math.max(0, n.intValue()) : 0;
         if (!bgmId.isEmpty()) {
@@ -416,10 +485,18 @@ public class VideoService {
         record.put("ttsProvider", "edge-tts");
         record.put("voiceId", stringVal(body.get("voiceId")).isBlank() ? "zh-CN-XiaoxiaoNeural" : stringVal(body.get("voiceId")).trim());
         String contentTrack = resolveContentTrack(body, null);
+        String visualMode = resolveVisualMode(body, null);
+        String directionHint = truncateText(stringVal(body.get("directionHint")).trim(), 300);
+        Map<String, Object> initialFactBundle = new LinkedHashMap<>();
+        initialFactBundle.put("contentTrack", contentTrack);
+        initialFactBundle.put("visualMode", visualMode);
+        if (!directionHint.isBlank()) {
+            initialFactBundle.put("directionHint", directionHint);
+        }
         record.put("bgmId", bgmId);
         record.put("bgmBpm", bgmBpm);
         record.put("bgmBeatOffsetMs", bgmOffset);
-        record.put("factBundle", Map.of("contentTrack", contentTrack));
+        record.put("factBundle", initialFactBundle);
 
         repository.insertProject(record);
         return Map.of("ok", true, "project", repository.findProject(userId, projectId).orElseThrow());
@@ -454,7 +531,10 @@ public class VideoService {
         List<Map<String, Object>> existingMetaphors = extractMapList(project.get("conceptMetaphors"));
         List<Map<String, Object>> existingHistory = extractMapList(existingFactBundle.get("conceptHistory"));
 
-        String directionHint = body != null ? truncateText(stringVal(body.get("directionHint")), 300) : "";
+        String directionHint = body != null ? truncateText(stringVal(body.get("directionHint")).trim(), 300) : "";
+        if (directionHint.isBlank()) {
+            directionHint = truncateText(stringVal(existingFactBundle.get("directionHint")).trim(), 300);
+        }
         List<Map<String, Object>> lockedMetaphors = body != null ? extractMapList(body.get("lockedMetaphors")) : List.of();
         Set<String> lockedKeys = new LinkedHashSet<>();
         for (Map<String, Object> lm : lockedMetaphors) {
@@ -474,11 +554,13 @@ public class VideoService {
         int regenerateAttempt = existingMetaphors.isEmpty() ? 0 : Math.max(1, existingHistory.size() + 1);
 
         String contentTrack = resolveContentTrack(body, project);
+        String visualMode = resolveVisualMode(body, project);
         Map<String, Object> payload = new LinkedHashMap<>();
         payload.put("userId", userId);
         payload.put("topic", project.get("topic"));
         payload.put("knowledgeMode", km);
         payload.put("contentTrack", contentTrack);
+        payload.put("visualMode", visualMode);
         payload.put("referenceText", project.getOrDefault("referenceText", ""));
         payload.put("styleName", stringVal(project.get("styleId")).isBlank() ? "" : stringVal(style.get("name")));
         String requestedPreset = body != null && body.get("worldPreset") != null ? stringVal(body.get("worldPreset")).trim().toLowerCase() : "";
@@ -508,6 +590,11 @@ public class VideoService {
                 res.get("factBundle") instanceof Map<?, ?> fb ? (Map<String, Object>) fb : Map.of()
         );
         factBundle.put("contentTrack", contentTrack);
+        factBundle.put("visualMode", visualMode);
+        String initialHint = truncateText(stringVal(existingFactBundle.get("directionHint")).trim(), 300);
+        if (!initialHint.isBlank()) {
+            factBundle.put("directionHint", initialHint);
+        }
         if (!stringVal(res.get("visualBible")).isBlank()) factBundle.put("visualBible", stringVal(res.get("visualBible")));
         if (!stringVal(res.get("oneLineThesis")).isBlank()) factBundle.put("oneLineThesis", stringVal(res.get("oneLineThesis")));
         if (!stringVal(res.get("ahaMoment")).isBlank()) factBundle.put("ahaMoment", stringVal(res.get("ahaMoment")));
@@ -543,6 +630,7 @@ public class VideoService {
             factBundle.put("conceptHistory", nextConceptHistory);
         }
 
+        bindRecommendedStyleIfAuto(userId, projectId, project, stringVal(res.get("recommendedStyleSlug")).trim());
         repository.updateProjectConcepts(userId, projectId, resolvedPreset, metaphors, factBundle, "CONCEPTS_READY");
         return Map.of(
                 "ok", true,
@@ -666,20 +754,28 @@ public class VideoService {
                 ? l
                 : (project.get("conceptMetaphors") instanceof List<?> old ? old : List.of());
         String existingBible = project.get("factBundle") instanceof Map<?, ?> fb ? stringVal(fb.get("visualBible")) : "";
+        String existingHint = project.get("factBundle") instanceof Map<?, ?> fb ? truncateText(stringVal(fb.get("directionHint")).trim(), 300) : "";
+        String reqHint = body != null ? truncateText(stringVal(body.get("directionHint")).trim(), 300) : "";
+        String effectiveHint = !reqHint.isBlank() ? reqHint : existingHint;
 
         String contentTrack = resolveContentTrack(body, project);
+        String visualMode = resolveVisualMode(body, project);
         Map<String, Object> style = resolveStyleForProject(userId, stringVal(project.get("styleId")).trim(), worldPreset);
         Map<String, Object> payload = new LinkedHashMap<>();
         payload.put("userId", userId);
         payload.put("topic", project.get("topic"));
         payload.put("knowledgeMode", km);
         payload.put("contentTrack", contentTrack);
+        payload.put("visualMode", visualMode);
         payload.put("audioMode", project.get("audioMode"));
         payload.put("aspectRatio", aspectRatio);
         payload.put("worldPreset", worldPreset);
         payload.put("conceptMetaphors", existingMetaphors);
         payload.put("skipConcepts", body != null && Boolean.TRUE.equals(body.get("skipConcepts")));
         payload.put("visualBible", existingBible);
+        if (!effectiveHint.isBlank()) {
+            payload.put("directionHint", effectiveHint);
+        }
         payload.put("referenceText", project.getOrDefault("referenceText", ""));
         payload.put("bgmId", project.get("bgmId"));
         payload.put("bgmBpm", project.get("bgmBpm"));
@@ -712,6 +808,10 @@ public class VideoService {
                 res.get("factBundle") instanceof Map<?, ?> fb ? (Map<String, Object>) fb : Map.of()
         );
         factBundle.put("contentTrack", contentTrack);
+        factBundle.put("visualMode", visualMode);
+        if (!effectiveHint.isBlank()) {
+            factBundle.put("directionHint", effectiveHint);
+        }
         String visualBible = stringVal(res.get("visualBible"));
         if (!visualBible.isBlank()) {
             factBundle.put("visualBible", visualBible);
@@ -725,6 +825,7 @@ public class VideoService {
         String finalPreset = stringVal(res.get("worldPreset")).isBlank() ? (worldPreset.isBlank() ? "nocturne" : worldPreset) : stringVal(res.get("worldPreset"));
         List<?> finalMetaphors = res.get("conceptMetaphors") instanceof List<?> l && !l.isEmpty() ? l : existingMetaphors;
 
+        bindRecommendedStyleIfAuto(userId, projectId, project, stringVal(res.get("recommendedStyleSlug")).trim());
         repository.updateProjectConcepts(userId, projectId, finalPreset, finalMetaphors, factBundle, "STORYBOARD_READY");
         repository.replaceProjectScenes(userId, projectId, prepared);
 
@@ -767,8 +868,9 @@ public class VideoService {
             repository.findProject(userId, projectId).ifPresent(project -> {
                 String audioMode = stringVal(project.get("audioMode"));
                 boolean needRefresh = ("narrated".equals(audioMode) && narrationChanged)
-                        || ("beat_sync".equals(audioMode) && beatsChanged)
-                        || ("cinema_sfx".equals(audioMode) && subtitlesChanged);
+                        || ("beat_sync".equals(audioMode) && (beatsChanged || subtitlesChanged))
+                        || ("cinema_sfx".equals(audioMode) && subtitlesChanged)
+                        || ("silent".equals(audioMode) && subtitlesChanged);
                 if (!needRefresh) return;
                 try {
                     Map<String, Object> tPayload = new LinkedHashMap<>();
@@ -1218,6 +1320,11 @@ public class VideoService {
         payload.put("totalScenes", Math.max(1, allScenes.size()));
         payload.put("aspectRatio", aspectRatio);
         payload.put("contentTrack", resolveContentTrack(body, project));
+        String sceneDrawMode = stringVal(scene.get("drawMode")).trim().toLowerCase();
+        String effectiveVisualMode = VALID_VISUAL_MODES.contains(sceneDrawMode) && !"auto".equals(sceneDrawMode)
+                ? sceneDrawMode
+                : resolveVisualMode(body, project);
+        payload.put("visualMode", effectiveVisualMode);
         payload.put("worldPreset", worldPreset);
         payload.put("conceptMetaphors", project.getOrDefault("conceptMetaphors", List.of()));
         payload.put("visualBible", visualBible);
@@ -1818,6 +1925,9 @@ public class VideoService {
         }
 
         boolean async = body != null && Boolean.TRUE.equals(body.get("async"));
+        String rawOverride = body != null ? stringVal(body.get("audioModeOverride")).trim().toLowerCase() : "";
+        String audioModeOverride = "silent".equals(rawOverride) ? "silent" : "";
+        boolean hideSubtitles = body != null && Boolean.TRUE.equals(body.get("hideSubtitles"));
         String vlmProviderId = body != null ? stringVal(body.get("vlmProviderId")).trim() : "";
         String vlmModel = body != null ? stringVal(body.get("vlmModel")).trim() : "";
         String jobId = "vjob_" + UUID.randomUUID().toString().replace("-", "").substring(0, 12);
@@ -1829,7 +1939,7 @@ public class VideoService {
             submitTrackedJob(jobId, userId, () -> {
                 MDC.put("traceId", traceId);
                 try {
-                    executeRenderProject(userId, projectId, project, scenes, fps, jobId, vlmProviderId, vlmModel);
+                    executeRenderProject(userId, projectId, project, scenes, fps, jobId, vlmProviderId, vlmModel, audioModeOverride, hideSubtitles);
                 } catch (Exception ex) {
                     if (isJobCancelled(jobId) || isCancelledException(ex)) {
                         markJobCancelled(jobId, Map.of("projectId", projectId));
@@ -1845,7 +1955,7 @@ public class VideoService {
             return Map.of("ok", true, "async", true, "jobId", jobId);
         }
 
-        return executeRenderProject(userId, projectId, project, scenes, fps, jobId, vlmProviderId, vlmModel);
+        return executeRenderProject(userId, projectId, project, scenes, fps, jobId, vlmProviderId, vlmModel, audioModeOverride, hideSubtitles);
     }
 
     private Map<String, Object> executeRenderProject(
@@ -1856,7 +1966,9 @@ public class VideoService {
             int fps,
             String jobId,
             String vlmProviderId,
-            String vlmModel
+            String vlmModel,
+            String audioModeOverride,
+            boolean hideSubtitles
     ) {
         String aspectRatio = stringVal(project.get("aspectRatio")).isBlank() ? "16:9" : stringVal(project.get("aspectRatio"));
         String worldPreset = stringVal(project.get("worldPreset")).isBlank() ? "nocturne" : stringVal(project.get("worldPreset"));
@@ -1887,10 +1999,10 @@ public class VideoService {
                     scene = refreshed;
                 }
 
-                // Cache hit check: reuse rendered_clip_url if already rendered at target fps
+                // Cache hit check: reuse rendered_clip_url if already rendered at target fps (bypass when exporting clean subtitle-free clips)
                 String clipUrl = stringVal(scene.get("renderedClipUrl"));
                 int renderedFps = ((Number) scene.getOrDefault("renderedFps", 0)).intValue();
-                if (clipUrl.isBlank() || renderedFps != fps) {
+                if (hideSubtitles || clipUrl.isBlank() || renderedFps != fps) {
                     int pct = 20 + (int) Math.round(((i + 0.5) / total) * 62.0);
                     repository.updateJobStatus(jobId, "RUNNING", pct, "", Map.of("sceneId", sceneId));
                     emitProgress(jobId, "RUNNING", pct, "正在 Skia 渲染第 " + (i + 1) + "/" + total + " 幕 (" + fps + "fps)…", Map.of("sceneId", sceneId));
@@ -1907,6 +2019,7 @@ public class VideoService {
                     rPayload.put("styleMeta", style.getOrDefault("meta", Map.of()));
                     rPayload.put("audioMode", project.get("audioMode"));
                     rPayload.put("burnSubtitles", project.get("burnSubtitles"));
+                    rPayload.put("hideSubtitles", hideSubtitles);
                     rPayload.put("audioWords", scene.getOrDefault("audioWords", List.of()));
                     String renderPropCode = extractPropLibraryCode(project);
                     if (!renderPropCode.isBlank()) {
@@ -1914,7 +2027,9 @@ public class VideoService {
                     }
                     Map<String, Object> renderRes = pythonVideoClient.renderScene(rPayload, currentTraceId());
                     clipUrl = stringVal(renderRes.get("renderedClipUrl"));
-                    repository.updateSceneRenderedClip(userId, sceneId, clipUrl, fps);
+                    if (!hideSubtitles) {
+                        repository.updateSceneRenderedClip(userId, sceneId, clipUrl, fps);
+                    }
                 }
 
                 Map<String, Object> muxScene = new LinkedHashMap<>(scene);
@@ -1927,9 +2042,12 @@ public class VideoService {
             Map<String, Object> muxPayload = new LinkedHashMap<>();
             muxPayload.put("userId", userId);
             muxPayload.put("projectId", projectId);
-            muxPayload.put("audioMode", project.get("audioMode"));
+            String effectiveAudioMode = (audioModeOverride != null && !audioModeOverride.isBlank())
+                    ? audioModeOverride
+                    : stringVal(project.get("audioMode"));
+            muxPayload.put("audioMode", effectiveAudioMode);
             muxPayload.put("worldPreset", worldPreset);
-            String bgmId = stringVal(project.get("bgmId"));
+            String bgmId = "silent".equals(effectiveAudioMode) ? "" : stringVal(project.get("bgmId"));
             muxPayload.put("bgmId", bgmId);
             if (!bgmId.isEmpty()) {
                 repository.findUserBgm(userId, bgmId).ifPresent(b -> muxPayload.put("bgmPath", b.get("filePath")));
@@ -2577,6 +2695,11 @@ public class VideoService {
         payload.put("totalScenes", Math.max(1, allScenes.size()));
         payload.put("aspectRatio", aspectRatio);
         payload.put("contentTrack", resolveContentTrack(body, project));
+        String sceneDrawMode = stringVal(scene.get("drawMode")).trim().toLowerCase();
+        String effectiveVisualMode = VALID_VISUAL_MODES.contains(sceneDrawMode) && !"auto".equals(sceneDrawMode)
+                ? sceneDrawMode
+                : resolveVisualMode(body, project);
+        payload.put("visualMode", effectiveVisualMode);
         payload.put("worldPreset", worldPreset);
         payload.put("conceptMetaphors", project.getOrDefault("conceptMetaphors", List.of()));
         payload.put("visualBible", visualBible);
