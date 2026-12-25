@@ -28,9 +28,33 @@ test('HTML+CSS+SVG engine detection, offline security validator, and legacy Canv
     '/data/video_tmp/browser_tmp/ordo-j-123456/r-123456',
   );
   assert.equal(
-    resolvePosixSafeTmpDir('/very/deep/host/workspace/path/ordo-v2/.local/video_tmp/browser_tmp/ordo-j-123456/r-123456', 'linux'),
-    os.tmpdir(),
+    resolvePosixSafeTmpDir(
+      '/very/deep/host/workspace/path/ordo-v2/.local/video_tmp/browser_tmp/ordo-j-123456/r-123456',
+      'linux',
+      '/var/tmp',
+    ),
+    '/var/tmp',
   );
+  // Even when upstream server.mjs / renderer_client.py overrides TMPDIR/TEMP/TMP to a long job_tmp_dir,
+  // os.tmpdir() also exceeds 104B and must hard-fallback to '/tmp' instead of looping back.
+  const longJobDir = '/very/deep/host/workspace/path/ordo-v2/.local/video_tmp/browser_tmp/ordo-j-123456';
+  assert.equal(resolvePosixSafeTmpDir(`${longJobDir}/r-123456`, 'linux', longJobDir), '/tmp');
+  const prevTmpEnv = { TEMP: process.env.TEMP, TMP: process.env.TMP, TMPDIR: process.env.TMPDIR };
+  try {
+    process.env.TEMP = longJobDir;
+    process.env.TMP = longJobDir;
+    process.env.TMPDIR = longJobDir;
+    const resolved = resolvePosixSafeTmpDir(`${longJobDir}/r-123456`, 'linux');
+    assert.equal(resolved, '/tmp');
+    assert.ok(
+      Buffer.byteLength(path.posix.join(resolved, 'ordo-s-XXXXXX', 'org.chromium.Chromium.XXXXXX', 'SingletonSocket'), 'utf8') <= 104,
+    );
+  } finally {
+    for (const [k, v] of Object.entries(prevTmpEnv)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+  }
   assert.equal(
     resolvePosixSafeTmpDir('E:\\very\\deep\\windows\\path\\ordo-v2\\.local\\video_tmp\\browser_tmp\\ordo-j-123456\\r-123456', 'win32'),
     'E:\\very\\deep\\windows\\path\\ordo-v2\\.local\\video_tmp\\browser_tmp\\ordo-j-123456\\r-123456',

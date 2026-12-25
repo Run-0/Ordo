@@ -32,14 +32,66 @@ def _html_escape(val: Any) -> str:
     )
 
 
+_TRAILING_SOFT_PUNCT = "，、；：,:;—-· "
+_CLAUSE_SPLIT_RE = re.compile(r"(?<=[。！？；，、：!?;,:—…])\s*|(?<=\.)\s+")
+
+
+def _smart_clip_text(text: Any, max_len: int, *, fallback: str = "") -> str:
+    """
+    Intelligently shortens Chinese/English captions for deterministic fallback visuals:
+    1. Prefer complete clauses split on punctuation (preserving decimals like `0.5`).
+    2. Never leave trailing mid-clause fragments like '大多数人思考问题，靠'.
+    3. If the first clause alone exceeds `max_len`, trim cleanly at a word/token boundary with '…'.
+    """
+    limit = max(2, int(max_len))
+    raw = re.sub(r"\s+", " ", str(text or "")).strip()
+    if not raw and fallback:
+        raw = re.sub(r"\s+", " ", str(fallback)).strip()
+    if not raw:
+        return ""
+    if len(raw) <= limit:
+        cleaned = raw.rstrip(_TRAILING_SOFT_PUNCT)
+        return cleaned or raw
+
+    clauses = [c.strip() for c in _CLAUSE_SPLIT_RE.split(raw) if c and c.strip()]
+    if len(clauses) > 1:
+        assembled = ""
+        for idx, clause in enumerate(clauses):
+            cand = (f"{assembled} {clause}".strip() if assembled and assembled[-1].isascii() and clause[0].isascii() else f"{assembled}{clause}")
+            cand_clean = cand.rstrip(_TRAILING_SOFT_PUNCT)
+            if len(cand_clean) <= limit:
+                assembled = cand
+            else:
+                if idx == 0:
+                    break
+                break
+        best = assembled.rstrip(_TRAILING_SOFT_PUNCT)
+        min_accept = min(4, max(2, limit // 2))
+        if best and len(best) >= min_accept:
+            return best
+
+    # Single clause (or first clause) still exceeds limit: trim cleanly with ellipsis
+    budget = max(1, limit - 1)
+    head = raw[:budget]
+    # Avoid cutting inside an ASCII alphanumeric/decimal token (e.g. '0.5' or 'pipeline')
+    if budget < len(raw) and raw[budget - 1].isalnum() and raw[budget - 1].isascii() and (raw[budget].isalnum() or raw[budget] == "."):
+        m = re.search(r"[A-Za-z0-9._-]+$", head)
+        if m and m.start() >= max(3, budget // 2):
+            head = head[: m.start()]
+    head = head.rstrip(_TRAILING_SOFT_PUNCT + "。！？!?….")
+    if not head:
+        head = raw[:budget].strip()
+    return f"{head}…"
+
+
 def _normalize_template_cues(scene: dict[str, Any], dur: float) -> list[dict[str, Any]]:
     raw = scene.get("subtitles") or []
-    title = str(scene.get("keyword") or "核心机制").strip()[:36]
+    title = _smart_clip_text(scene.get("keyword") or "核心机制", 36, fallback="核心机制")
     if not isinstance(raw, list) or not raw:
         nar = str(scene.get("narration") or title or "核心拆解").strip()
         raw = [
-            {"startSec": 0.0, "endSec": round(min(dur * 0.35, 3.2), 2), "text": nar[:24]},
-            {"startSec": round(min(dur * 0.35, 3.2), 2), "endSec": round(dur, 2), "text": nar[:28]},
+            {"startSec": 0.0, "endSec": round(min(dur * 0.35, 3.2), 2), "text": _smart_clip_text(nar, 24, fallback=title)},
+            {"startSec": round(min(dur * 0.35, 3.2), 2), "endSec": round(dur, 2), "text": _smart_clip_text(nar, 28, fallback=title)},
         ]
     cues: list[dict[str, Any]] = []
     n = max(1, len(raw))
@@ -52,12 +104,14 @@ def _normalize_template_cues(scene: dict[str, Any], dur: float) -> list[dict[str
         cues.append({
             "index": idx,
             "step": f"{idx + 1:02d}",
-            "text": txt[:28],
-            "short": txt[:20],
+            "full_text": txt,
+            "text": _smart_clip_text(txt, 28, fallback=title),
+            "short": _smart_clip_text(txt, 20, fallback=title),
+            "label": _smart_clip_text(txt, 10, fallback=_smart_clip_text(title, 10, fallback="核心要点")),
             "startSec": round(max(0.0, s0), 2),
             "endSec": round(max(s0 + 0.3, s1), 2),
-            "subject": str(sub.get("subject") or "").strip()[:24],
-            "verb": str(sub.get("verb") or "").strip()[:36],
+            "subject": _smart_clip_text(sub.get("subject") or "", 24),
+            "verb": _smart_clip_text(sub.get("verb") or "", 36),
         })
     return cues
 
@@ -90,10 +144,10 @@ def generate_deterministic_cinema_16x9_code(
         arg_vm if arg_vm in CONCRETE_VISUAL_MODES
         else (scene_vm if scene_vm in CONCRETE_VISUAL_MODES else (scene_dm if scene_dm in CONCRETE_VISUAL_MODES else (arg_vm or "auto")))
     )
-    title = str(scene.get("keyword") or "核心机制").strip()[:36]
-    visual_intent = str(scene.get("visualIntent") or "").strip()[:80]
+    title = _smart_clip_text(scene.get("keyword") or "核心机制", 36, fallback="核心机制")
+    visual_intent = _smart_clip_text(scene.get("visualIntent") or "", 80)
     subs_json = _safe_json_for_script(
-        [{"startSec": c["startSec"], "endSec": c["endSec"], "text": c["text"]} for c in cues]
+        [{"startSec": c["startSec"], "endSec": c["endSec"], "text": c["full_text"]} for c in cues]
     )
 
     if vmode in (
@@ -258,11 +312,12 @@ def generate_deterministic_cinema_16x9_code(
 </html>"""
 
     if vmode == "whiteboard_sketch":
-        labels = [c["short"][:10] for c in cues[:3]] or [title[:10]]
-        l0 = _html_escape(labels[0] if len(labels) > 0 else title[:10])
+        title_label = _smart_clip_text(title, 10, fallback="核心要点")
+        labels = [c["label"] for c in cues[:3]] or [title_label]
+        l0 = _html_escape(labels[0] if len(labels) > 0 else title_label)
         l1 = _html_escape(labels[1] if len(labels) > 1 else "关键因果演进")
         l2 = _html_escape(labels[2] if len(labels) > 2 else "底层核心结论")
-        wb_title = _html_escape(title[:16])
+        wb_title = _html_escape(_smart_clip_text(title, 16, fallback="核心机制"))
         cue_blocks = []
         for c in cues:
             i = c["index"]
@@ -737,8 +792,8 @@ def _render_extended_recipe_template(
       dot.setAttribute('cy', pt.y.toFixed(1));
     }"""
     elif vmode == "split_comparison":
-        left_tag = _html_escape((cues[0]["short"] if cues else "传统低效路径")[:16])
-        right_tag = _html_escape((cues[-1]["short"] if len(cues) > 1 else "优化高杠杆方案")[:16])
+        left_tag = _html_escape(_smart_clip_text(cues[0]["full_text"] if cues else "传统低效路径", 16, fallback="传统低效路径"))
+        right_tag = _html_escape(_smart_clip_text(cues[-1]["full_text"] if len(cues) > 1 else "优化高杠杆方案", 16, fallback="优化高杠杆方案"))
         backdrop_stage = f"""
   <svg id="recipeSvg" viewBox="0 0 1920 920" style="position:absolute;inset:0;width:1920px;height:920px;">
     <rect x="96" y="210" width="820" height="510" rx="22" fill="var(--surface)" stroke="var(--border)" stroke-width="2" />
@@ -787,10 +842,10 @@ def _render_extended_recipe_template(
     const cur = document.getElementById('tlCursor');
     if (cur) cur.setAttribute('cx', OrdoMotion.lerp(160, 1760, p).toFixed(1));"""
     elif vmode == "code_terminal":
-        c0 = _html_escape((cues[0]["short"] if len(cues) > 0 else title)[:22])
-        c1 = _html_escape((cues[1]["short"] if len(cues) > 1 else "validateInput(payload)")[:22])
-        c2 = _html_escape((cues[2]["short"] if len(cues) > 2 else "runPipeline(config)")[:22])
-        c3 = _html_escape((cues[3]["short"] if len(cues) > 3 else "verifyOutput() // OK")[:22])
+        c0 = _html_escape(_smart_clip_text(cues[0]["full_text"] if len(cues) > 0 else title, 22, fallback=title))
+        c1 = _html_escape(_smart_clip_text(cues[1]["full_text"] if len(cues) > 1 else "validateInput(payload)", 22, fallback="validateInput(payload)"))
+        c2 = _html_escape(_smart_clip_text(cues[2]["full_text"] if len(cues) > 2 else "runPipeline(config)", 22, fallback="runPipeline(config)"))
+        c3 = _html_escape(_smart_clip_text(cues[3]["full_text"] if len(cues) > 3 else "verifyOutput() // OK", 22, fallback="verifyOutput() // OK"))
         backdrop_stage = f"""
   <svg id="recipeSvg" viewBox="0 0 1920 920" style="position:absolute;inset:0;width:1920px;height:920px;">
     <rect x="180" y="210" width="1560" height="510" rx="22" fill="var(--surface)" stroke="var(--border)" stroke-width="3" />
@@ -818,8 +873,8 @@ def _render_extended_recipe_template(
       row.setAttribute('y', String(305 + step * 76));
     }"""
     else:  # ui_mockup
-        u0 = _html_escape((cues[0]["short"] if len(cues) > 0 else title)[:16])
-        u1 = _html_escape((cues[1]["short"] if len(cues) > 1 else "执行核心操作")[:18])
+        u0 = _html_escape(_smart_clip_text(cues[0]["full_text"] if len(cues) > 0 else title, 16, fallback=title))
+        u1 = _html_escape(_smart_clip_text(cues[1]["full_text"] if len(cues) > 1 else "执行核心操作", 18, fallback="执行核心操作"))
         backdrop_stage = f"""
   <svg id="recipeSvg" viewBox="0 0 1920 920" style="position:absolute;inset:0;width:1920px;height:920px;">
     <rect x="200" y="200" width="1520" height="530" rx="24" fill="var(--surface)" stroke="var(--border)" stroke-width="3" />
@@ -885,7 +940,7 @@ def _render_extended_recipe_template(
   </style>
   <div class="recipe-overlay" data-role="overlay">
     <span class="recipe-tag">STEP {i + 1:02d} / {len(cues):02d}</span>
-    <span class="recipe-line">{_html_escape(c["text"][:30] or visual_intent[:30] or title)}</span>
+    <span class="recipe-line">{_html_escape(_smart_clip_text(c["full_text"], 30, fallback=_smart_clip_text(visual_intent, 30, fallback=title)))}</span>
   </div>
 </section>
 <script>

@@ -74,7 +74,7 @@ class SkiaRenderClient:
         video_tmp = Path(os.environ.get("VIDEO_TMP_DIR") or str(repo_root / ".local" / "video_tmp")).resolve()
         browser_tmp_root = Path(os.environ.get("RENDER_TMP_DIR") or str(video_tmp / "browser_tmp")).resolve()
         browser_tmp_root.mkdir(parents=True, exist_ok=True)
-        job_tmp_dir = Path(tempfile.mkdtemp(prefix="ordo-html-render-py-", dir=str(browser_tmp_root)))
+        job_tmp_dir = Path(tempfile.mkdtemp(prefix="ordo-py-", dir=str(browser_tmp_root)))
         child_env = {
             "PATH": os.environ.get("PATH", ""),
             "SYSTEMROOT": os.environ.get("SYSTEMROOT", ""),

@@ -58,13 +58,22 @@ export function resolveRenderTmpDir() {
 /**
  * On Linux/POSIX, Chromium creates `<TMPDIR>/org.chromium.Chromium.XXXXXX/SingletonSocket`
  * (47 extra bytes). Linux AF_UNIX sockaddr_un.sun_path max is 108 bytes (107 + NUL).
- * Keep TMPDIR inside tmpBase whenever safe (and always on Windows); fall back to os.tmpdir()
- * only if tmpBase would overflow POSIX sun_path, while --user-data-dir stays in tmpBase.
+ * Keep TMPDIR inside tmpBase whenever safe (and always on Windows); if tmpBase overflows,
+ * check fallbackTmpDir (os.tmpdir(), which may itself be overridden by an upstream long TMPDIR)
+ * and hard-fallback to '/tmp' when needed, while --user-data-dir stays in tmpBase.
  */
-export function resolvePosixSafeTmpDir(tmpBase, platform = process.platform) {
+function isPosixSocketTmpSafe(dirPath) {
+  const trimmed = String(dirPath || '').trim();
+  if (!trimmed) return false;
+  const probe = path.posix.join(trimmed, 'org.chromium.Chromium.XXXXXX', 'SingletonSocket');
+  return Buffer.byteLength(probe, 'utf8') <= 104;
+}
+
+export function resolvePosixSafeTmpDir(tmpBase, platform = process.platform, fallbackTmpDir = os.tmpdir()) {
   if (platform === 'win32') return tmpBase;
-  const probe = path.posix.join(String(tmpBase || ''), 'org.chromium.Chromium.XXXXXX', 'SingletonSocket');
-  return Buffer.byteLength(probe, 'utf8') <= 104 ? tmpBase : os.tmpdir();
+  if (isPosixSocketTmpSafe(tmpBase)) return tmpBase;
+  if (isPosixSocketTmpSafe(fallbackTmpDir)) return fallbackTmpDir;
+  return '/tmp';
 }
 
 function buildBeats(duration, bpm = 120, offsetMs = 0) {
@@ -557,50 +566,62 @@ async function withHeadlessPage(htmlContent, { width, height }, fn) {
   const tmpRoot = resolveRenderTmpDir();
   const dirPrefix = path.basename(tmpRoot).startsWith('ordo-') ? 'r-' : 'ordo-r-';
   const tmpBase = fs.mkdtempSync(path.join(tmpRoot, dirPrefix));
-  const profileDir = path.join(tmpBase, 'p');
-  const htmlPath = path.join(tmpBase, 'scene.html');
-  fs.mkdirSync(profileDir, { recursive: true });
-  fs.writeFileSync(htmlPath, htmlContent, 'utf8');
-
-  const browserTmpEnv = resolvePosixSafeTmpDir(tmpBase);
-  const port = await findFreePort();
-  const proc = spawn(
-    browserBin,
-    [
-      ...LEAN_HEADLESS_BROWSER_FLAGS,
-      `--remote-debugging-port=${port}`,
-      `--window-size=${width},${height}`,
-      `--user-data-dir=${profileDir}`,
-      'about:blank',
-    ],
-    {
-      stdio: ['ignore', 'ignore', 'pipe'],
-      windowsHide: true,
-      detached: process.platform !== 'win32',
-      env: {
-        ...process.env,
-        TEMP: browserTmpEnv,
-        TMP: browserTmpEnv,
-        TMPDIR: browserTmpEnv,
-        XDG_CONFIG_HOME: tmpBase,
-        XDG_CACHE_HOME: tmpBase,
-      },
-    },
-  );
-  let browserSpawnErr = null;
-  let browserStderrTail = '';
-  proc.on('error', (err) => {
-    browserSpawnErr = err;
-  });
-  if (proc.stderr) {
-    proc.stderr.setEncoding('utf8');
-    proc.stderr.on('data', (chunk) => {
-      browserStderrTail = (browserStderrTail + chunk).slice(-8000);
-    });
-  }
-
+  let isolatedSocketTmp = '';
+  let proc = null;
   let cdp = null;
   try {
+    const profileDir = path.join(tmpBase, 'p');
+    const htmlPath = path.join(tmpBase, 'scene.html');
+    fs.mkdirSync(profileDir, { recursive: true });
+    fs.writeFileSync(htmlPath, htmlContent, 'utf8');
+
+    const safeTmpRoot = resolvePosixSafeTmpDir(tmpBase);
+    let browserTmpEnv = safeTmpRoot;
+    if (safeTmpRoot !== tmpBase && process.platform !== 'win32') {
+      const candidateProbe = path.posix.join(safeTmpRoot, 'ordo-s-XXXXXX');
+      if (isPosixSocketTmpSafe(candidateProbe)) {
+        fs.mkdirSync(safeTmpRoot, { recursive: true });
+        isolatedSocketTmp = fs.mkdtempSync(path.join(safeTmpRoot, 'ordo-s-'));
+        browserTmpEnv = isolatedSocketTmp;
+      }
+    }
+
+    const port = await findFreePort();
+    proc = spawn(
+      browserBin,
+      [
+        ...LEAN_HEADLESS_BROWSER_FLAGS,
+        `--remote-debugging-port=${port}`,
+        `--window-size=${width},${height}`,
+        `--user-data-dir=${profileDir}`,
+        'about:blank',
+      ],
+      {
+        stdio: ['ignore', 'ignore', 'pipe'],
+        windowsHide: true,
+        detached: process.platform !== 'win32',
+        env: {
+          ...process.env,
+          TEMP: browserTmpEnv,
+          TMP: browserTmpEnv,
+          TMPDIR: browserTmpEnv,
+          XDG_CONFIG_HOME: tmpBase,
+          XDG_CACHE_HOME: tmpBase,
+        },
+      },
+    );
+    let browserSpawnErr = null;
+    let browserStderrTail = '';
+    proc.on('error', (err) => {
+      browserSpawnErr = err;
+    });
+    if (proc.stderr) {
+      proc.stderr.setEncoding('utf8');
+      proc.stderr.on('data', (chunk) => {
+        browserStderrTail = (browserStderrTail + chunk).slice(-8000);
+      });
+    }
+
     const wsUrl = await waitForPageWs(port, 15000, proc, () => browserSpawnErr, () => browserStderrTail);
     cdp = new CdpClient(wsUrl);
     await cdp.open();
@@ -649,10 +670,15 @@ async function withHeadlessPage(htmlContent, { width, height }, fn) {
     return await fn(cdp);
   } finally {
     if (cdp) cdp.close();
-    killBrowserTree(proc);
-    await waitForProcessExit(proc, 2500);
-    await new Promise((r) => setTimeout(r, process.platform === 'win32' ? 250 : 80));
+    if (proc) {
+      killBrowserTree(proc);
+      await waitForProcessExit(proc, 2500);
+      await new Promise((r) => setTimeout(r, process.platform === 'win32' ? 250 : 80));
+    }
     await removeDirWithRetry(tmpBase, { label: 'html-render-tmp', retries: 6, delayMs: 220 });
+    if (isolatedSocketTmp) {
+      await removeDirWithRetry(isolatedSocketTmp, { label: 'html-render-socket-tmp', retries: 6, delayMs: 220 });
+    }
   }
 }
 

@@ -2250,3 +2250,40 @@ def test_audit_fixes_cue_lock_security_templates_and_audio_mux(tmp_path):
     assert captured_rpc and captured_rpc[0].get("mode") == "annotate_sheet"
 
 
+def test_deterministic_templates_smart_clip_without_mid_clause_fragments():
+    from app.video.workflows.scene_templates import (
+        _smart_clip_text,
+        generate_deterministic_cinema_16x9_code,
+    )
+
+    # Punctuation-aware clipping preserves complete clauses and decimals like 0.5
+    assert _smart_clip_text("只需要前车轻点 0.5 秒刹车，后车反应就会慢半拍。", 20) == "只需要前车轻点 0.5 秒刹车"
+    assert _smart_clip_text("大多数人思考问题，靠的都是直觉反应。", 10) == "大多数人思考问题"
+    # Single unpunctuated long sentence trims cleanly with ellipsis and never breaks an ASCII decimal token
+    clipped_single = _smart_clip_text("这是一段没有任何标点符号的超长连续句子用于验证优雅省略号截断", 12)
+    assert len(clipped_single) <= 12 and clipped_single.endswith("…")
+    clipped_num = _smart_clip_text("系统延迟飙升至0.528秒需要立即定位瓶颈", 10)
+    assert len(clipped_num) <= 10 and not clipped_num.endswith("0.…")
+
+    scene = {
+        "sceneOrder": 1,
+        "keyword": "幽灵堵车与直觉陷阱",
+        "visualIntent": "展示前车刹车波传导",
+        "durationSec": 12.0,
+        "subtitles": [
+            {"startSec": 0.0, "endSec": 4.0, "text": "只需要前车轻点 0.5 秒刹车，后车反应就会慢半拍。"},
+            {"startSec": 4.0, "endSec": 8.0, "text": "大多数人思考问题，靠的都是直觉反应。"},
+            {"startSec": 8.0, "endSec": 12.0, "text": "放大到一百辆车，就会形成停滞不前的拥堵波。"},
+        ],
+    }
+    sim_html = generate_deterministic_cinema_16x9_code(scene=scene, style_meta={}, visual_mode="simulation_stage")
+    assert "只需要前车轻点 0.5 秒刹车<" in sim_html
+    assert "后车反应<" not in sim_html
+
+    wb_html = generate_deterministic_cinema_16x9_code(scene=scene, style_meta={}, visual_mode="whiteboard_sketch")
+    assert ">大多数人思考问题<" in wb_html
+    assert ">大多数人思考问题，靠<" not in wb_html
+    assert "大多数人思考问题，靠的都是直觉反应。" in wb_html  # full subtitle stays intact in __ORDO_SUBTITLES__
+
+
+
