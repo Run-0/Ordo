@@ -15,7 +15,17 @@ from app.llm.client import AsyncLlmClient, LlmConfig, WorkflowError
 from app.video.renderer_client import RenderWorkerError, SkiaRenderClient
 from app.video.storage import get_video_tmp_dir
 from app.video.styles.builtins import get_builtin_style
+from app.video.workflows.cue_blocks import (
+    build_locked_cue_context,
+    extract_updated_cue_blocks,
+    normalize_cue_indices,
+    normalize_generated_cue_document,
+    parse_cue_document,
+    resolve_cue_sample_times,
+    splice_locked_cue_blocks,
+)
 from app.video.workflows.scene_templates import generate_deterministic_cinema_16x9_code
+from app.video.workflows.shot_recipes import CONCRETE_VISUAL_MODES, build_scene_recipe_rule
 from app.video.workflows.storyboard_graph import _safe_float, extract_json_object
 
 VlmReviewFn = Callable[[Path, str, dict[str, Any]], dict[str, Any]]
@@ -131,6 +141,9 @@ class SceneCodeState(TypedDict, total=False):
     burn_subtitles: bool
     instruction: str
     existing_code: str
+    selected_cue_indices: list[int]
+    locked_cue_mode: bool
+    legacy_cue_lock: bool
     edit_memory_positive: list[str]
     edit_memory_negative: list[str]
     force_whole_output: bool
@@ -178,6 +191,45 @@ def _utf8_msg_bytes(messages: list[dict[str, str]]) -> int:
     return len(json.dumps(messages, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
 
 
+def _resolve_effective_visual_mode(
+    state_visual_mode: Any,
+    scene: dict[str, Any],
+    metaphors: list[dict[str, Any]] | None = None,
+    scene_index: int = 0,
+) -> str:
+    scene_vm = str(scene.get("visualMode") or "").strip().lower()
+    if scene_vm in CONCRETE_VISUAL_MODES:
+        return scene_vm
+    scene_dm = str(scene.get("drawMode") or "").strip().lower()
+    if scene_dm in CONCRETE_VISUAL_MODES:
+        return scene_dm
+    if metaphors and 0 <= scene_index < len(metaphors) and isinstance(metaphors[scene_index], dict):
+        meta_vm = str(metaphors[scene_index].get("visualMode") or "").strip().lower()
+        if meta_vm in CONCRETE_VISUAL_MODES:
+            return meta_vm
+    raw_vm = str(state_visual_mode or "").strip().lower()
+    if raw_vm in CONCRETE_VISUAL_MODES:
+        return raw_vm
+    return "auto"
+
+
+def _extract_html_code_block(cleaned: str) -> str:
+    fences = [
+        m.group(1).strip()
+        for m in re.finditer(r"```(?:html|htm|js|javascript|mjs)?\s*([\s\S]*?)```", cleaned, re.IGNORECASE)
+        if m.group(1).strip()
+    ]
+    if not fences:
+        return cleaned
+    html_fences = [
+        f for f in fences
+        if re.search(r"<!doctype\s+html|<html\b|@ordo-cue-start:|OrdoMotion\.register", f, re.IGNORECASE)
+    ]
+    if html_fences:
+        return max(html_fences, key=len)
+    return max(fences, key=len)
+
+
 def _fit_scene_messages_to_byte_budget(
     system_prompt: str,
     *,
@@ -194,6 +246,7 @@ def _fit_scene_messages_to_byte_budget(
     edit_memory_positive: list[str] | None = None,
     edit_memory_negative: list[str] | None = None,
     max_bytes: int | None = None,
+    scene_index: int = 0,
 ) -> list[dict[str, str]]:
     """Progressively trims optional context; NEVER silently drops existing_code or user instructions."""
     vb = visual_bible[:600]
@@ -205,7 +258,7 @@ def _fit_scene_messages_to_byte_budget(
     mem_pos = [str(x).strip()[:280] for x in (edit_memory_positive or []) if str(x or "").strip()][:5]
     mem_neg = [str(x).strip()[:280] for x in (edit_memory_negative or []) if str(x or "").strip()][:3]
     budget = max_bytes if max_bytes is not None else (58_000 if ec else 22_000)
-    mp = json.loads(json.dumps(metaphors[:6], ensure_ascii=False))
+    mp = json.loads(json.dumps(metaphors[:10], ensure_ascii=False))
     brief = json.loads(json.dumps(brief_obj, ensure_ascii=False))
 
     def _build() -> list[dict[str, str]]:
@@ -271,8 +324,15 @@ def _fit_scene_messages_to_byte_budget(
         msgs = _build()
         if _utf8_msg_bytes(msgs) <= budget:
             return msgs
-        for count in (2, 1, 0):
-            mp = mp[:count]
+        for count in (3, 1, 0):
+            if count == 0:
+                mp = []
+            elif 0 <= scene_index < len(mp):
+                current_m = mp[scene_index]
+                others = [m for idx_m, m in enumerate(mp) if idx_m != scene_index]
+                mp = [current_m, *others[: max(0, count - 1)]]
+            else:
+                mp = mp[:count]
             msgs = _build()
             if _utf8_msg_bytes(msgs) <= budget:
                 return msgs
@@ -363,7 +423,9 @@ def _encode_vlm_sheet_data_url(contact_sheet_path: Path) -> str:
     mime = "image/jpeg" if suffix in (".jpg", ".jpeg") else "image/png"
 
     if mime != "image/jpeg" and len(raw) > 900_000:
-        ffmpeg_bin = shutil.which("ffmpeg")
+        from app.video.audio.mux import resolve_ffmpeg_bin
+
+        ffmpeg_bin = resolve_ffmpeg_bin()
         if ffmpeg_bin:
             try:
                 proc = subprocess.run(
@@ -540,6 +602,152 @@ def _build_scene_code_graph(
         instruction = state.get("instruction") or ""
         feedback = state.get("feedback") or ""
         usage_records = list(state.get("usage_records") or [])
+        selected_cues = list(state.get("selected_cue_indices") or [])
+        locked_cue_mode = bool(state.get("locked_cue_mode"))
+        legacy_cue_lock = bool(state.get("legacy_cue_lock"))
+
+        if locked_cue_mode and selected_cues:
+            base_code = str(state.get("existing_code") or "").strip() if attempt == 1 else str(state.get("code") or "").strip()
+            doc = parse_cue_document(base_code)
+            if doc is not None and all(idx in doc.cues for idx in selected_cues):
+                if llm_config is not None:
+                    s_idx = int(state.get("scene_index") or 0)
+                    total_scenes = int(state.get("total_scenes") or 3)
+                    metaphors = list(state.get("concept_metaphors") or [])
+                    resolved_vm = _resolve_effective_visual_mode(state.get("visual_mode"), scene, metaphors, s_idx)
+                    _, theme_label = _resolve_theme_tone(style_meta, world_preset)
+                    editable_blocks_text, backdrop_summary = build_locked_cue_context(doc, selected_cues)
+                    raw_subs = list(scene.get("subtitles") or [])
+                    target_subs = [
+                        {"cueIndex": i, **(raw_subs[i] if i < len(raw_subs) and isinstance(raw_subs[i], dict) else {})}
+                        for i in selected_cues
+                    ]
+                    marker_examples = "\n".join(
+                        f"<!-- @ordo-cue-start:{i} -->\n<section data-ordo-cue=\"{i}\" class=\"ordo-cue\">\n  <style>[data-ordo-cue=\"{i}\"] ... {{ ... }}</style>\n  ...\n</section>\n<script>\n(() => {{\n  OrdoMotion.registerCue({i}, (localT, cueDuration, el, ctx) => {{\n    // localT 永远从 0 开始，仅操作 el 内部节点\n  }});\n}})();\n</script>\n<!-- @ordo-cue-end:{i} -->"
+                        for i in selected_cues
+                    )
+                    recipe_rule = build_scene_recipe_rule(resolved_vm)
+                    locked_system_prompt = (
+                        "你是 16:9 动态视觉短片的定点分句精修工程师。当前处于【后端分句硬锁定模式】。\n"
+                        f"- 仅允许修改并输出以下分句区块（编号：{selected_cues}）；持久底轨与所有未选分句已被服务端物理锁死，**严禁输出 `<!doctype>`、`<html>`、`<head>`、`<body>`、持久底轨或任何未选分句**。\n"
+                        "- 严格使用以下起止注释包裹每个已选分句区块（代码块外不写任何解释）：\n"
+                        "```html\n"
+                        f"{marker_examples}\n"
+                        "```\n\n"
+                        f"{recipe_rule}\n\n"
+                        "【分句独立块铁律】\n"
+                        "1. `<style>` 必须放在 `<section data-ordo-cue=\"k\">` 内部，并用 `[data-ordo-cue=\"k\"]` 限定选择器前缀；离开本句窗口时引擎会自动隐藏容器并禁用内部 `<style>`，彻底防止残留与串场。\n"
+                        "2. `OrdoMotion.registerCue(k, (localT, cueDuration, el, ctx) => { ... })` 中 `localT` 永远从 `0` 开始到 `cueDuration`；只通过 `el.querySelector(...)` 操作本句容器内的元素，严禁修改底轨或全局节点。\n"
+                        "3. 严禁重写 `:root` 或写死固定背景色，全部使用 `var(--ink)` / `var(--muted)` / `var(--accent)` / `var(--accent-soft)` / `var(--border)` 等主题变量；仔细保证 CSS 括号与花括号成对闭合。\n"
+                        "4. 舞台底部 148px 留给托管字幕（`bottom >= 180px`，内容底边 `y <= 900px`），严禁手写 `.subtitle-zone` / `#subtitlePill` / `OrdoMotion.renderSubtitle`；禁止 `transition` / `@keyframes` / `backdrop-filter` 与外网请求。\n"
+                    )
+                    locked_brief = {
+                        "segmentOrder": scene.get("sceneOrder", s_idx + 1),
+                        "title": scene.get("keyword", ""),
+                        "durationSec": scene.get("durationSec", 16.0),
+                        "visualMode": resolved_vm,
+                        "lockedCueIndices": selected_cues,
+                        "targetSubtitles": target_subs,
+                    }
+                    readonly_bg = f"【持久底轨只读参考（已锁死禁止修改，仅用于避免构图遮挡）】\n{backdrop_summary}" if backdrop_summary else ""
+                    try:
+                        chat_messages = _fit_scene_messages_to_byte_budget(
+                            locked_system_prompt,
+                            header=f"当前第 {s_idx + 1} / {total_scenes} 连续段 | 分句硬锁精修（仅解锁分句 {selected_cues}） | 画法={resolved_vm} | 主题明暗={theme_label}\n",
+                            visual_bible="",
+                            metaphors=[],
+                            prev_summary=readonly_bg,
+                            style_md=style_md,
+                            brief_label="仅需修改的目标分句信息（其他分句已锁定不可动）：\n",
+                            brief_obj=locked_brief,
+                            instruction=instruction,
+                            feedback=feedback,
+                            existing_code=editable_blocks_text,
+                            edit_memory_positive=list(state.get("edit_memory_positive") or []),
+                            edit_memory_negative=list(state.get("edit_memory_negative") or []),
+                            scene_index=s_idx,
+                        )
+                    except WorkflowError as exc:
+                        exc.usage_records = [*usage_records, *(exc.usage_records or [])]
+                        raise
+                    client = AsyncLlmClient(llm_config)
+                    try:
+                        res = asyncio.run(
+                            client.chat_stream(
+                                chat_messages,
+                                task_label=f"video_scene_code_cue_try{attempt}",
+                            )
+                        )
+                    except WorkflowError as exc:
+                        exc.usage_records = [*usage_records, *client.usage_records]
+                        raise
+                    finally:
+                        usage_records.extend(client.usage_records)
+                    cleaned = _THINK_BLOCK_RE.sub("", str(res.content or "")).strip()
+                    updated_blocks, extract_err = extract_updated_cue_blocks(cleaned, selected_cues)
+                    if extract_err:
+                        return {
+                            "attempt": attempt,
+                            "code": base_code,
+                            "patch_error": extract_err,
+                            "patch_retries": int(state.get("patch_retries") or 0) + 1,
+                            "force_whole_output": False,
+                            "feedback": extract_err,
+                            "usage_records": usage_records,
+                        }
+                    spliced, splice_err = splice_locked_cue_blocks(base_code, updated_blocks, selected_cues)
+                    if splice_err or spliced is None:
+                        return {
+                            "attempt": attempt,
+                            "code": base_code,
+                            "patch_error": splice_err or "分句硬锁拼装失败",
+                            "patch_retries": int(state.get("patch_retries") or 0) + 1,
+                            "force_whole_output": False,
+                            "feedback": splice_err or "分句硬锁拼装失败",
+                            "usage_records": usage_records,
+                        }
+                    return {
+                        "attempt": attempt,
+                        "code": spliced,
+                        "patch_error": "",
+                        "force_whole_output": False,
+                        "usage_records": usage_records,
+                    }
+
+                # Deterministic zero-cost locked cue edit: regenerate only selected cues and splice back
+                det_vm = _resolve_effective_visual_mode(
+                    state.get("visual_mode"),
+                    scene,
+                    list(state.get("concept_metaphors") or []),
+                    int(state.get("scene_index") or 0),
+                )
+                fresh_doc_code = generate_deterministic_cinema_16x9_code(
+                    scene=scene,
+                    style_meta=style_meta,
+                    world_preset=world_preset,
+                    audio_mode=audio_mode,
+                    scene_index=int(state.get("scene_index") or 0),
+                    instruction=f"{instruction} {feedback}".strip(),
+                    content_track=str(state.get("content_track") or "auto"),
+                    visual_mode=det_vm,
+                )
+                fresh_doc = parse_cue_document(fresh_doc_code)
+                if fresh_doc is not None and all(idx in fresh_doc.cues for idx in selected_cues):
+                    note_tag = re.sub(r"[\"'<>`\\]", "", instruction.strip())[:48]
+                    upd = {}
+                    for idx in selected_cues:
+                        inner = fresh_doc.cues[idx].inner
+                        if note_tag:
+                            inner = re.sub(
+                                rf'(<section\b[^>]*data-ordo-cue="{idx}"[^>]*)>',
+                                lambda m, _tag=note_tag: f'{m.group(1)} data-ordo-tuned="{_tag}">',
+                                inner,
+                                count=1,
+                            )
+                        upd[idx] = inner
+                    spliced, splice_err = splice_locked_cue_blocks(base_code, upd, selected_cues)
+                    if spliced is not None and not splice_err:
+                        return {"attempt": attempt, "code": spliced, "patch_error": "", "usage_records": usage_records}
 
         if llm_config is not None:
             s_idx = int(state.get("scene_index") or 0)
@@ -553,6 +761,7 @@ def _build_scene_code_graph(
             fix_hint_blob = f"{instruction}\n{feedback}"
             is_layout_fix_intent = bool(
                 is_partial_intent
+                and not legacy_cue_lock
                 and any(
                     kw in fix_hint_blob
                     for kw in (
@@ -573,7 +782,28 @@ def _build_scene_code_graph(
             )
             partial_rules = ""
             if is_partial_intent:
-                if is_layout_fix_intent:
+                if legacy_cue_lock:
+                    raw_subs = list(scene.get("subtitles") or [])
+                    locked_ranges = []
+                    for i, s in enumerate(raw_subs):
+                        if i not in selected_cues and isinstance(s, dict):
+                            locked_ranges.append(f"第 {i + 1} 句({float(s.get('startSec') or 0):.1f}s–{float(s.get('endSec') or 0):.1f}s)")
+                    locked_desc = "、".join(locked_ranges) if locked_ranges else "所有未勾选分句"
+                    output_fmt_rule = (
+                        "- 上一轮补丁匹配失败，本次请直接输出完整可运行的 ```html ... ``` 文档，但必须逐字原样保留上述所有未选区间的代码与逻辑。"
+                        if force_whole
+                        else (
+                            "- 必须输出一个或多个精确补丁块（严禁跳过补丁直接整段重写）：\n"
+                            "<<<<<<< SEARCH\n原代码精确片段\n=======\n修改后代码片段\n>>>>>>> REPLACE"
+                        )
+                    )
+                    partial_rules = (
+                        "\n\n【旧片段局部锁区精修铁律（禁止改动未选分句）】\n"
+                        f"- 本次仅允许修改已选分句（索引 {selected_cues}），以下未选区间严格禁止改动：{locked_desc}。\n"
+                        "- 即使存在文字重叠或安全区告警，也只能修改已选分句对应的 DOM/CSS/时间分支，严禁顺手改写其他分句的布局、文案或退场逻辑。\n"
+                        f"{output_fmt_rule}"
+                    )
+                elif is_layout_fix_intent:
                     partial_rules = (
                         "\n\n【布局硬伤修复授权（整文件输出）】\n"
                         "- 检测到本次修复清单包含文字重叠 / 超安全区 / 压字幕带 / 裁切等布局硬伤。\n"
@@ -597,66 +827,49 @@ def _build_scene_code_graph(
                         "- 若改动跨越多处不便切块，也可直接输出一个完整可运行的 ```html ... ``` 单文件文档。"
                     )
 
-            raw_vm = str(state.get("visual_mode") or "").strip().lower()
-            scene_dm = str(scene.get("visualMode") or scene.get("drawMode") or "").strip().lower()
-            valid_concrete_vms = ("simulation_stage", "whiteboard_sketch", "kinetic_typo", "editorial_infographic")
-            meta_vm = ""
-            if 0 <= s_idx < len(metaphors) and isinstance(metaphors[s_idx], dict):
-                meta_vm = str(metaphors[s_idx].get("visualMode") or "").strip().lower()
-            resolved_vm = (
-                scene_dm if scene_dm in valid_concrete_vms
-                else (meta_vm if meta_vm in valid_concrete_vms else (raw_vm if raw_vm in valid_concrete_vms else "auto"))
-            )
+            resolved_vm = _resolve_effective_visual_mode(state.get("visual_mode"), scene, metaphors, s_idx)
             _, theme_label = _resolve_theme_tone(style_meta, world_preset)
-            visual_mode_rules = {
-                "simulation_stage": (
-                    "【本段画法：动态仿真舞台（simulation_stage · 严禁卡片框）】\n"
-                    "- 禁止画任何带边框的文字卡片盒子或 3–4 列网格！\n"
-                    "- 用全屏无边框内联 `<svg viewBox=\"0 0 1920 920\">` 或 `<canvas>` 直接构建真实随时间 `t` 运动的视觉实验场（例如：俯视公路 15 辆等距小车依次亮红刹车灯并向后传播冲击波、粒子流撞击瓶颈、弹簧/波形振荡、物理轨迹演进）。\n"
-                    "- 搭配 `OrdoMotion.camera('#world', { zoom, x, y })` 做平滑推拉运镜（如先特写诱因，再拉远展现全局传播），屏上只保留 2–4 个极简浮动标签或实时数值读数，绝不堆大段文字。"
-                ),
-                "whiteboard_sketch": (
-                    "【本段画法：手绘白板笔迹（whiteboard_sketch · 严禁网页卡片）】\n"
-                    "- 禁止画圆角毛玻璃卡片或后台仪表盘！\n"
-                    "- 像纸面/黑板板书一样，用全屏内联 `<svg viewBox=\"0 0 1920 920\">` 调用 `OrdoMotion.sketchLine`、`OrdoMotion.sketchRect`、`OrdoMotion.sketchCircle`、`OrdoMotion.sketchArrow` 生成有机手绘抖动路径，并在 `registerScene(t)` 中用 `OrdoMotion.drawStroke(pathEl, p)` 按字幕节奏一笔一笔把草图、因果连线、圆圈标注画出来！\n"
-                    "- 重点词或关键结论用 `OrdoMotion.highlightSweep(el, p)` 做出半透明荧光笔横向扫过效果，配少量干净手写感标注文字。"
-                ),
-                "kinetic_typo": (
-                    "【本段画法：全屏大字快剪（kinetic_typo · 零边框卡片）】\n"
-                    "- 禁止画任何空心多列卡片盒子！\n"
-                    "- 整个舞台就是巨型动态排版画布（主标题 88–148px 粗体、极简几何分割线、超大对比数字、反色色块揭示、关键词高亮），随每句字幕时间点利落切幕、缩放撞击或横向滑入，节奏类似 Apple 发布会与高赞观点片。"
-                ),
-                "editorial_infographic": (
-                    "【本段画法：无框紧凑信息图（editorial_infographic · 严禁空心大盒子）】\n"
-                    "- 对标 Vox / 经济学人纪录片信息图：图表、时间河、占比瀑布条、双曲线或地图本身必须占满舞台 65%+ 面积，标注文字通过细引线直接指向图形节点。\n"
-                    "- 严禁画 3–4 个高度占满屏但中间大面积空白的“空心文字卡片”！"
-                ),
-            }.get(
-                resolved_vm,
-                "【按段自由视觉舞台（严禁空心文字卡片）】\n"
-                "- 根据本段 visualStage 优先使用全屏 `<svg>`/`<canvas>` 动态演进、手绘逐笔草图（`OrdoMotion.sketchLine`/`drawStroke`）、全屏大字快剪或无框信息图，配合 `OrdoMotion.camera` 运镜。\n"
-                "- **绝对禁止**偷懒把 3–4 个步骤塞进 3–4 个并排空心文字大卡片里！"
-            )
+            visual_mode_rules = build_scene_recipe_rule(resolved_vm)
             base_system_prompt = (
                 "你是 16:9 电影感动态视觉短片（对标 3Blue1Brown / Kurzgesagt 极简几何 / Vox / Apple 广告 / lemo-opuscar）的顶级 HTML + SVG + Canvas 动效导演工程师。\n"
-                "只输出一个可直接运行的自包含单文件 HTML 代码块（严禁代码块外任何解释；目标 180–360 行精良代码）：\n"
+                "只输出一个可直接运行的自包含单文件 HTML 代码块（严禁代码块外任何解释；目标 180–380 行精良代码），**统一采用「持久底轨 + 分句独立块」结构（借鉴 Remotion `<Sequence>` 隔离思想）**：\n"
                 "```html\n"
                 "<!doctype html>\n"
                 "<html lang=\"zh-CN\">\n"
-                "<head><style>/* 直接使用 var(--bg) / var(--bg-2) / var(--ink) / var(--muted) / var(--accent) 等语义 Token，严禁重写 :root */</style></head>\n"
+                "<head><meta charset=\"UTF-8\" /></head>\n"
                 "<body>\n"
-                "  <!-- 全屏无边框视觉舞台（<svg> / <canvas> / 巨型排版，底部 148px 留给托管字幕，勿手写字幕元素） -->\n"
-                "  <script>\n"
-                "    OrdoMotion.registerSfx((duration, beats) => [{ at: 2.6, type: 'whoosh', gain: 0.42 }]);\n"
-                "    OrdoMotion.registerScene((t, duration, ctx) => {\n"
-                "      // 100% 由 t 驱动画面演化，严禁 CSS transition / @keyframes\n"
-                "    });\n"
-                "  </script>\n"
+                "<!-- @ordo-backdrop-start -->\n"
+                "<style data-ordo-scope=\"backdrop\">/* 全局底色/持久底轨样式；直接使用 var(--bg) / var(--ink) / var(--accent) 等语义 Token，严禁重写 :root */</style>\n"
+                "<div id=\"ordo-backdrop\" class=\"ordo-backdrop\"><!-- 贯穿全段的连续舞台（如连续公路车流/整页白板底图）或极简氛围底，切勿把单句文字写进底轨 --></div>\n"
+                "<script>\n"
+                "(() => {\n"
+                "  OrdoMotion.registerSfx((duration, beats) => [{ at: 2.6, type: 'whoosh', gain: 0.42 }]);\n"
+                "  OrdoMotion.registerBackdrop((t, duration, el, ctx) => { /* 100% 由 t 驱动连续背景演化 */ });\n"
+                "})();\n"
+                "</script>\n"
+                "<!-- @ordo-backdrop-end -->\n\n"
+                "<!-- @ordo-cue-start:0 -->\n"
+                "<section data-ordo-cue=\"0\" class=\"ordo-cue\">\n"
+                "  <style>[data-ordo-cue=\"0\"] .hero { /* 仅限第 0 句样式，离场时引擎自动禁用 */ }</style>\n"
+                "  <!-- 仅属于 subtitles[0] 的独立镜头 DOM（底部 148px 留给托管字幕，勿手写字幕元素） -->\n"
+                "</section>\n"
+                "<script>\n"
+                "(() => {\n"
+                "  OrdoMotion.registerCue(0, (localT, cueDuration, el, ctx) => {\n"
+                "    // localT 永远从 0 到 cueDuration；仅通过 el.querySelector(...) 操作本句 DOM，离场时引擎自动清场\n"
+                "  });\n"
+                "})();\n"
+                "</script>\n"
+                "<!-- @ordo-cue-end:0 -->\n"
+                "<!-- 按 subtitles 索引 0, 1, 2... 为每一句输出一个独立 @ordo-cue-start:i 区块 -->\n"
                 "</body>\n"
                 "</html>\n"
                 "```\n\n"
                 f"{visual_mode_rules}\n\n"
                 "【核心引擎规范】\n"
+                "0. **分句物理隔离铁律（消灭跨句残留与改前坏后）**：\n"
+                "   - 按 `subtitles` 顺序 0..N-1 为每一句分别输出 `<!-- @ordo-cue-start:i --> ... <!-- @ordo-cue-end:i -->` 区块，每个区块自包含 `<section data-ordo-cue=\"i\" class=\"ordo-cue\">`、局部 `<style>` 与 IIFE 包裹的 `OrdoMotion.registerCue(i, ...)`；持续贯穿全段的连续舞台（如车流/整页白板）才放入 `<!-- @ordo-backdrop-start -->`。\n"
+                "   - 引擎会自动按时间窗显隐对应分句并禁用非激活分句的 `<style>`，各分句 `localT` 从 0 起算（老片段仍兼容 `OrdoMotion.registerScene`，新片段统一使用 `registerBackdrop` + `registerCue`）。\n"
                 "1. **语义主题 Token（自动适配全部深浅配色皮肤，0-Token 换肤）**：\n"
                 "   - 渲染器已自动注入 CSS 变量：`--bg`、`--bg-2`、`--bg-3`、`--surface`、`--border`、`--grid`、`--radius`、`--ink`、`--muted`、`--dim`、`--accent`、`--accent-soft`、`--ok`、`--warn`、`--danger`、`--font-sans`、`--font-display`、`--font-mono`。\n"
                 "   - **严禁在 `<style>` 中重写 `:root { --bg: ... }` 或写死固定十六进制背景色**，所有颜色使用上述 CSS 变量，保证深浅风格切换都协调。\n"
@@ -695,9 +908,14 @@ def _build_scene_code_graph(
                 existing_code=base_code if is_partial_intent else "",
                 edit_memory_positive=list(state.get("edit_memory_positive") or []),
                 edit_memory_negative=list(state.get("edit_memory_negative") or []),
+                scene_index=s_idx,
             )
 
-            chat_messages = _fit_scene_messages_to_byte_budget(base_system_prompt + partial_rules, **fit_kwargs)
+            try:
+                chat_messages = _fit_scene_messages_to_byte_budget(base_system_prompt + partial_rules, **fit_kwargs)
+            except WorkflowError as exc:
+                exc.usage_records = [*usage_records, *(exc.usage_records or [])]
+                raise
             used_existing = is_partial_intent and ("<existing_code>" in chat_messages[1]["content"])
             if is_partial_intent and not used_existing:
                 # Existing code was dropped to respect budget; revert system prompt to whole-file mode.
@@ -736,10 +954,20 @@ def _build_scene_code_graph(
                     "feedback": patch_err,
                     "usage_records": usage_records,
                 }
-            code = cleaned
-            fence = re.search(r"```(?:html|htm|js|javascript|mjs)?\s*([\s\S]*?)```", code, re.IGNORECASE)
-            if fence:
-                code = fence.group(1).strip()
+            if used_existing and legacy_cue_lock and not force_whole:
+                # Reject unpatched whole-file overwrite on attempt 1 of legacy cue lock
+                lock_err = "旧片段锁区模式必须输出 SEARCH/REPLACE 精确补丁块，已拦截整段重写。"
+                return {
+                    "attempt": attempt,
+                    "code": base_code,
+                    "patch_error": lock_err,
+                    "patch_retries": int(state.get("patch_retries") or 0) + 1,
+                    "force_whole_output": True,
+                    "feedback": lock_err,
+                    "usage_records": usage_records,
+                }
+            code = _extract_html_code_block(cleaned)
+            code = normalize_generated_cue_document(code)
             return {
                 "attempt": attempt,
                 "code": code,
@@ -748,6 +976,12 @@ def _build_scene_code_graph(
                 "usage_records": usage_records,
             }
 
+        det_vm = _resolve_effective_visual_mode(
+            state.get("visual_mode"),
+            scene,
+            list(state.get("concept_metaphors") or []),
+            int(state.get("scene_index") or 0),
+        )
         code = generate_deterministic_cinema_16x9_code(
             scene=scene,
             style_meta=style_meta,
@@ -756,7 +990,7 @@ def _build_scene_code_graph(
             scene_index=int(state.get("scene_index") or 0),
             instruction=f"{instruction} {feedback}".strip(),
             content_track=str(state.get("content_track") or "auto"),
-            visual_mode=str(state.get("visual_mode") or scene.get("visualMode") or scene.get("drawMode") or "auto"),
+            visual_mode=det_vm,
         )
         return {"attempt": attempt, "code": code, "usage_records": usage_records}
 
@@ -780,10 +1014,21 @@ def _build_scene_code_graph(
         work_dir = Path(state["work_dir"])
         out_dir = work_dir / f"attempt_{state['attempt']}"
         width, height = _resolve_dimensions(state.get("aspect_ratio") or "16:9")
-        sample_times = _resolve_focus_sample_times(scene, state.get("instruction") or "")
+        selected_cues = list(state.get("selected_cue_indices") or [])
+        is_cue_locked = bool(selected_cues and (state.get("locked_cue_mode") or state.get("legacy_cue_lock")))
+        sample_times = (
+            resolve_cue_sample_times(scene, selected_cues)
+            if is_cue_locked
+            else _resolve_focus_sample_times(scene, state.get("instruction") or "")
+        )
 
         qc_attempts = int(state.get("qc_attempts") or 0) + 1
-        eff_vm = str(scene.get("visualMode") or scene.get("drawMode") or state.get("visual_mode") or "auto").strip().lower()
+        eff_vm = _resolve_effective_visual_mode(
+            state.get("visual_mode"),
+            scene,
+            list(state.get("concept_metaphors") or []),
+            int(state.get("scene_index") or 0),
+        )
         try:
             res = render_client.run_qc(
                 code=state["code"],
@@ -838,22 +1083,36 @@ def _build_scene_code_graph(
             return {"vlm_report": {"enabled": False, "passed": False, "skipped": True}}
 
         is_16x9 = (state.get("aspect_ratio") or "16:9") == "16:9"
-        anchor_path = Path(state.get("vlm_anchor_sheet_path") or "")
-        blind_path = Path(state.get("blind_contact_sheet_path") or "")
-        if is_16x9 and anchor_path.exists():
-            sheet = anchor_path
-        elif is_16x9 and blind_path.exists():
-            sheet = blind_path
+        raw_anchor = str(state.get("vlm_anchor_sheet_path") or "").strip()
+        raw_blind = str(state.get("blind_contact_sheet_path") or "").strip()
+        raw_contact = str(state.get("contact_sheet_path") or "").strip()
+        if is_16x9 and raw_anchor and Path(raw_anchor).is_file():
+            sheet = Path(raw_anchor)
+        elif is_16x9 and raw_blind and Path(raw_blind).is_file():
+            sheet = Path(raw_blind)
+        elif raw_contact and Path(raw_contact).is_file():
+            sheet = Path(raw_contact)
         else:
-            sheet = Path(state.get("contact_sheet_path") or "")
+            return {"vlm_report": {"enabled": False, "passed": True, "skipped": True}}
+
+        selected_cues = list(state.get("selected_cue_indices") or [])
+        is_cue_locked = bool(selected_cues and (state.get("locked_cue_mode") or state.get("legacy_cue_lock")))
+        vlm_scene = state["scene"]
+        if is_cue_locked:
+            raw_subs = list(vlm_scene.get("subtitles") or [])
+            scoped_subs = [raw_subs[i] for i in selected_cues if 0 <= i < len(raw_subs)]
+            cue_labels = "、".join(f"第{i + 1}句" for i in selected_cues)
+            vlm_scene = dict(vlm_scene)
+            vlm_scene["subtitles"] = scoped_subs
+            vlm_scene["visualIntent"] = f"【仅审片已选 {cue_labels}】{vlm_scene.get('visualIntent', '')}"
 
         if vlm_review_fn is not None:
-            vlm_res = vlm_review_fn(sheet, state["style_markdown"], state["scene"])
+            vlm_res = vlm_review_fn(sheet, state["style_markdown"], vlm_scene)
         else:
             vlm_res = _default_vlm_review(
                 sheet,
                 state["style_markdown"],
-                state["scene"],
+                vlm_scene,
                 state.get("vlm_config"),
                 is_blind_16x9=is_16x9,
             )
@@ -895,6 +1154,12 @@ def _build_scene_code_graph(
                     code="SCENE_CODE_RUNTIME_ERROR",
                     usage_records=state.get("usage_records") or [],
                 )
+            det_vm = _resolve_effective_visual_mode(
+                state.get("visual_mode"),
+                state["scene"],
+                list(state.get("concept_metaphors") or []),
+                int(state.get("scene_index") or 0),
+            )
             code = generate_deterministic_cinema_16x9_code(
                 scene=state["scene"],
                 style_meta=state["style_meta"],
@@ -903,7 +1168,7 @@ def _build_scene_code_graph(
                 scene_index=int(state.get("scene_index") or 0),
                 instruction=state.get("instruction") or "",
                 content_track=str(state.get("content_track") or "auto"),
-                visual_mode=str(state.get("visual_mode") or state["scene"].get("visualMode") or "auto"),
+                visual_mode=det_vm,
             )
             status = "QC_WARN"
 
@@ -919,15 +1184,22 @@ def _build_scene_code_graph(
         scene = state["scene"]
         work_dir = Path(state["work_dir"])
         preview_mp4 = work_dir / "preview_30fps.mp4"
-        sample_times = _resolve_focus_sample_times(scene, state.get("instruction") or "")
+        selected_cues = list(state.get("selected_cue_indices") or [])
+        is_cue_locked = bool(selected_cues and (state.get("locked_cue_mode") or state.get("legacy_cue_lock")))
+        full_scene_samples = _resolve_focus_sample_times(scene, "") if is_cue_locked else _resolve_focus_sample_times(scene, state.get("instruction") or "")
 
         try:
-            has_existing_qc_media = (
+            raw_existing_cs = str(state.get("contact_sheet_path") or "").strip()
+            # When this run was cue-locked, the QC sheet only captured frames inside the edited cue(s).
+            # Always recapture a fresh FULL-SCENE 6-frame sheet together with the 30fps preview so
+            # future full-scene VLM audits and the 6-frame inspection tab never see a single-cue sheet.
+            has_reusable_full_sheet = (
                 not runtime_failed
-                and bool(state.get("contact_sheet_path"))
-                and Path(str(state.get("contact_sheet_path") or "")).exists()
+                and not is_cue_locked
+                and bool(raw_existing_cs)
+                and Path(raw_existing_cs).is_file()
             )
-            if has_existing_qc_media and hasattr(render_client, "render_preview"):
+            if has_reusable_full_sheet and hasattr(render_client, "render_preview"):
                 res = render_client.render_preview(
                     code=code,
                     duration=_safe_float(scene.get("durationSec"), 4.0),
@@ -948,7 +1220,7 @@ def _build_scene_code_graph(
                     width=width,
                     height=height,
                     style_meta=state.get("style_meta") or {},
-                    sample_times=sample_times,
+                    sample_times=full_scene_samples,
                     subtitles=list(scene.get("subtitles") or []) or None,
                     output_dir=work_dir / "final_kf",
                     preview_output_path=preview_mp4,
@@ -1047,6 +1319,7 @@ def generate_scene_code_with_qc(
     burn_subtitles: bool = True,
     instruction: str = "",
     existing_code: str = "",
+    selected_cue_indices: list[int] | None = None,
     edit_memory_positive: list[str] | None = None,
     edit_memory_negative: list[str] | None = None,
     max_retries: int | None = None,
@@ -1064,6 +1337,15 @@ def generate_scene_code_with_qc(
     resolved_work = (work_dir or (get_video_tmp_dir() / f"scene_{scene_index + 1}")).resolve()
     resolved_work.mkdir(parents=True, exist_ok=True)
     effective_retries = max_retries if max_retries is not None else (3 if effective_aspect == "16:9" else 2)
+    raw_subs = list(scene.get("subtitles") or [])
+    norm_selected_cues = normalize_cue_indices(selected_cue_indices, len(raw_subs) if raw_subs else None)
+    parsed_existing = parse_cue_document(existing_code) if (existing_code and norm_selected_cues) else None
+    locked_cue_mode = bool(
+        parsed_existing is not None
+        and norm_selected_cues
+        and all(idx in parsed_existing.cues for idx in norm_selected_cues)
+    )
+    legacy_cue_lock = bool(existing_code and norm_selected_cues and not locked_cue_mode)
 
     client = render_client or SkiaRenderClient()
     compiled = _build_scene_code_graph(render_client=client, vlm_review_fn=vlm_review_fn)
@@ -1085,6 +1367,9 @@ def generate_scene_code_with_qc(
             "burn_subtitles": burn_subtitles,
             "instruction": instruction,
             "existing_code": existing_code,
+            "selected_cue_indices": norm_selected_cues,
+            "locked_cue_mode": locked_cue_mode,
+            "legacy_cue_lock": legacy_cue_lock,
             "edit_memory_positive": list(edit_memory_positive or []),
             "edit_memory_negative": list(edit_memory_negative or []),
             "force_whole_output": False,
@@ -1140,6 +1425,7 @@ def refine_scene_with_vlm_audit(
     audio_mode: str = "cinema_sfx",
     burn_subtitles: bool = True,
     user_focus: str = "",
+    selected_cue_indices: list[int] | None = None,
     edit_memory_positive: list[str] | None = None,
     edit_memory_negative: list[str] | None = None,
     existing_blind_sheet_path: Path | None = None,
@@ -1168,29 +1454,50 @@ def refine_scene_with_vlm_audit(
     resolved_work.mkdir(parents=True, exist_ok=True)
     client = render_client or SkiaRenderClient()
 
-    sheet_path = existing_blind_sheet_path if (existing_blind_sheet_path and existing_blind_sheet_path.exists()) else None
+    raw_subs = list(scene.get("subtitles") or [])
+    norm_selected_cues = normalize_cue_indices(selected_cue_indices, len(raw_subs) if raw_subs else None)
+
+    # When specific cues are selected, NEVER reuse the full-scene contact sheet;
+    # always capture a fresh 6-frame sheet sampled strictly inside the selected cue window(s).
+    sheet_path = (
+        None
+        if norm_selected_cues
+        else (existing_blind_sheet_path if (existing_blind_sheet_path and existing_blind_sheet_path.exists()) else None)
+    )
     audit_sheet_path: Path | None = None
     if sheet_path is None:
         width, height = _resolve_dimensions(effective_aspect)
-        qc_res = client.run_qc(
-            code=existing_code,
-            duration=_safe_float(scene.get("durationSec"), 14.0),
-            beats=list(scene.get("beats") or []),
-            width=width,
-            height=height,
-            style_meta=resolved_meta,
-            sample_times=_resolve_focus_sample_times(scene, user_focus),
-            subtitles=list(scene.get("subtitles") or []) or None,
-            output_dir=resolved_work / "audit_kf",
+        audit_samples = (
+            resolve_cue_sample_times(scene, norm_selected_cues)
+            if norm_selected_cues
+            else _resolve_focus_sample_times(scene, user_focus)
         )
-        candidate = Path(str(qc_res.get("blindContactSheetPath") or qc_res.get("contactSheetPath") or ""))
-        if candidate.exists():
-            sheet_path = candidate
-        anchor_candidate = Path(str(qc_res.get("vlmAnchorSheetPath") or ""))
-        if effective_aspect == "16:9" and anchor_candidate.exists():
-            audit_sheet_path = anchor_candidate
+        try:
+            qc_res = client.run_qc(
+                code=existing_code,
+                duration=_safe_float(scene.get("durationSec"), 14.0),
+                beats=list(scene.get("beats") or []),
+                width=width,
+                height=height,
+                style_meta=resolved_meta,
+                sample_times=audit_samples,
+                subtitles=list(scene.get("subtitles") or []) or None,
+                output_dir=resolved_work / "audit_kf",
+            )
+        except RenderWorkerError as exc:
+            raise WorkflowError(
+                f"渲染服务未能生成视觉审片抽查图：{exc}",
+                status_code=503 if exc.is_infra_error else 422,
+                code="RENDER_WORKER_UNAVAILABLE" if exc.is_infra_error else "CONTACT_SHEET_FAILED",
+            ) from exc
+        raw_cand = str(qc_res.get("blindContactSheetPath") or qc_res.get("contactSheetPath") or "").strip()
+        if raw_cand and Path(raw_cand).is_file():
+            sheet_path = Path(raw_cand)
+        raw_anchor = str(qc_res.get("vlmAnchorSheetPath") or "").strip()
+        if effective_aspect == "16:9" and raw_anchor and Path(raw_anchor).is_file():
+            audit_sheet_path = Path(raw_anchor)
 
-    if sheet_path is None or not sheet_path.exists():
+    if sheet_path is None or not sheet_path.is_file():
         raise WorkflowError("未能生成本段 6 帧抽查图，无法执行 VLM 视觉审片。", status_code=422, code="CONTACT_SHEET_MISSING")
 
     if audit_sheet_path is None:
@@ -1206,13 +1513,21 @@ def refine_scene_with_vlm_audit(
             except Exception:
                 audit_sheet_path = sheet_path
 
+    audit_scene = scene
+    if norm_selected_cues:
+        scoped_subs = [raw_subs[i] for i in norm_selected_cues if 0 <= i < len(raw_subs)]
+        cue_labels = "、".join(f"第{i + 1}句" for i in norm_selected_cues)
+        audit_scene = dict(scene)
+        audit_scene["subtitles"] = scoped_subs
+        audit_scene["visualIntent"] = f"【仅审片已选 {cue_labels}，严禁对未选分句或持久底轨提改动要求】{scene.get('visualIntent', '')}"
+
     if vlm_review_fn is not None:
-        audit = vlm_review_fn(audit_sheet_path, resolved_md, scene)
+        audit = vlm_review_fn(audit_sheet_path, resolved_md, audit_scene)
     else:
         audit = _default_vlm_review(
             audit_sheet_path,
             resolved_md,
-            scene,
+            audit_scene,
             vlm_config,
             is_blind_16x9=(effective_aspect == "16:9"),
         )
@@ -1230,7 +1545,8 @@ def refine_scene_with_vlm_audit(
     ]
     focus_clean = str(user_focus or "").strip()
 
-    if audit.get("passed", True) and not defect_lines and not focus_clean:
+    audit_degraded = bool(audit.get("degraded"))
+    if (audit.get("passed", True) and not defect_lines and not focus_clean) or (audit_degraded and not focus_clean):
         return {
             "refined": False,
             "vlmAudit": audit,
@@ -1251,39 +1567,44 @@ def refine_scene_with_vlm_audit(
     parts = ["【VLM 视觉导演看图精修指令（仅针对以下造型/构图毛病精准修正，保留原有正常镜头）】"]
     if focus_clean:
         parts.append(f"用户重点关注：{focus_clean}")
-    if audit_feedback:
+    if audit_feedback and not audit_degraded:
         parts.append(f"视觉审片结论：{audit_feedback}")
     if defect_lines:
         parts.extend(defect_lines)
     combined_instruction = "\n".join(parts)[:1800]
 
-    refined_out = generate_scene_code_with_qc(
-        scene=scene,
-        scene_index=scene_index,
-        total_scenes=total_scenes,
-        aspect_ratio=effective_aspect,
-        content_track=content_track,
-        visual_mode=visual_mode,
-        world_preset=world_preset,
-        concept_metaphors=concept_metaphors,
-        visual_bible=visual_bible,
-        prev_scene_summary=prev_scene_summary,
-        style_slug=style_slug,
-        style_markdown=resolved_md,
-        style_meta=resolved_meta,
-        audio_mode=audio_mode,
-        burn_subtitles=burn_subtitles,
-        instruction=combined_instruction,
-        existing_code=existing_code,
-        edit_memory_positive=edit_memory_positive,
-        edit_memory_negative=edit_memory_negative,
-        max_retries=2,
-        work_dir=resolved_work / "refined",
-        llm_config=llm_config,
-        vlm_config=vlm_config,
-        render_client=client,
-        vlm_review_fn=vlm_review_fn,
-    )
+    try:
+        refined_out = generate_scene_code_with_qc(
+            scene=scene,
+            scene_index=scene_index,
+            total_scenes=total_scenes,
+            aspect_ratio=effective_aspect,
+            content_track=content_track,
+            visual_mode=visual_mode,
+            world_preset=world_preset,
+            concept_metaphors=concept_metaphors,
+            visual_bible=visual_bible,
+            prev_scene_summary=prev_scene_summary,
+            style_slug=style_slug,
+            style_markdown=resolved_md,
+            style_meta=resolved_meta,
+            audio_mode=audio_mode,
+            burn_subtitles=burn_subtitles,
+            instruction=combined_instruction,
+            existing_code=existing_code,
+            selected_cue_indices=norm_selected_cues,
+            edit_memory_positive=edit_memory_positive,
+            edit_memory_negative=edit_memory_negative,
+            max_retries=2,
+            work_dir=resolved_work / "refined",
+            llm_config=llm_config,
+            vlm_config=vlm_config,
+            render_client=client,
+            vlm_review_fn=vlm_review_fn,
+        )
+    except WorkflowError as exc:
+        exc.usage_records = [*audit_usage, *(exc.usage_records or [])]
+        raise
     refined_out["refined"] = True
     refined_out["vlmAudit"] = audit
     refined_out["appliedInstruction"] = combined_instruction[:240]

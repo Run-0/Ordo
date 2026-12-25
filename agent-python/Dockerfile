@@ -13,13 +13,13 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 WORKDIR /app
 
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends curl ca-certificates tzdata \
+    && apt-get install -y --no-install-recommends curl ca-certificates tzdata ffmpeg \
     && rm -rf /var/lib/apt/lists/* \
     && pip install --no-cache-dir uv \
-    && groupadd --system ordo \
-    && useradd --system --gid ordo --home /app ordo \
-    && mkdir -p /data/fastembed_cache \
-    && chown -R ordo:ordo /app /data/fastembed_cache
+    && groupadd --gid 1000 ordo \
+    && useradd --uid 1000 --gid 1000 --no-create-home --home-dir /app ordo \
+    && mkdir -p /data/fastembed_cache /data/video_tmp /data/video_tmp/browser_tmp /data/video_media \
+    && chown -R 1000:1000 /app /data/fastembed_cache /data/video_tmp /data/video_media
 
 COPY pyproject.toml uv.lock ./
 ARG UV_INDEX_URL=https://mirrors.tuna.tsinghua.edu.cn/pypi/web/simple

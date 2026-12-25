@@ -16,16 +16,19 @@ import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 
+import static com.ordo.modules.video.VideoExecutionSupport.MAX_SCENE_COUNT;
 import static com.ordo.modules.video.VideoExecutionSupport.PHASE12_ALLOWED_FPS;
 import static com.ordo.modules.video.VideoExecutionSupport.VALID_ASPECT_RATIOS;
 import static com.ordo.modules.video.VideoExecutionSupport.VALID_AUDIO_MODES;
 import static com.ordo.modules.video.VideoExecutionSupport.VALID_KNOWLEDGE_MODES;
+import static com.ordo.modules.video.VideoExecutionSupport.VALID_VISUAL_MODES;
 import static com.ordo.modules.video.VideoExecutionSupport.VALID_WORLD_PRESETS;
 import static com.ordo.modules.video.VideoExecutionSupport.appendAvoidMetaphors;
 import static com.ordo.modules.video.VideoExecutionSupport.currentTraceId;
 import static com.ordo.modules.video.VideoExecutionSupport.extractMapList;
 import static com.ordo.modules.video.VideoExecutionSupport.inferWorldPresetFromStyle;
 import static com.ordo.modules.video.VideoExecutionSupport.resolveContentTrack;
+import static com.ordo.modules.video.VideoExecutionSupport.resolveTargetDurationSec;
 import static com.ordo.modules.video.VideoExecutionSupport.resolveVisualMode;
 import static com.ordo.modules.video.VideoExecutionSupport.stringVal;
 import static com.ordo.modules.video.VideoExecutionSupport.truncateText;
@@ -117,10 +120,9 @@ public class VideoPlanningService {
             throw ApiException.badRequest("aspectRatio 仅支持 16:9 横屏画幅。");
         }
 
-        String worldPreset = stringVal(body.get("worldPreset")).isBlank() ? "nocturne" : stringVal(body.get("worldPreset")).trim().toLowerCase();
-        if (!VALID_WORLD_PRESETS.contains(worldPreset)) {
-            worldPreset = "nocturne";
-        }
+        String rawWorldPreset = stringVal(body.get("worldPreset")).trim().toLowerCase();
+        boolean autoWorldPreset = !VALID_WORLD_PRESETS.contains(rawWorldPreset);
+        String worldPreset = autoWorldPreset ? "nocturne" : rawWorldPreset;
 
         String rawStyleId = stringVal(body.get("styleId")).trim();
         String styleId = (rawStyleId.isEmpty() || "none".equalsIgnoreCase(rawStyleId)) ? null : rawStyleId;
@@ -128,6 +130,7 @@ public class VideoPlanningService {
             Map<String, Object> chosenStyle = repository.findStyleAccessible(userId, styleId)
                     .orElseThrow(() -> ApiException.badRequest("所选视频风格不存在或无权使用。"));
             worldPreset = inferWorldPresetFromStyle(chosenStyle, worldPreset);
+            autoWorldPreset = false;
         }
 
         String rawBgmId = stringVal(body.get("bgmId")).trim();
@@ -166,10 +169,15 @@ public class VideoPlanningService {
         record.put("voiceId", stringVal(body.get("voiceId")).isBlank() ? "zh-CN-XiaoxiaoNeural" : stringVal(body.get("voiceId")).trim());
         String contentTrack = resolveContentTrack(body, null);
         String visualMode = resolveVisualMode(body, null);
+        int targetDurationSec = resolveTargetDurationSec(body, null);
         String directionHint = truncateText(stringVal(body.get("directionHint")).trim(), 300);
         Map<String, Object> initialFactBundle = new LinkedHashMap<>();
         initialFactBundle.put("contentTrack", contentTrack);
         initialFactBundle.put("visualMode", visualMode);
+        initialFactBundle.put("targetDurationSec", targetDurationSec);
+        if (autoWorldPreset) {
+            initialFactBundle.put("autoWorldPreset", true);
+        }
         if (!directionHint.isBlank()) {
             initialFactBundle.put("directionHint", directionHint);
         }
@@ -235,16 +243,23 @@ public class VideoPlanningService {
 
         String contentTrack = resolveContentTrack(body, project);
         String visualMode = resolveVisualMode(body, project);
+        int targetDurationSec = resolveTargetDurationSec(body, project);
         Map<String, Object> payload = new LinkedHashMap<>();
         payload.put("userId", userId);
         payload.put("topic", project.get("topic"));
         payload.put("knowledgeMode", km);
         payload.put("contentTrack", contentTrack);
         payload.put("visualMode", visualMode);
+        payload.put("targetDurationSec", targetDurationSec);
         payload.put("referenceText", project.getOrDefault("referenceText", ""));
-        payload.put("styleName", stringVal(project.get("styleId")).isBlank() ? "" : stringVal(style.get("name")));
+        String styleIdStr = stringVal(project.get("styleId")).trim();
+        payload.put("styleName", styleIdStr.isBlank() ? "" : stringVal(style.get("name")));
         String requestedPreset = body != null && body.get("worldPreset") != null ? stringVal(body.get("worldPreset")).trim().toLowerCase() : "";
-        payload.put("worldPreset", VALID_WORLD_PRESETS.contains(requestedPreset) ? requestedPreset : worldPreset);
+        boolean isAutoWorldPreset = styleIdStr.isBlank() && Boolean.TRUE.equals(existingFactBundle.get("autoWorldPreset"));
+        String effectiveConceptPreset = VALID_WORLD_PRESETS.contains(requestedPreset)
+                ? requestedPreset
+                : (isAutoWorldPreset ? "" : worldPreset);
+        payload.put("worldPreset", effectiveConceptPreset);
         if (!directionHint.isBlank()) {
             payload.put("directionHint", directionHint);
         }
@@ -271,6 +286,7 @@ public class VideoPlanningService {
         );
         factBundle.put("contentTrack", contentTrack);
         factBundle.put("visualMode", visualMode);
+        factBundle.put("targetDurationSec", targetDurationSec);
         String initialHint = truncateText(stringVal(existingFactBundle.get("directionHint")).trim(), 300);
         if (!initialHint.isBlank()) {
             factBundle.put("directionHint", initialHint);
@@ -376,9 +392,15 @@ public class VideoPlanningService {
         if (!VALID_WORLD_PRESETS.contains(worldPreset)) {
             worldPreset = stringVal(project.get("worldPreset")).isBlank() ? "nocturne" : stringVal(project.get("worldPreset"));
         }
-        List<?> metaphors = body.get("conceptMetaphors") instanceof List<?> l
+        List<?> rawMetaphors = body.get("conceptMetaphors") instanceof List<?> l
                 ? l
                 : (project.get("conceptMetaphors") instanceof List<?> old ? old : List.of());
+        List<?> metaphors = rawMetaphors.size() > MAX_SCENE_COUNT
+                ? rawMetaphors.subList(0, MAX_SCENE_COUNT)
+                : rawMetaphors;
+        if (body.containsKey("targetDurationSec")) {
+            factBundle.put("targetDurationSec", resolveTargetDurationSec(body, project));
+        }
         if (body.containsKey("visualBible")) {
             factBundle.put("visualBible", stringVal(body.get("visualBible")).trim());
         }
@@ -401,7 +423,7 @@ public class VideoPlanningService {
         }
         Map<String, Object> first = scenes.get(0);
         if (stringVal(first.get("previewClipUrl")).isBlank()) {
-            throw ApiException.badRequest("第 1 段 30 秒样片尚未生成，请先点击「生成首段样片」。");
+            throw ApiException.badRequest("第 1 段样片尚未生成，请先点击「生成首段样片」。");
         }
         repository.updateProjectSampleApproved(userId, projectId, true);
         return Map.of(
@@ -427,29 +449,39 @@ public class VideoPlanningService {
         }
 
         String aspectRatio = stringVal(project.get("aspectRatio")).isBlank() ? "16:9" : stringVal(project.get("aspectRatio"));
-        String worldPreset = body != null && body.get("worldPreset") != null && !stringVal(body.get("worldPreset")).isBlank()
+        String styleIdStr = stringVal(project.get("styleId")).trim();
+        String explicitBodyPreset = body != null && body.get("worldPreset") != null
                 ? stringVal(body.get("worldPreset")).trim().toLowerCase()
+                : "";
+        String worldPreset = VALID_WORLD_PRESETS.contains(explicitBodyPreset)
+                ? explicitBodyPreset
                 : stringVal(project.get("worldPreset"));
         List<?> existingMetaphors = body != null && body.get("conceptMetaphors") instanceof List<?> l
                 ? l
                 : (project.get("conceptMetaphors") instanceof List<?> old ? old : List.of());
-        String existingBible = project.get("factBundle") instanceof Map<?, ?> fb ? stringVal(fb.get("visualBible")) : "";
-        String existingHint = project.get("factBundle") instanceof Map<?, ?> fb ? truncateText(stringVal(fb.get("directionHint")).trim(), 300) : "";
+        Map<String, Object> existingFactBundle = project.get("factBundle") instanceof Map<?, ?> fb
+                ? new LinkedHashMap<>((Map<String, Object>) fb)
+                : new LinkedHashMap<>();
+        String existingBible = stringVal(existingFactBundle.get("visualBible"));
+        String existingHint = truncateText(stringVal(existingFactBundle.get("directionHint")).trim(), 300);
         String reqHint = body != null ? truncateText(stringVal(body.get("directionHint")).trim(), 300) : "";
         String effectiveHint = !reqHint.isBlank() ? reqHint : existingHint;
 
         String contentTrack = resolveContentTrack(body, project);
         String visualMode = resolveVisualMode(body, project);
-        Map<String, Object> style = support.resolveStyleForProject(userId, stringVal(project.get("styleId")).trim(), worldPreset);
+        int targetDurationSec = resolveTargetDurationSec(body, project);
+        Map<String, Object> style = support.resolveStyleForProject(userId, styleIdStr, worldPreset);
         Map<String, Object> payload = new LinkedHashMap<>();
         payload.put("userId", userId);
         payload.put("topic", project.get("topic"));
         payload.put("knowledgeMode", km);
         payload.put("contentTrack", contentTrack);
         payload.put("visualMode", visualMode);
+        payload.put("targetDurationSec", targetDurationSec);
         payload.put("audioMode", project.get("audioMode"));
         payload.put("aspectRatio", aspectRatio);
-        payload.put("worldPreset", worldPreset);
+        boolean isAutoWorldPreset = styleIdStr.isBlank() && Boolean.TRUE.equals(existingFactBundle.get("autoWorldPreset"));
+        payload.put("worldPreset", (isAutoWorldPreset && !VALID_WORLD_PRESETS.contains(explicitBodyPreset) && existingMetaphors.isEmpty()) ? "" : worldPreset);
         payload.put("conceptMetaphors", existingMetaphors);
         payload.put("skipConcepts", body != null && Boolean.TRUE.equals(body.get("skipConcepts")));
         payload.put("visualBible", existingBible);
@@ -461,8 +493,16 @@ public class VideoPlanningService {
         payload.put("bgmBpm", project.get("bgmBpm"));
         payload.put("bgmBeatOffsetMs", project.get("bgmBeatOffsetMs"));
         payload.put("voiceId", project.get("voiceId"));
-        int defaultCount = "16:9".equals(aspectRatio) ? 3 : 4;
-        payload.put("sceneCount", body != null && body.get("sceneCount") instanceof Number n ? n.intValue() : defaultCount);
+        int resolvedSceneCount;
+        if (body != null && body.get("sceneCount") instanceof Number n && n.intValue() > 0) {
+            resolvedSceneCount = Math.max(1, Math.min(MAX_SCENE_COUNT, n.intValue()));
+        } else if (!existingMetaphors.isEmpty()) {
+            resolvedSceneCount = Math.max(1, Math.min(MAX_SCENE_COUNT, existingMetaphors.size()));
+        } else {
+            // 0 tells Python to pick scene count from targetDurationSec (auto 2-6 or explicit tier)
+            resolvedSceneCount = 0;
+        }
+        payload.put("sceneCount", resolvedSceneCount);
         payload.put("synthesizeTts", body != null && Boolean.TRUE.equals(body.get("synthesizeTts")));
         payload.put("styleName", stringVal(project.get("styleId")).isBlank() ? "" : stringVal(style.get("name")));
         payload.put("styleMeta", style.getOrDefault("meta", Map.of()));
@@ -484,11 +524,14 @@ public class VideoPlanningService {
             prepared.add(s);
         }
 
-        Map<String, Object> factBundle = new LinkedHashMap<>(
-                res.get("factBundle") instanceof Map<?, ?> fb ? (Map<String, Object>) fb : Map.of()
-        );
+        // Preserve existing concept planning metadata (conceptHistory, conceptVersion, oneLineThesis, ahaMoment, lastDirectionHint)
+        Map<String, Object> factBundle = new LinkedHashMap<>(existingFactBundle);
+        if (res.get("factBundle") instanceof Map<?, ?> fb) {
+            factBundle.putAll((Map<String, Object>) fb);
+        }
         factBundle.put("contentTrack", contentTrack);
         factBundle.put("visualMode", visualMode);
+        factBundle.put("targetDurationSec", targetDurationSec);
         if (!effectiveHint.isBlank()) {
             factBundle.put("directionHint", effectiveHint);
         }
@@ -525,10 +568,21 @@ public class VideoPlanningService {
         if (body == null) throw ApiException.badRequest("请求体不能为空。");
         Map<String, Object> existing = repository.findScene(userId, sceneId)
                 .orElseThrow(() -> ApiException.notFound("单段不存在。"));
-        String badge = body.containsKey("badge") ? stringVal(body.get("badge")).trim() : stringVal(existing.get("badge"));
-        String keyword = body.containsKey("keyword") ? stringVal(body.get("keyword")).trim() : stringVal(existing.get("keyword"));
+        String rawBadge = body.containsKey("badge") ? stringVal(body.get("badge")).trim() : stringVal(existing.get("badge"));
+        String rawKeyword = body.containsKey("keyword") ? stringVal(body.get("keyword")).trim() : stringVal(existing.get("keyword"));
+        String badge = rawBadge.length() > 64 ? rawBadge.substring(0, 64) : rawBadge;
+        String keyword = rawKeyword.length() > 64 ? rawKeyword.substring(0, 64) : rawKeyword;
         String narration = body.containsKey("narration") ? stringVal(body.get("narration")).trim() : stringVal(existing.get("narration"));
         String visualIntent = body.containsKey("visualIntent") ? stringVal(body.get("visualIntent")).trim() : stringVal(existing.get("visualIntent"));
+        String existingDrawMode = stringVal(existing.get("drawMode")).trim().toLowerCase();
+        String drawMode = existingDrawMode.isBlank() ? "simulation_stage" : existingDrawMode;
+        Object rawDrawMode = body.containsKey("drawMode") ? body.get("drawMode") : body.get("visualMode");
+        if (rawDrawMode != null) {
+            String candidateDrawMode = stringVal(rawDrawMode).trim().toLowerCase();
+            if (VALID_VISUAL_MODES.contains(candidateDrawMode) && !"auto".equals(candidateDrawMode)) {
+                drawMode = candidateDrawMode;
+            }
+        }
         int oldBeats = existing.get("beatCount") instanceof Number n ? n.intValue() : 8;
         int beatCount = body.get("beatCount") instanceof Number n ? Math.max(4, Math.min(64, n.intValue())) : oldBeats;
         List<?> oldSubtitles = existing.get("subtitles") instanceof List<?> l ? l : List.of();
@@ -540,7 +594,7 @@ public class VideoPlanningService {
         boolean subtitlesChanged = body.containsKey("subtitles");
         boolean narrationChanged = !narration.equals(stringVal(existing.get("narration")));
         boolean beatsChanged = beatCount != oldBeats;
-        repository.updateSceneEditableFields(userId, sceneId, badge, keyword, narration, visualIntent, beatCount, subtitles, sampleTimes);
+        repository.updateSceneEditableFields(userId, sceneId, badge, keyword, narration, visualIntent, drawMode, beatCount, subtitles, sampleTimes);
 
         final String[] timingWarning = {""};
         String projectId = stringVal(existing.get("projectId"));
@@ -561,16 +615,22 @@ public class VideoPlanningService {
                     tPayload.put("bgmBpm", project.getOrDefault("bgmBpm", 120));
                     tPayload.put("bgmBeatOffsetMs", project.getOrDefault("bgmBeatOffsetMs", 0));
                     tPayload.put("subtitles", subtitles);
+                    if (existing.get("durationSec") instanceof Number durNum && durNum.doubleValue() > 0) {
+                        tPayload.put("durationSec", durNum.doubleValue());
+                    }
                     Map<String, Object> refreshed = pythonVideoClient.refreshSceneTiming(tPayload, currentTraceId());
                     if (refreshed != null && Boolean.TRUE.equals(refreshed.get("ok"))) {
                         int durMs = refreshed.get("audioDurationMs") instanceof Number n ? n.intValue() : 14000;
+                        int refreshedBeatCount = refreshed.get("beatCount") instanceof Number n
+                                ? Math.max(4, Math.min(64, n.intValue()))
+                                : beatCount;
                         List<?> beats = refreshed.get("beats") instanceof List<?> l ? l : List.of();
                         List<?> words = refreshed.get("audioWords") instanceof List<?> l ? l : List.of();
                         List<?> newSamples = refreshed.get("sampleTimes") instanceof List<?> l && !l.isEmpty() ? l : sampleTimes;
                         repository.updateSceneTiming(
                                 userId,
                                 sceneId,
-                                beatCount,
+                                refreshedBeatCount,
                                 beats,
                                 stringVal(refreshed.get("audioUrl")),
                                 durMs,

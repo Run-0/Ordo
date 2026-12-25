@@ -149,7 +149,7 @@
                 selected: s.isCueSelected(sidx),
                 playing: s.activePlayingCueIndex === sidx,
               }"
-              @click="s.activeScene?.codeContent ? s.toggleCueSelect(sidx) : s.seekToCue(sub)"
+              @click="!s.busy && (s.activeScene?.codeContent ? s.toggleCueSelect(sidx) : s.seekToCue(sub))"
             >
               <div class="vp-cue-head">
                 <div class="vp-cue-head-left">
@@ -298,7 +298,18 @@
     <div v-else-if="s.activeScene && s.inspectorTab === 'script'" class="vp-inspector">
       <div class="vp-field">
         <label>段落标题</label>
-        <n-input v-model:value="s.sceneEdit.keyword" size="small" />
+        <n-input v-model:value="s.sceneEdit.keyword" size="small" :maxlength="64" />
+      </div>
+
+      <div class="vp-field">
+        <label>本段镜头配方</label>
+        <n-select
+          id="video-scene-recipe-select"
+          v-model:value="s.sceneEdit.drawMode"
+          size="small"
+          :options="s.segmentVisualModeOptions"
+          :disabled="s.busy"
+        />
       </div>
 
       <div class="vp-field">
@@ -327,14 +338,27 @@
         <n-input v-model:value="s.sceneEdit.narration" type="textarea" :autosize="{ minRows: 3, maxRows: 5 }" size="small" />
       </div>
 
-      <div v-if="s.activeProject?.audioMode === 'beat_sync'" class="vp-field">
-        <label>节拍时长</label>
-        <n-select v-model:value="s.sceneEdit.beatCount" size="small" :options="s.beatCountOptions" />
-      </div>
-
       <n-button size="small" type="primary" secondary block :loading="s.busyAction === 'save_scene'" :disabled="s.busy" @click="s.saveActiveScene">
         保存分镜修改
       </n-button>
+      <div
+        v-if="s.activeScene?.status === 'DRAFT' && s.activeScene?.codeContent"
+        id="video-scene-draft-redraw-bar"
+        class="vp-qc-warn-box"
+        style="margin-top: 8px; display: flex; align-items: center; justify-content: space-between; gap: 8px;"
+      >
+        <span>剧本已改动，当前预览为旧版</span>
+        <n-button
+          id="video-redraw-draft-scene-btn"
+          size="tiny"
+          type="primary"
+          :loading="s.busyAction === 'scene_code'"
+          :disabled="s.busy"
+          @click="s.runRegenerateSceneCode(false)"
+        >
+          立即重画本段
+        </n-button>
+      </div>
     </div>
   </aside>
 </template>

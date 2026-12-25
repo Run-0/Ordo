@@ -1,16 +1,40 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
 import { runSandboxJob } from '../core/sandbox_runner.mjs';
-import { isHtmlSceneCode, validateHtmlSceneSafety } from '../core/html_runner.mjs';
+import {
+  LEAN_HEADLESS_BROWSER_FLAGS,
+  isHtmlSceneCode,
+  resolveBrowserBin,
+  resolvePosixSafeTmpDir,
+  resolveRenderTmpDir,
+  validateHtmlSceneSafety,
+} from '../core/html_runner.mjs';
+import { runIsolatedChild, sweepStaleRenderTempDirs } from '../server.mjs';
 
 test('HTML+CSS+SVG engine detection, offline security validator, and legacy Canvas 2D rejection', async () => {
   assert.equal(isHtmlSceneCode('<!doctype html><html><body>hi</body></html>'), true);
   assert.equal(isHtmlSceneCode('```html\n<div class="stage"></div>\n```'), true);
+  assert.equal(isHtmlSceneCode('OrdoMotion.registerCue(0, () => {});'), true);
   assert.equal(isHtmlSceneCode('export default { render(ctx) {} };'), false);
+
+  // POSIX AF_UNIX socket path length guard (Linux sun_path limit is 108 bytes)
+  assert.equal(
+    resolvePosixSafeTmpDir('/data/video_tmp/browser_tmp/ordo-j-123456/r-123456', 'linux'),
+    '/data/video_tmp/browser_tmp/ordo-j-123456/r-123456',
+  );
+  assert.equal(
+    resolvePosixSafeTmpDir('/very/deep/host/workspace/path/ordo-v2/.local/video_tmp/browser_tmp/ordo-j-123456/r-123456', 'linux'),
+    os.tmpdir(),
+  );
+  assert.equal(
+    resolvePosixSafeTmpDir('E:\\very\\deep\\windows\\path\\ordo-v2\\.local\\video_tmp\\browser_tmp\\ordo-j-123456\\r-123456', 'win32'),
+    'E:\\very\\deep\\windows\\path\\ordo-v2\\.local\\video_tmp\\browser_tmp\\ordo-j-123456\\r-123456',
+  );
 
   assert.throws(() => validateHtmlSceneSafety('<script src="https://evil.example/a.js"></script>'), /安全沙箱拦截/);
   assert.throws(() => validateHtmlSceneSafety('<script>fetch("https://evil.example")</script>'), /安全沙箱拦截/);
@@ -23,7 +47,7 @@ test('HTML+CSS+SVG engine detection, offline security validator, and legacy Canv
 });
 
 test('HTML+CSS+SVG headless qc_and_preview renders cleanly, builds VLM anchor sheet, and catches DOM issues', async () => {
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ordo-html-test-'));
+  const tmpDir = fs.mkdtempSync(path.join(resolveRenderTmpDir(), 'ordo-html-test-'));
   try {
     const goodHtml = `<!doctype html>
 <html lang="zh-CN">
@@ -288,7 +312,279 @@ test('HTML+CSS+SVG headless qc_and_preview renders cleanly, builds VLM anchor sh
     });
     assert.equal(sketchRes.qcReport.passed, true, JSON.stringify(sketchRes.qcReport.issues));
     assert.equal(sketchRes.qcReport.warnings.length, 0, JSON.stringify(sketchRes.qcReport.warnings));
+
+    // Remotion-inspired isolated cue sequence: cue 0 & cue 1 place huge text at the exact same coordinates,
+    // and cue 0 intentionally defines an unscoped global class; engine must auto-hide cue 0 & disable its <style>
+    // during cue 1 so zero ghosting or TEXT_OVERLAP occurs.
+    const isolatedCuesHtml = `<!doctype html><html lang="zh-CN"><head><meta charset="UTF-8" /></head><body>
+<!-- @ordo-backdrop-start -->
+<style data-ordo-scope="backdrop">
+  body { background: var(--bg); color: var(--ink); font-family: var(--font-sans); }
+  #bgBar { position: absolute; left: 88px; right: 88px; bottom: 162px; height: 8px; background: var(--accent); transform-origin: left center; }
+</style>
+<div id="ordo-backdrop" class="ordo-backdrop"><div id="bgBar"></div></div>
+<script>(() => {
+  OrdoMotion.registerBackdrop((t, dur) => {
+    document.getElementById('bgBar').style.transform = 'scaleX(' + OrdoMotion.clamp01(t / Math.max(0.5, dur)).toFixed(3) + ')';
+  });
+})();</script>
+<!-- @ordo-backdrop-end -->
+
+<!-- @ordo-cue-start:0 -->
+<section data-ordo-cue="0" class="ordo-cue">
+  <style>
+    .shared-leak-class { position: absolute; left: 220px; top: 240px; font-size: 96px; font-weight: 900; color: var(--ink); }
+  </style>
+  <div class="shared-leak-class" data-role="title">没车祸</div>
+</section>
+<script>(() => {
+  const sharedName = 'cue0';
+  OrdoMotion.registerCue(0, (localT, cueDur, el) => {
+    const p = OrdoMotion.easeOutCubic(OrdoMotion.seg(localT, 0, Math.min(0.6, cueDur)));
+    el.querySelector('[data-role="title"]').style.transform = 'translateY(' + ((1 - p) * 32).toFixed(1) + 'px)';
+    void sharedName;
+  });
+})();</script>
+<!-- @ordo-cue-end:0 -->
+
+<!-- @ordo-cue-start:1 -->
+<section data-ordo-cue="1" class="ordo-cue">
+  <style>
+    [data-ordo-cue="1"] .shared-leak-class { position: absolute; left: 680px; top: 320px; font-size: 96px; font-weight: 900; color: var(--accent); }
+  </style>
+  <div class="shared-leak-class" data-role="timer">00:00</div>
+</section>
+<script>(() => {
+  const sharedName = 'cue1';
+  OrdoMotion.registerCue(1, (localT, cueDur, el) => {
+    const mins = Math.round(OrdoMotion.lerp(0, 30, OrdoMotion.clamp01(localT / Math.max(0.2, cueDur))));
+    el.querySelector('[data-role="timer"]').textContent = String(mins).padStart(2, '0') + ':00';
+    void sharedName;
+  });
+})();</script>
+<!-- @ordo-cue-end:1 -->
+</body></html>`;
+    const cueIsoRes = await runSandboxJob({
+      mode: 'qc',
+      code: isolatedCuesHtml,
+      width: 1920,
+      height: 1080,
+      duration: 6.0,
+      visualMode: 'architecture_flow',
+      sampleTimes: [0.6, 1.5, 2.4, 3.6, 4.5, 5.4],
+      subtitles: [
+        { startSec: 0.0, endSec: 3.0, text: '前面明明没出车祸，怎么就堵上了？' },
+        { startSec: 3.0, endSec: 6.0, text: '而且一堵就是半小时，毫无征兆。' },
+      ],
+      styleMeta: { bgStops: ['#070D1B', '#0B1221'], accent: '#10B981', textPrimary: '#F8FAFC', textSecondary: '#94A3B8' },
+    });
+    assert.equal(cueIsoRes.qcReport.passed, true, JSON.stringify(cueIsoRes.qcReport.issues));
+    assert.ok(!cueIsoRes.qcReport.issues.some((i) => i.code === 'TEXT_OVERLAP'), JSON.stringify(cueIsoRes.qcReport.issues));
+    assert.ok(
+      cueIsoRes.qcReport.warnings.some((w) => w.code === 'MISSING_VISUAL_STAGE'),
+      JSON.stringify(cueIsoRes.qcReport.warnings),
+    );
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
+});
+
+function measureDirBytesSafe(rootDir) {
+  let total = 0;
+  const walk = (dir) => {
+    let entries = [];
+    try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
+    for (const e of entries) {
+      const full = path.join(dir, e.name);
+      if (e.isDirectory()) walk(full);
+      else {
+        try { total += fs.statSync(full).size; } catch {}
+      }
+    }
+  };
+  if (fs.existsSync(rootDir)) walk(rootDir);
+  return total;
+}
+
+function listOrphanBrowserPidsForDir(markerDir) {
+  if (process.platform !== 'win32') return [];
+  const escaped = markerDir.replace(/'/g, "''");
+  try {
+    const out = execFileSync(
+      'powershell.exe',
+      [
+        '-NoProfile',
+        '-Command',
+        `Get-CimInstance Win32_Process | Where-Object { ($_.Name -eq 'chrome.exe' -or $_.Name -eq 'msedge.exe') -and $_.CommandLine -and $_.CommandLine.Contains('${escaped}') } | Select-Object -ExpandProperty ProcessId`,
+      ],
+      { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true },
+    );
+    return out.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+  } catch {
+    return [];
+  }
+}
+
+test('Browser profile bloat guard, non-C-drive tmpdir, timeout process-tree kill, and orphan sweep', async () => {
+  // 1. Lean flags + Chrome-first priority on Windows + non-os.tmpdir() default
+  for (const requiredFlag of [
+    '--disable-component-update',
+    '--disable-background-networking',
+    '--disable-sync',
+    '--disable-extensions',
+    '--disable-default-apps',
+    '--disable-crash-reporter',
+    '--disable-breakpad',
+    '--metrics-recording-only',
+    '--no-pings',
+    '--disk-cache-size=1',
+    '--media-cache-size=1',
+  ]) {
+    assert.ok(LEAN_HEADLESS_BROWSER_FLAGS.includes(requiredFlag), `Missing flag: ${requiredFlag}`);
+  }
+  const featuresFlag = LEAN_HEADLESS_BROWSER_FLAGS.find((f) => f.startsWith('--disable-features=')) || '';
+  assert.ok(featuresFlag.includes('msEdgeEntityExtraction'), featuresFlag);
+  assert.ok(featuresFlag.includes('OptimizationHints'), featuresFlag);
+
+  if (process.platform === 'win32' && !process.env.RENDER_BROWSER_BIN) {
+    const chromeStd = 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe';
+    if (fs.existsSync(chromeStd)) {
+      assert.equal(resolveBrowserBin().toLowerCase(), chromeStd.toLowerCase());
+    }
+  }
+  const defaultTmpRoot = resolveRenderTmpDir();
+  assert.notEqual(path.resolve(defaultTmpRoot).toLowerCase(), path.resolve(os.tmpdir()).toLowerCase());
+
+  const testTmpBase = fs.mkdtempSync(path.join(defaultTmpRoot, 'ordo-cleanup-suite-'));
+  const osTmpBefore = new Set(
+    fs.readdirSync(os.tmpdir()).filter((n) => n.startsWith('ordo-html-render-')),
+  );
+  try {
+    // 2. Normal isolated render: peak temp dir < 10 MB, 0 leftover dirs, 0 C-drive writes, 0 orphan browsers
+    const quickHtml = `<!doctype html><html><body style="background:#0B1221;color:#fff;">
+      <div id="m" style="padding:100px;font-size:64px;">0%</div>
+      <script>OrdoMotion.registerScene((t, dur) => {
+        document.getElementById('m').textContent = Math.round((t / Math.max(0.1, dur)) * 100) + '%';
+      });</script>
+    </body></html>`;
+    let peakBytes = 0;
+    const poller = setInterval(() => {
+      const sz = measureDirBytesSafe(testTmpBase);
+      if (sz > peakBytes) peakBytes = sz;
+    }, 60);
+    let normalRes;
+    try {
+      normalRes = await runIsolatedChild(
+        { mode: 'qc', code: quickHtml, width: 1920, height: 1080, duration: 2.0 },
+        30_000,
+        { browserTmpDir: testTmpBase },
+      );
+    } finally {
+      clearInterval(poller);
+    }
+    assert.equal(normalRes.ok, true);
+    assert.ok(peakBytes < 10 * 1024 * 1024, `Peak temp dir exceeded 10MB: ${(peakBytes / 1048576).toFixed(2)} MB`);
+    assert.deepEqual(fs.readdirSync(testTmpBase), [], 'Normal render leaked temp entries');
+    assert.deepEqual(listOrphanBrowserPidsForDir(testTmpBase), [], 'Normal render leaked browser process');
+    const osTmpAfter = fs.readdirSync(os.tmpdir()).filter((n) => n.startsWith('ordo-html-render-') && !osTmpBefore.has(n));
+    assert.deepEqual(osTmpAfter, [], `Render unexpectedly wrote into os.tmpdir(): ${osTmpAfter.join(', ')}`);
+
+    // 3. Forced timeout melt-down: kills child + browser tree on win32 and wipes temp dir cleanly
+    const hangHtml = `<!doctype html><html><body style="background:#0B1221;color:#fff;">
+      <div id="m" style="padding:100px;font-size:64px;">HANG</div>
+      <script>OrdoMotion.registerScene(() => { const end = Date.now() + 20000; while (Date.now() < end) {} });</script>
+    </body></html>`;
+    await assert.rejects(
+      () => runIsolatedChild(
+        { mode: 'qc', code: hangHtml, width: 1920, height: 1080, duration: 2.0 },
+        2_500,
+        { browserTmpDir: testTmpBase },
+      ),
+      /单幕渲染超时/,
+    );
+    assert.deepEqual(fs.readdirSync(testTmpBase), [], 'Timed-out render leaked temp entries');
+    assert.deepEqual(listOrphanBrowserPidsForDir(testTmpBase), [], 'Timed-out render leaked orphan browser process');
+
+    // 4. Orphan sweeper removes stale dirs (> maxAgeMs) while preserving fresh & active dirs
+    const sweepRoot = path.join(testTmpBase, 'sweep-root');
+    const mockOsRoot = path.join(testTmpBase, 'mock-os-tmp');
+    fs.mkdirSync(sweepRoot, { recursive: true });
+    fs.mkdirSync(mockOsRoot, { recursive: true });
+    const staleDir = path.join(sweepRoot, 'ordo-html-render-stale');
+    const freshDir = path.join(sweepRoot, 'ordo-html-render-fresh');
+    const activeDir = path.join(sweepRoot, 'ordo-html-render-active');
+    const oldOsDir = path.join(mockOsRoot, 'ordo-html-render-legacy');
+    for (const d of [staleDir, freshDir, activeDir, oldOsDir]) {
+      fs.mkdirSync(d, { recursive: true });
+      fs.writeFileSync(path.join(d, 'dummy.txt'), 'x');
+    }
+    const twentyMinAgo = new Date(Date.now() - 20 * 60 * 1000);
+    fs.utimesSync(staleDir, twentyMinAgo, twentyMinAgo);
+    fs.utimesSync(activeDir, twentyMinAgo, twentyMinAgo);
+    fs.utimesSync(oldOsDir, twentyMinAgo, twentyMinAgo);
+
+    const sweepRes = await sweepStaleRenderTempDirs({
+      browserTmpDir: sweepRoot,
+      osTmpDir: mockOsRoot,
+      maxAgeMs: 10 * 60 * 1000,
+      activeDirs: new Set([activeDir]),
+    });
+    assert.equal(sweepRes.removed, 2, JSON.stringify(sweepRes));
+    assert.equal(sweepRes.failed, 0, JSON.stringify(sweepRes));
+    assert.equal(fs.existsSync(staleDir), false);
+    assert.equal(fs.existsSync(oldOsDir), false);
+    assert.equal(fs.existsSync(freshDir), true);
+    assert.equal(fs.existsSync(activeDir), true);
+  } finally {
+    fs.rmSync(testTmpBase, { recursive: true, force: true });
+  }
+});
+
+test('JS runtime exceptions fail QC loudly, .ordo-cue is exempted from absBottom, and null startSec cues render', async () => {
+  // 1. Runtime exception inside window.__renderAt must NOT silently pass QC
+  const throwingHtml = `<!doctype html><html><body style="background:#0B1221;color:#fff;">
+    <div id="ok" style="padding:100px;font-size:56px;">OK</div>
+    <script>
+      OrdoMotion.registerScene((t) => {
+        if (t > 1.0) {
+          const missing = null;
+          missing.boom();
+        }
+        document.getElementById('ok').textContent = t.toFixed(1);
+      });
+    </script>
+  </body></html>`;
+  await assert.rejects(
+    () => runSandboxJob({ mode: 'qc', code: throwingHtml, width: 1920, height: 1080, duration: 4.0 }),
+    /场景 JS 执行失败|boom/,
+  );
+
+  // 2. Subtitle band intrusion inside .ordo-cue must NOT blame section.ordo-cue
+  const cueBottomHtml = `<!doctype html><html><body style="background:#0B1221;color:#fff;">
+    <!-- @ordo-backdrop-start -->
+    <div id="ordo-backdrop" class="ordo-backdrop"></div>
+    <script>(() => { OrdoMotion.registerBackdrop(() => {}); })();</script>
+    <!-- @ordo-backdrop-end -->
+    <!-- @ordo-cue-start:0 -->
+    <section data-ordo-cue="0" class="ordo-cue">
+      <div id="lowNote" style="position:relative;margin-top:960px;margin-left:120px;font-size:42px;">沉底误入字幕带</div>
+    </section>
+    <script>(() => {
+      OrdoMotion.registerCue(0, (localT, cueDur, el) => {
+        el.querySelector('#lowNote').style.transform = 'translateX(' + (localT * 12).toFixed(1) + 'px)';
+      });
+    })();</script>
+    <!-- @ordo-cue-end:0 -->
+  </body></html>`;
+  const cueBottomRes = await runSandboxJob({
+    mode: 'qc',
+    code: cueBottomHtml,
+    width: 1920,
+    height: 1080,
+    duration: 4.0,
+    subtitles: [{ startSec: null, endSec: null, text: '底部字幕占位' }],
+  });
+  const subIssues = (cueBottomRes.qcReport.issues || []).filter((i) => i.code === 'SUBTITLE_BAND_POLLUTION');
+  assert.ok(subIssues.length > 0, JSON.stringify(cueBottomRes.qcReport.issues));
+  assert.ok(!subIssues[0].fixHint.includes('section.ordo-cue'), subIssues[0].fixHint);
 });

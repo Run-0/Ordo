@@ -46,6 +46,7 @@ export function useVideoStudio(wb) {
   const createForm = reactive({
     contentTrack: 'auto',
     visualMode: 'auto',
+    targetDurationSec: 0,
     directionNote: '',
     topic: '',
     referenceText: '',
@@ -61,18 +62,38 @@ export function useVideoStudio(wb) {
   const conceptsVisualBible = ref('');
   const conceptMetaphorsDraft = ref([]);
   const conceptsDirectionHint = ref('');
+  const conceptsTargetDurationSec = ref(0);
   const conceptsMeta = reactive({ oneLineThesis: '', ahaMoment: '', version: 1, history: [] });
 
   const lockedConceptCount = computed(() => conceptMetaphorsDraft.value.filter((m) => Boolean(m?.locked)).length);
   const currentConceptVersion = computed(() => Math.max(1, Number(conceptsMeta.version || 1)));
   const conceptHistoryList = computed(() => (Array.isArray(conceptsMeta.history) ? conceptsMeta.history : []));
+  const conceptsDurationChanged = computed(() => {
+    if (!activeProject.value || conceptMetaphorsDraft.value.length === 0) return false;
+    const stored = Number(activeProject.value?.factBundle?.targetDurationSec || 0);
+    return Number(conceptsTargetDurationSec.value || 0) !== stored;
+  });
+  const conceptsDurationEstimateText = computed(() => {
+    const cnt = conceptMetaphorsDraft.value.length;
+    if (cnt <= 0) return '';
+    const perSec = conceptsTargetDurationSec.value === 30 ? 15 : 18;
+    const totalSec = cnt * perSec;
+    if (totalSec < 60) {
+      return `共 ${cnt} 段 · 预计约 ${totalSec} 秒`;
+    }
+    const mins = Math.floor(totalSec / 60);
+    const rem = totalSec % 60;
+    return rem === 0
+      ? `共 ${cnt} 段 · 预计约 ${mins} 分钟`
+      : `共 ${cnt} 段 · 预计约 ${mins} 分 ${rem} 秒`;
+  });
 
   const sceneEdit = reactive({
     badge: '',
     keyword: '',
     narration: '',
     visualIntent: '',
-    beatCount: 8,
+    drawMode: 'simulation_stage',
     subtitles: [],
   });
   const rewriteInstruction = ref('');
@@ -93,17 +114,65 @@ export function useVideoStudio(wb) {
     { label: '纯静音', value: 'silent' },
   ];
   const segmentVisualModeOptions = [
-    { label: '动态仿真舞台', value: 'simulation_stage' },
-    { label: '手绘白板笔迹', value: 'whiteboard_sketch' },
-    { label: '全屏大字快剪', value: 'kinetic_typo' },
-    { label: '无框信息图', value: 'editorial_infographic' },
+    {
+      type: 'group',
+      label: '动态演示',
+      key: 'grp-dynamic',
+      children: [
+        { label: '动态物理仿真', value: 'simulation_stage' },
+        { label: '系统拓扑与数据流', value: 'architecture_flow' },
+        { label: '几何与坐标推演', value: 'geometry_proof' },
+      ],
+    },
+    {
+      type: 'group',
+      label: '信息与对照',
+      key: 'grp-info',
+      children: [
+        { label: '数据图表信息图', value: 'editorial_infographic' },
+        { label: '左右对照 / AB 实验', value: 'split_comparison' },
+        { label: '时间长河与路线演进', value: 'timeline_journey' },
+      ],
+    },
+    {
+      type: 'group',
+      label: '板书与排版',
+      key: 'grp-typo',
+      children: [
+        { label: '手绘白板草图', value: 'whiteboard_sketch' },
+        { label: '全屏大字快剪', value: 'kinetic_typo' },
+      ],
+    },
+    {
+      type: 'group',
+      label: '软件与实操',
+      key: 'grp-software',
+      children: [
+        { label: '代码与终端演示', value: 'code_terminal' },
+        { label: '产品界面微演示', value: 'ui_mockup' },
+      ],
+    },
   ];
+  const concreteVisualModeSet = new Set(
+    segmentVisualModeOptions.flatMap((grp) => (Array.isArray(grp.children) ? grp.children.map((c) => c.value) : [])),
+  );
+  function normalizeSegmentVisualMode(val, fallback = 'simulation_stage') {
+    const clean = String(val || '').trim().toLowerCase();
+    return concreteVisualModeSet.has(clean) ? clean : fallback;
+  }
   const visualModeOptions = [
     { label: 'AI 自动混搭', value: 'auto' },
     { label: '动态仿真', value: 'simulation_stage' },
     { label: '手绘白板', value: 'whiteboard_sketch' },
     { label: '大字快剪', value: 'kinetic_typo' },
     { label: '无框信息图', value: 'editorial_infographic' },
+  ];
+  const targetDurationOptions = [
+    { label: '自动', value: 0 },
+    { label: '约 30 秒', value: 30 },
+    { label: '约 1 分钟', value: 60 },
+    { label: '约 2 分钟', value: 120 },
+    { label: '约 3 分钟', value: 180 },
   ];
 
   function getStyleSwatchBg(st) {
@@ -130,13 +199,6 @@ export function useVideoStudio(wb) {
   function getStyleSwatchAccent(st) {
     return { background: st?.meta?.accent || '#F59E0B' };
   }
-  const beatCountOptions = [
-    { label: '4 拍', value: 4 },
-    { label: '6 拍', value: 6 },
-    { label: '8 拍', value: 8 },
-    { label: '12 拍', value: 12 },
-    { label: '16 拍', value: 16 },
-  ];
 
   const isLandscapeCinema = computed(() => true);
   const activeScene = computed(() => scenes.value.find((s) => s.id === activeSceneId.value) || scenes.value[0] || null);
@@ -693,14 +755,18 @@ export function useVideoStudio(wb) {
     if (!proj) return;
     conceptsWorldPreset.value = proj.worldPreset || 'nocturne';
     conceptsVisualBible.value = String(proj.factBundle?.visualBible || '');
+    conceptsDirectionHint.value = '';
+    const storedDur = Number(proj.factBundle?.targetDurationSec || 0);
+    conceptsTargetDurationSec.value = [0, 30, 60, 120, 180].includes(storedDur) ? storedDur : 0;
     conceptsMeta.oneLineThesis = String(proj.factBundle?.oneLineThesis || '');
     conceptsMeta.ahaMoment = String(proj.factBundle?.ahaMoment || '');
     conceptsMeta.version = Number(proj.factBundle?.conceptVersion || 1);
     conceptsMeta.history = Array.isArray(proj.factBundle?.conceptHistory) ? proj.factBundle.conceptHistory : [];
+    const projFallbackMode = normalizeSegmentVisualMode(proj.factBundle?.visualMode, 'simulation_stage');
     const list = Array.isArray(proj.conceptMetaphors) ? proj.conceptMetaphors : [];
     conceptMetaphorsDraft.value = list.map((m) => ({
       concept: m.concept || '',
-      visualMode: segmentVisualModeOptions.some((o) => o.value === m.visualMode) ? m.visualMode : 'simulation_stage',
+      visualMode: normalizeSegmentVisualMode(m.visualMode, projFallbackMode),
       everydayMetaphor: m.everydayMetaphor || '',
       visualAnchor: m.visualAnchor || '',
       whyItClicks: m.whyItClicks || '',
@@ -736,7 +802,8 @@ export function useVideoStudio(wb) {
     sceneEdit.keyword = sc.keyword || '';
     sceneEdit.narration = sc.narration || '';
     sceneEdit.visualIntent = sc.visualIntent || '';
-    sceneEdit.beatCount = sc.beatCount || 8;
+    const projFallbackMode = normalizeSegmentVisualMode(activeProject.value?.factBundle?.visualMode, 'simulation_stage');
+    sceneEdit.drawMode = normalizeSegmentVisualMode(sc.drawMode, projFallbackMode);
     sceneEdit.subtitles = Array.isArray(sc.subtitles)
       ? sc.subtitles.map((s) => ({ ...s }))
       : [];
@@ -744,6 +811,7 @@ export function useVideoStudio(wb) {
       clearSelectedCues();
       rewriteInstruction.value = '';
       videoCurrentTime.value = -1;
+      pendingSeekSec.value = null;
       versionHistoryOpen.value = false;
       previewingHistoryIndex.value = null;
       inspectorTab.value = sc.codeContent ? 'tweak' : 'script';
@@ -818,6 +886,7 @@ export function useVideoStudio(wb) {
     }
 
     let succeeded = false;
+    busyAction.value = 'recovered_job';
     try {
       await awaitVideoJob(jobId, `${taskLabel}进行中…`, {
         label: taskLabel,
@@ -836,11 +905,12 @@ export function useVideoStudio(wb) {
       }
     } finally {
       endVideoProgress();
+      busyAction.value = '';
       try {
         const projRes = await wb.request('/api/video/projects').catch(() => null);
         if (projRes?.projects) projects.value = projRes.projects;
         if (projectId && activeProjectId.value === projectId) {
-          await loadProjectDetail(projectId, { preserveError: !succeeded, targetSceneId: sceneId });
+          await loadProjectDetail(projectId, { preserveError: !succeeded, targetSceneId: sceneId || activeSceneId.value });
         }
       } catch {
         // ignore refresh error
@@ -941,9 +1011,12 @@ export function useVideoStudio(wb) {
     clearSelectedCues();
     rewriteInstruction.value = '';
     videoCurrentTime.value = -1;
+    pendingSeekSec.value = null;
     exportFps.value = 60;
     conceptsWorldPreset.value = 'nocturne';
     conceptsVisualBible.value = '';
+    conceptsDirectionHint.value = '';
+    conceptsTargetDurationSec.value = 0;
     conceptMetaphorsDraft.value = [];
     conceptsMeta.oneLineThesis = '';
     conceptsMeta.ahaMoment = '';
@@ -967,9 +1040,14 @@ export function useVideoStudio(wb) {
   }
 
   function addMetaphor() {
+    if (conceptMetaphorsDraft.value.length >= 10) {
+      wb.notify?.({ type: 'warning', title: '最多支持 10 个段落（约 3 分钟）' });
+      return;
+    }
+    const projVm = activeProject.value?.factBundle?.visualMode || createForm.visualMode;
     conceptMetaphorsDraft.value.push({
       concept: '',
-      visualMode: createForm.visualMode !== 'auto' ? createForm.visualMode : 'simulation_stage',
+      visualMode: normalizeSegmentVisualMode(projVm, 'simulation_stage'),
       everydayMetaphor: '',
       visualAnchor: '',
       whyItClicks: '',
@@ -978,6 +1056,7 @@ export function useVideoStudio(wb) {
   }
 
   function removeMetaphor(idx) {
+    if (conceptMetaphorsDraft.value.length <= 1) return;
     conceptMetaphorsDraft.value.splice(idx, 1);
   }
 
@@ -1028,8 +1107,9 @@ export function useVideoStudio(wb) {
         aspectRatio: '16:9',
         contentTrack: 'auto',
         visualMode: createForm.visualMode,
+        targetDurationSec: createForm.targetDurationSec,
         directionHint,
-        worldPreset: 'nocturne',
+        worldPreset: createForm.styleId ? 'nocturne' : '',
         bgmId: createForm.audioMode === 'beat_sync' ? (createForm.bgmId || '') : '',
         bgmBpm: createForm.bgmBpm,
         bgmBeatOffsetMs: createForm.bgmBeatOffsetMs,
@@ -1058,7 +1138,10 @@ export function useVideoStudio(wb) {
       });
       const res = await wb.request(`/api/video/projects/${proj.id}/concepts`, {
         method: 'POST',
-        body: { knowledgeMode: proj.knowledgeMode },
+        body: {
+          knowledgeMode: proj.knowledgeMode,
+          targetDurationSec: createForm.targetDurationSec,
+        },
         signal,
       });
       const updated = res.project || proj;
@@ -1110,6 +1193,7 @@ export function useVideoStudio(wb) {
         body: {
           knowledgeMode: activeProject.value.knowledgeMode,
           directionHint: hint,
+          targetDurationSec: conceptsTargetDurationSec.value,
           lockedMetaphors: lockedCards,
         },
         signal,
@@ -1163,6 +1247,7 @@ export function useVideoStudio(wb) {
         body: {
           worldPreset: conceptsWorldPreset.value,
           visualBible: conceptsVisualBible.value.trim(),
+          targetDurationSec: conceptsTargetDurationSec.value,
           conceptMetaphors: conceptMetaphorsDraft.value,
         },
       });
@@ -1188,20 +1273,27 @@ export function useVideoStudio(wb) {
         body: {
           worldPreset: conceptsWorldPreset.value,
           visualBible: conceptsVisualBible.value.trim(),
+          targetDurationSec: conceptsTargetDurationSec.value,
           conceptMetaphors: conceptMetaphorsDraft.value,
         },
       });
-      const signal = beginSyncVideoProgress('正在调用模型策划连续段落分镜…', {
-        label: '视频分镜策划',
-        projectId: activeProject.value.id,
-      });
+      const hasDraftCards = conceptMetaphorsDraft.value.length > 0;
+      const plannedCount = hasDraftCards ? Math.max(1, Math.min(10, conceptMetaphorsDraft.value.length)) : 0;
+      const signal = beginSyncVideoProgress(
+        plannedCount > 0 ? `正在调用模型策划 ${plannedCount} 段连续分镜…` : '正在按目标时长调用模型策划连续分镜…',
+        {
+          label: '视频分镜策划',
+          projectId: activeProject.value.id,
+        },
+      );
       const sb = await wb.request(`/api/video/projects/${activeProject.value.id}/storyboard`, {
         method: 'POST',
         body: {
           knowledgeMode: activeProject.value.knowledgeMode,
           worldPreset: conceptsWorldPreset.value,
           conceptMetaphors: conceptMetaphorsDraft.value,
-          sceneCount: 3,
+          targetDurationSec: conceptsTargetDurationSec.value,
+          ...(plannedCount > 0 ? { sceneCount: plannedCount } : {}),
         },
         signal,
       });
@@ -1217,8 +1309,10 @@ export function useVideoStudio(wb) {
       wb.notify?.({
         type: warnCount > 0 ? 'warning' : 'success',
         title: warnCount > 0
-          ? `连续段落分镜已生成（含 ${warnCount} 条静态检查告警，建议微调）`
-          : `连续段落分镜已生成（${scenes.value.length} 段），请先生成第 1 段样片验收`,
+          ? `连续段落分镜已生成（${scenes.value.length} 段，含 ${warnCount} 条告警）`
+          : (scenes.value.length <= 1
+            ? '单段分镜已生成，可直接生成预览与导出'
+            : `连续段落分镜已生成（${scenes.value.length} 段），请先生成第 1 段样片验收`),
       });
     } catch (err) {
       if (isCancelledError(err)) {
@@ -1255,7 +1349,7 @@ export function useVideoStudio(wb) {
         body: {
           knowledgeMode: proj.knowledgeMode,
           skipConcepts: true,
-          sceneCount: 3,
+          targetDurationSec: createForm.targetDurationSec,
         },
         signal,
       });
@@ -1303,13 +1397,17 @@ export function useVideoStudio(wb) {
         label: '视频分镜策划',
         projectId: activeProject.value.id,
       });
+      const plannedCount = conceptMetaphorsDraft.value.length > 0
+        ? Math.max(1, Math.min(10, conceptMetaphorsDraft.value.length))
+        : 0;
       const sb = await wb.request(`/api/video/projects/${activeProject.value.id}/storyboard`, {
         method: 'POST',
         body: {
           knowledgeMode: activeProject.value.knowledgeMode,
           worldPreset: conceptsWorldPreset.value || activeProject.value.worldPreset,
           conceptMetaphors: conceptMetaphorsDraft.value,
-          sceneCount: 3,
+          targetDurationSec: conceptsTargetDurationSec.value,
+          ...(plannedCount > 0 ? { sceneCount: plannedCount } : {}),
         },
         signal,
       });
@@ -1350,18 +1448,28 @@ export function useVideoStudio(wb) {
           ? sceneEdit.subtitles.map((s) => s.text).filter(Boolean).join(' ')
           : sceneEdit.narration,
         visualIntent: sceneEdit.visualIntent,
-        beatCount: sceneEdit.beatCount,
+        drawMode: sceneEdit.drawMode,
       };
       if (sceneEdit.subtitles.length) {
         body.subtitles = sceneEdit.subtitles;
       }
+      const hadGeneratedCode = Boolean(activeScene.value?.codeContent);
       const res = await wb.request(`/api/video/scenes/${activeScene.value.id}`, {
         method: 'PUT',
         body,
       });
       const idx = scenes.value.findIndex((s) => s.id === activeScene.value.id);
       if (idx >= 0) scenes.value[idx] = res.scene;
-      wb.notify?.({ type: 'success', title: '分镜修改已保存' });
+      if (res.timingWarning) {
+        wb.notify?.({ type: 'warning', title: res.timingWarning });
+      } else if (hadGeneratedCode) {
+        wb.notify?.({
+          type: 'success',
+          title: '分镜修改已保存；旧预览保留供对照，可点「立即重画本段」或在全片生成/导出时自动更新',
+        });
+      } else {
+        wb.notify?.({ type: 'success', title: '分镜修改已保存' });
+      }
     } catch (err) {
       errorMsg.value = err.message;
     } finally {
@@ -1370,7 +1478,6 @@ export function useVideoStudio(wb) {
   }
 
   const sceneVideoRef = ref(null);
-  const rewriteInputRef = ref(null);
   const pendingSeekSec = ref(null);
 
   function extractStartSecFromInstruction(text) {
@@ -1423,6 +1530,9 @@ export function useVideoStudio(wb) {
     const focusSec = preserveExistingCode
       ? (selectedCueItems.value.length ? selectedCueItems.value[0].startSec : extractStartSecFromInstruction(ins))
       : null;
+    const lockedCueIndices = preserveExistingCode
+      ? [...new Set(selectedCueIndices.value.filter((i) => Number.isInteger(i) && i >= 0))].sort((a, b) => a - b)
+      : [];
     let succeeded = false;
     try {
       const res = await wb.request(`/api/video/scenes/${sceneId}/regenerate-code`, {
@@ -1430,6 +1540,7 @@ export function useVideoStudio(wb) {
         body: {
           instruction: ins,
           preserveExistingCode: Boolean(preserveExistingCode),
+          ...(lockedCueIndices.length ? { selectedCueIndices: lockedCueIndices } : {}),
           async: true,
           ...buildVlmBodyFields(),
         },
@@ -1446,8 +1557,7 @@ export function useVideoStudio(wb) {
             sceneId,
           }
         );
-        await loadProjectDetail(projectId, { preserveError: false });
-        activeSceneId.value = sceneId;
+        await loadProjectDetail(projectId, { preserveError: false, targetSceneId: sceneId });
       } else if (res.scene) {
         const idx = scenes.value.findIndex((s) => s.id === sceneId);
         if (idx >= 0) scenes.value[idx] = res.scene;
@@ -1481,7 +1591,7 @@ export function useVideoStudio(wb) {
       busyAction.value = '';
       if (!succeeded) {
         try {
-          await loadProjectDetail(projectId, { preserveError: true });
+          await loadProjectDetail(projectId, { preserveError: true, targetSceneId: sceneId });
         } catch {
           // Keep the primary error message visible
         }
@@ -1565,6 +1675,8 @@ export function useVideoStudio(wb) {
     const instructionText = typeof focusOverride === 'string'
       ? focusOverride.trim()
       : composedEditInstruction.value.trim();
+    const lockedCueIndices = [...new Set(selectedCueIndices.value.filter((i) => Number.isInteger(i) && i >= 0))].sort((a, b) => a - b);
+    const focusSec = selectedCueItems.value.length ? selectedCueItems.value[0].startSec : null;
     clearErrorState();
     busyAction.value = 'vlm_refine';
     let succeeded = false;
@@ -1573,25 +1685,28 @@ export function useVideoStudio(wb) {
         method: 'POST',
         body: {
           instruction: instructionText,
+          ...(lockedCueIndices.length ? { selectedCueIndices: lockedCueIndices } : {}),
           async: true,
           ...buildVlmBodyFields(),
         },
       });
       let finalRes = res;
       if (res.async && res.jobId) {
-        finalRes = (await awaitVideoJob(res.jobId, 'VLM 正在审阅 6 帧无字幕拼图并定点精修造型与构图…', {
+        finalRes = (await awaitVideoJob(res.jobId, lockedCueIndices.length
+          ? `VLM 正在审阅已选 ${lockedCueIndices.length} 句画面并定点精修…`
+          : 'VLM 正在审阅 6 帧无字幕拼图并定点精修造型与构图…', {
           label: '视频VLM看图精修',
           projectId,
           sceneId,
         })) || res;
-        await loadProjectDetail(projectId, { preserveError: false });
-        activeSceneId.value = sceneId;
+        await loadProjectDetail(projectId, { preserveError: false, targetSceneId: sceneId });
       } else if (res.scene) {
         const idx = scenes.value.findIndex((s) => s.id === sceneId);
         if (idx >= 0) scenes.value[idx] = res.scene;
       }
       succeeded = true;
       previewingHistoryIndex.value = null;
+      if (focusSec !== null) pendingSeekSec.value = focusSec;
       previewTab.value = 'scene';
       wb.notify?.({
         type: 'success',
@@ -1610,7 +1725,7 @@ export function useVideoStudio(wb) {
       busyAction.value = '';
       if (!succeeded) {
         try {
-          await loadProjectDetail(projectId, { preserveError: true });
+          await loadProjectDetail(projectId, { preserveError: true, targetSceneId: sceneId });
         } catch {
         }
       }
@@ -1809,7 +1924,7 @@ export function useVideoStudio(wb) {
         body: { sampleOnly: true, force: false, async: true, ...buildVlmBodyFields() },
       });
       if (res.async && res.jobId) {
-        await awaitVideoJob(res.jobId, '正在生成第 1 段 30 秒样片代码、6 帧拼图与预览…', {
+        await awaitVideoJob(res.jobId, '正在生成第 1 段样片代码、6 帧拼图与预览…', {
           label: '视频首段样片生成',
           projectId,
           sceneId: scenes.value[0]?.id || '',
@@ -1826,10 +1941,10 @@ export function useVideoStudio(wb) {
       endVideoProgress();
       busyAction.value = '';
       try {
-        await loadProjectDetail(projectId, { preserveError: !succeeded });
+        await loadProjectDetail(projectId, { preserveError: !succeeded, targetSceneId: scenes.value[0]?.id || '' });
         previewTab.value = 'scene';
         if (succeeded) {
-          wb.notify?.({ type: 'success', title: '第 1 段 30 秒样片已就绪，请检查视频与 6 帧拼图后决定放行' });
+          wb.notify?.({ type: 'success', title: '第 1 段样片已就绪，请检查视频与 6 帧拼图后决定放行' });
         }
       } catch {
       }
@@ -1837,8 +1952,9 @@ export function useVideoStudio(wb) {
   }
 
   async function approveAndGenerateAll() {
-    if (!activeProject.value) return;
+    if (!activeProject.value || busy.value) return;
     errorMsg.value = '';
+    busyAction.value = 'approve_sample';
     try {
       const appRes = await wb.request(`/api/video/projects/${activeProject.value.id}/sample-approve`, {
         method: 'POST',
@@ -1848,6 +1964,7 @@ export function useVideoStudio(wb) {
       await runGenerateAllScenes();
     } catch (err) {
       errorMsg.value = err.message;
+      busyAction.value = '';
     }
   }
 
@@ -1906,6 +2023,9 @@ export function useVideoStudio(wb) {
       } else if (res.previewVideoUrl) {
         activeProject.value = { ...activeProject.value, previewVideoUrl: res.previewVideoUrl };
       }
+      if (Array.isArray(res.scenes) && res.scenes.length) {
+        scenes.value = res.scenes;
+      }
       previewTab.value = 'full';
       wb.notify?.({ type: 'success', title: '整片 30fps 预览已拼接完成' });
     } catch (err) {
@@ -1957,7 +2077,14 @@ export function useVideoStudio(wb) {
       });
       activeProject.value = res.project;
       scenes.value = res.scenes || scenes.value;
-      wb.notify?.({ type: 'success', title: '风格已切换' });
+      const staleCount = scenes.value.filter((sc) => Boolean(sc?.qcReport?.previewStyleStale)).length;
+      if (res.previewWarning) {
+        wb.notify?.({ type: 'warning', title: res.previewWarning });
+      } else if (staleCount > 0) {
+        wb.notify?.({ type: 'success', title: `风格已切换，其余 ${staleCount} 段已标待刷新（点「整片预览」会自动统一重绘）` });
+      } else {
+        wb.notify?.({ type: 'success', title: '风格已切换' });
+      }
     } catch (err) {
       errorMsg.value = err.message;
     } finally {
@@ -1981,8 +2108,9 @@ export function useVideoStudio(wb) {
         method: 'POST',
         body: reqBody,
       });
+      let finalResult = res;
       if (res.async && res.jobId) {
-        await awaitVideoJob(
+        finalResult = (await awaitVideoJob(
           res.jobId,
           isNoSubSilent
             ? '正在导出无字幕纯静音 MP4（剪映二创）…'
@@ -1991,13 +2119,22 @@ export function useVideoStudio(wb) {
             label: isNoSubSilent ? '无字幕纯静音视频导出' : (isSilent ? '纯静音视频导出' : '视频成片导出'),
             projectId: activeProject.value.id,
           },
-        );
+        )) || res;
       }
-      await loadProjectDetail(activeProject.value.id);
-      previewTab.value = 'full';
-      if (activeProject.value?.outputVideoUrl) {
+      const isSilentVariant = isSilent || Boolean(hideSubtitles) || Boolean(finalResult?.silentExport);
+      await loadProjectDetail(activeProject.value.id, {
+        preserveError: false,
+        targetSceneId: isSilentVariant ? activeSceneId.value : '',
+      });
+      if (!isSilentVariant) {
+        previewTab.value = 'full';
+      }
+      const downloadUrl = isSilentVariant
+        ? (finalResult?.outputVideoUrl || activeProject.value?.outputVideoUrl)
+        : (activeProject.value?.outputVideoUrl || finalResult?.outputVideoUrl);
+      if (downloadUrl) {
         triggerFileDownload(
-          activeProject.value.outputVideoUrl,
+          downloadUrl,
           isNoSubSilent
             ? 'ordo-video-1080p-silent-nosub.mp4'
             : (isSilent ? 'ordo-video-1080p-silent.mp4' : `ordo-video-1080p-${targetFps}fps.mp4`),
@@ -2006,8 +2143,8 @@ export function useVideoStudio(wb) {
       wb.notify?.({
         type: 'success',
         title: isNoSubSilent
-          ? '无字幕纯静音 MP4 已导出'
-          : (isSilent ? '纯静音 MP4 已导出' : `MP4 已导出 (${targetFps}fps)`),
+          ? '无字幕纯静音 MP4 已导出（未覆盖主成片）'
+          : (isSilent ? '纯静音 MP4 已导出（未覆盖主成片）' : `MP4 已导出 (${targetFps}fps)`),
       });
     } catch (err) {
       if (isCancelledError(err)) {
@@ -2026,9 +2163,9 @@ export function useVideoStudio(wb) {
     const ok = wb.confirmAction
       ? await wb.confirmAction({
           title: '删除视频项目',
-          message: `确认删除「${activeProject.value.title || activeProject.value.topic}」及其所有段落吗？此操作不可撤销。`,
-          confirmText: '确认删除',
-          danger: true,
+          content: `确认删除「${activeProject.value.title || activeProject.value.topic}」及其所有段落吗？此操作不可撤销。`,
+          positiveText: '确认删除',
+          type: 'error',
         })
       : window.confirm('确认删除当前视频项目？');
     if (!ok) return;
@@ -2212,7 +2349,7 @@ export function useVideoStudio(wb) {
       const projRes = await wb.request('/api/video/projects').catch(() => null);
       if (projRes?.projects) projects.value = projRes.projects;
       if (activeProjectId.value) {
-        await loadProjectDetail(activeProjectId.value, { preserveError: true });
+        await loadProjectDetail(activeProjectId.value, { preserveError: true, targetSceneId: activeSceneId.value });
       }
     } catch {
       // ignore refresh error
@@ -2264,6 +2401,9 @@ export function useVideoStudio(wb) {
     conceptsVisualBible,
     conceptMetaphorsDraft,
     conceptsDirectionHint,
+    conceptsTargetDurationSec,
+    conceptsDurationEstimateText,
+    conceptsDurationChanged,
     conceptsMeta,
     lockedConceptCount,
     currentConceptVersion,
@@ -2282,11 +2422,11 @@ export function useVideoStudio(wb) {
     audioModeOptions,
     segmentVisualModeOptions,
     visualModeOptions,
+    targetDurationOptions,
     getStyleSwatchBg,
     getStyleSwatchCard,
     getStyleSwatchInk,
     getStyleSwatchAccent,
-    beatCountOptions,
     isLandscapeCinema,
     activeScene,
     firstSceneHasPreview,

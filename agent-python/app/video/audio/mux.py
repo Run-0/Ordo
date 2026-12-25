@@ -7,7 +7,7 @@ import subprocess
 from typing import Any, Sequence
 
 from app.video.audio.bgm_catalog import BUILTIN_BGM_CATALOG, get_bgm_info, synthesize_procedural_bgm_wav
-from app.video.audio.sfx import synthesize_ambient_drone_wav, synthesize_sfx_wav
+from app.video.audio.sfx import SFX_TYPES, synthesize_ambient_drone_wav, synthesize_sfx_wav
 
 
 def resolve_ffmpeg_bin() -> str:
@@ -127,7 +127,13 @@ def concat_scenes_lossless(clip_paths: Sequence[Path], out_video_path: Path, ffm
         "-movflags", "+faststart",
         str(out_video_path),
     ]
-    subprocess.run(cmd, capture_output=True, check=True, timeout=45)
+    try:
+        subprocess.run(cmd, capture_output=True, check=True, timeout=60)
+    except subprocess.TimeoutExpired as exc:
+        raise RuntimeError("FFmpeg 无损拼接视频超时，请重试。") from exc
+    except subprocess.CalledProcessError as exc:
+        err_tail = (exc.stderr or b"").decode("utf-8", errors="ignore")[-360:].strip()
+        raise RuntimeError(f"FFmpeg 无损拼接视频失败 (exit={exc.returncode}): {err_tail}") from exc
     return out_video_path
 
 
@@ -201,6 +207,7 @@ def mux_final_video(
             duration_sec=total_duration + 1.5,
             bpm=effective_bpm,
             mood=str(bgm_meta.get("mood") or "tech_minimal"),
+            max_loop_bars=4 if total_duration > 20.0 else None,
         )
     elif audio_mode == "cinema_sfx":
         # Ultra-subtle -28dBFS ambient room tone when no external BGM is selected
@@ -229,13 +236,14 @@ def mux_final_video(
     for scene in scenes:
         for ev in scene.get("sfxEvents") or []:
             raw_type = ev.get("type")
-            kind = ("tick" if raw_type is None else str(raw_type)).strip()
-            if kind.lower() in ("silent", "none", ""):
+            kind = ("tick" if raw_type is None else str(raw_type)).strip().lower()
+            if kind in ("silent", "none", ""):
                 continue
+            safe_kind = kind if kind in SFX_TYPES else "click"
             at_sec = cursor_sec + float(ev.get("at", 0.0))
             delay_ms = max(0, int(round(at_sec * 1000)))
             gain = max(0.05, min(0.85, float(ev.get("gain", 0.45))))
-            wav = synthesize_sfx_wav(kind, sfx_dir / f"{kind}.wav")
+            wav = synthesize_sfx_wav(safe_kind, sfx_dir / f"{safe_kind}.wav")
             global_sfx.append((delay_ms, wav, gain))
         cursor_sec += float(scene.get("durationSec") or 4.0)
     # Evenly subsample SFX events across long films instead of truncating the tail
@@ -272,8 +280,10 @@ def mux_final_video(
 
     # cinema_sfx: ambient drone already mastered at -28dBFS (1.0); external BGM softly ducked to 0.24 so SFX shine
     bgm_vol = 1.0 if using_ambient_drone else (0.24 if audio_mode == "cinema_sfx" else 0.72)
+    fade_out_st = max(0.0, total_duration - 0.45)
+    bgm_fade = f",afade=t=in:st=0:d=0.18,afade=t=out:st={fade_out_st:.3f}:d=0.45" if (resolved_bgm is not None and not using_ambient_drone and total_duration > 1.2) else ""
     filter_parts.append(
-        f"[{bgm_input_idx}:a]aformat=sample_rates=44100:channel_layouts=stereo,volume={bgm_vol:.2f}[bgm_main]"
+        f"[{bgm_input_idx}:a]aformat=sample_rates=44100:channel_layouts=stereo,volume={bgm_vol:.2f}{bgm_fade}[bgm_main]"
     )
     mix_inputs = ["[bgm_main]", *sfx_labels]
     if len(mix_inputs) == 1:
@@ -297,7 +307,13 @@ def mux_final_video(
         "-movflags", "+faststart",
         str(output_mp4_path),
     ]
-    subprocess.run(cmd, capture_output=True, check=True, timeout=90)
+    try:
+        subprocess.run(cmd, capture_output=True, check=True, timeout=120)
+    except subprocess.TimeoutExpired as exc:
+        raise RuntimeError("FFmpeg 成片混音封装超时，请重试。") from exc
+    except subprocess.CalledProcessError as exc:
+        err_tail = (exc.stderr or b"").decode("utf-8", errors="ignore")[-360:].strip()
+        raise RuntimeError(f"FFmpeg 成片混音封装失败 (exit={exc.returncode}): {err_tail}") from exc
 
     return {
         "outputMp4Path": str(output_mp4_path),

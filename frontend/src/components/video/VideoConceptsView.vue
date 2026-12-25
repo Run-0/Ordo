@@ -2,10 +2,23 @@
   <div class="vp-concepts-panel ios-card">
     <div class="vp-concepts-head">
       <div>
-        <h2 class="vp-create-title">{{ s.activeProject.title || s.activeProject.topic }}</h2>
+        <div class="vp-create-title-row">
+          <h2 class="vp-create-title">{{ s.activeProject.title || s.activeProject.topic }}</h2>
+          <span v-if="s.conceptsDurationEstimateText" id="video-concepts-duration-est" class="vp-concepts-lock-pill">
+            {{ s.conceptsDurationEstimateText }}
+          </span>
+        </div>
         <p v-if="s.conceptsMeta.oneLineThesis" class="vp-thesis-line">{{ s.conceptsMeta.oneLineThesis }}</p>
       </div>
       <div class="vp-concepts-actions">
+        <n-select
+          id="video-concepts-duration-select"
+          v-model:value="s.conceptsTargetDurationSec"
+          size="small"
+          style="width: 112px;"
+          :options="s.targetDurationOptions"
+          :disabled="s.busy"
+        />
         <n-select
           id="video-concepts-style-select"
           :value="s.activeProject.styleId || ''"
@@ -15,7 +28,15 @@
           :disabled="s.busy"
           @update:value="s.runSwitchProjectStyle"
         />
-        <n-button id="video-regen-concepts-btn" size="small" secondary :loading="s.busyAction === 'concepts'" :disabled="s.busy" @click="s.runGenerateConcepts">
+        <n-button
+          id="video-regen-concepts-btn"
+          size="small"
+          :type="s.conceptsDurationChanged ? 'warning' : 'default'"
+          secondary
+          :loading="s.busyAction === 'concepts'"
+          :disabled="s.busy"
+          @click="s.runGenerateConcepts"
+        >
           重新规划
         </n-button>
         <n-button size="small" secondary :loading="s.busyAction === 'save_concepts'" :disabled="s.busy" @click="s.runSaveConcepts">
@@ -32,6 +53,10 @@
           生成分镜 →
         </n-button>
       </div>
+    </div>
+
+    <div v-if="s.conceptsDurationChanged" id="video-concepts-duration-hint" class="vp-qc-warn-box" style="margin-bottom: 10px;">
+      目标时长已调整，点击「重新规划」按新时长重拆段落；直接点「生成分镜 →」会沿用当前 {{ s.conceptMetaphorsDraft.length }} 张段落卡片。
     </div>
 
     <div class="vp-concepts-regen-bar">
@@ -96,7 +121,7 @@
             >
               {{ item.locked ? '已锁定' : '锁定' }}
             </button>
-            <n-button text size="tiny" type="error" :disabled="s.busy" @click="s.removeMetaphor(idx)">删除</n-button>
+            <n-button text size="tiny" type="error" :disabled="s.busy || s.conceptMetaphorsDraft.length <= 1" @click="s.removeMetaphor(idx)">删除</n-button>
           </div>
         </div>
         <div class="vp-field">
@@ -104,7 +129,7 @@
           <n-input v-model:value="item.concept" size="small" placeholder="本段核心观点" />
         </div>
         <div class="vp-field">
-          <label>画面画法</label>
+          <label>镜头配方</label>
           <n-select
             v-model:value="item.visualMode"
             size="small"
@@ -125,7 +150,7 @@
           <n-input v-model:value="item.whyItClicks" type="textarea" :autosize="{ minRows: 2, maxRows: 3 }" size="small" />
         </div>
       </article>
-      <button type="button" class="vp-metaphor-add" :disabled="s.busy" @click="s.addMetaphor">+ 添加段落</button>
+      <button v-if="s.conceptMetaphorsDraft.length < 10" type="button" class="vp-metaphor-add" :disabled="s.busy" @click="s.addMetaphor">+ 添加段落</button>
     </div>
   </div>
 </template>

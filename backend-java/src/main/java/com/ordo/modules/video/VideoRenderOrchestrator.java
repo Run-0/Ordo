@@ -13,10 +13,14 @@ import org.springframework.stereotype.Service;
 
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -30,6 +34,7 @@ import static com.ordo.modules.video.VideoExecutionSupport.VALID_VISUAL_MODES;
 import static com.ordo.modules.video.VideoExecutionSupport.buildVideoLockMeta;
 import static com.ordo.modules.video.VideoExecutionSupport.currentTraceId;
 import static com.ordo.modules.video.VideoExecutionSupport.extractAppliedInstruction;
+import static com.ordo.modules.video.VideoExecutionSupport.inferWorldPresetFromStyle;
 import static com.ordo.modules.video.VideoExecutionSupport.resolveContentTrack;
 import static com.ordo.modules.video.VideoExecutionSupport.resolveVisualMode;
 import static com.ordo.modules.video.VideoExecutionSupport.stringVal;
@@ -362,13 +367,10 @@ public class VideoRenderOrchestrator {
             throw new ApiException(ex.getStatus(), ex.getMessage(), ex.getCode());
         }
 
-        Map<String, Object> mergedQc = new LinkedHashMap<>(
+        Map<String, Object> mergedQc = preserveQcMetadata(
+                scene,
                 prevRes.get("qcReport") instanceof Map<?, ?> m ? (Map<String, Object>) m : Map.of()
         );
-        String prevApplied = extractAppliedInstruction(scene);
-        if (!prevApplied.isBlank()) mergedQc.put("appliedInstruction", prevApplied);
-        List<String> prevNeg = extractRejectedMemory(scene);
-        if (!prevNeg.isEmpty()) mergedQc.put("rejectedMemory", prevNeg);
 
         repository.updateScenePreviewOnly(
                 userId,
@@ -379,9 +381,44 @@ public class VideoRenderOrchestrator {
                 stringVal(prevRes.get("previewClipUrl")),
                 mergedQc
         );
+        // If scene was previously QC_WARN only due to a transient preview timeout and Level 1 QC passes now, restore CODE_READY
+        if ("QC_WARN".equalsIgnoreCase(stringVal(scene.get("status"))) && !stringVal(prevRes.get("previewClipUrl")).isBlank()) {
+            boolean l1Passed = mergedQc.get("level1") instanceof Map<?, ?> l1 && Boolean.TRUE.equals(l1.get("passed"));
+            boolean vlmFailed = mergedQc.get("level2Vlm") instanceof Map<?, ?> vlm
+                    && !Boolean.TRUE.equals(vlm.get("skipped"))
+                    && Boolean.FALSE.equals(vlm.get("passed"));
+            if (l1Passed && !vlmFailed) {
+                repository.updateSceneQcStatus(userId, sceneId, "CODE_READY", mergedQc);
+            }
+        }
         Map<String, Object> updatedScene = support.signSceneUrls(repository.findScene(userId, sceneId).orElseThrow());
         tryAutoStitchFullPreview(userId, projectId);
         return Map.of("ok", true, "scene", updatedScene, "previewFps", previewFps);
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Map<String, Object> preserveQcMetadata(Map<String, Object> scene, Map<String, Object> freshQc) {
+        Map<String, Object> mergedQc = new LinkedHashMap<>(freshQc != null ? freshQc : Map.of());
+        mergedQc.remove("previewWarning");
+        mergedQc.remove("previewStyleStale");
+        if (scene != null && scene.get("qcReport") instanceof Map<?, ?> oldQc) {
+            for (String key : List.of("userIntent", "isAutoVlmRefine", "qcDismissed", "level2Vlm", "attempts", "qcAttempts")) {
+                if (oldQc.containsKey(key) && !mergedQc.containsKey(key)) {
+                    mergedQc.put(key, oldQc.get(key));
+                }
+            }
+        }
+        String prevApplied = extractAppliedInstruction(scene);
+        if (!prevApplied.isBlank()) mergedQc.put("appliedInstruction", prevApplied);
+        List<String> prevNeg = extractRejectedMemory(scene);
+        if (!prevNeg.isEmpty()) mergedQc.put("rejectedMemory", prevNeg);
+        return mergedQc;
+    }
+
+    private static boolean isPreviewStyleStale(Map<String, Object> scene) {
+        return scene != null
+                && scene.get("qcReport") instanceof Map<?, ?> qc
+                && Boolean.TRUE.equals(qc.get("previewStyleStale"));
     }
 
     @SuppressWarnings("unchecked")
@@ -477,8 +514,14 @@ public class VideoRenderOrchestrator {
         boolean preserveExisting = body == null || !Boolean.FALSE.equals(body.get("preserveExistingCode"));
         String existingCode = stringVal(scene.get("codeContent")).trim();
         boolean useLlm = body == null || body.get("useLlm") == null || Boolean.TRUE.equals(body.get("useLlm"));
+        List<Integer> selectedCueIndices = preserveExisting
+                ? extractSelectedCueIndices(body, scene)
+                : List.of();
 
         payload.put("instruction", instruction);
+        if (!selectedCueIndices.isEmpty()) {
+            payload.put("selectedCueIndices", selectedCueIndices);
+        }
         if (preserveExisting && !instruction.isBlank() && !existingCode.isBlank()) {
             payload.put("existingCode", existingCode);
             List<String> memPos = collectAppliedMemory(scene, 5);
@@ -502,7 +545,7 @@ public class VideoRenderOrchestrator {
         try {
             support.checkJobNotCancelled(parentJobId);
             Map<String, String> sceneLockMeta = buildVideoLockMeta(jobId, projectId, sceneId);
-            Map<String, Object> res = support.runWithOptionalLlmGuard(userId, "视频单段代码生成", useLlm, lockHeldByBatch, sceneLockMeta, jobId, (llmCfg, traceId) -> {
+            Map<String, Object> res = support.runWithOptionalLlmGuard(userId, "视频单段代码生成", useLlm, vlmCfg != null, lockHeldByBatch, sceneLockMeta, jobId, (llmCfg, traceId) -> {
                 if (llmCfg != null) payload.put("llmConfig", llmCfg);
                 return pythonVideoClient.generateSceneCode(payload, traceId);
             });
@@ -673,7 +716,9 @@ public class VideoRenderOrchestrator {
         List<Integer> pendingIndices = new ArrayList<>();
         for (int i = 0; i < total; i++) {
             Map<String, Object> sc = scenes.get(i);
-            if (force || stringVal(sc.get("codeContent")).isBlank()) {
+            boolean needsCode = stringVal(sc.get("codeContent")).isBlank()
+                    || "DRAFT".equalsIgnoreCase(stringVal(sc.get("status")));
+            if (force || needsCode) {
                 pendingIndices.add(i);
             } else if (jobId != null) {
                 int pct = 5 + (int) Math.round((i / (double) Math.max(1, total)) * 90.0);
@@ -691,7 +736,7 @@ public class VideoRenderOrchestrator {
                 if (jobId != null) {
                     repository.updateJobStatus(jobId, "RUNNING", pct, "", Map.of("currentScene", idx + 1, "totalScenes", total));
                     String label = sampleOnly
-                            ? "正在生成第 1 段 30 秒样片代码、6 帧拼图与预览…"
+                            ? "正在生成第 1 段样片代码、6 帧拼图与预览…"
                             : "正在生成第 " + (idx + 1) + "/" + total + " 段代码与 30fps 预览…";
                     support.emitProgress(jobId, "RUNNING", pct, label, Map.of("sceneId", scId, "currentScene", idx + 1, "totalScenes", total));
                 }
@@ -716,9 +761,11 @@ public class VideoRenderOrchestrator {
             support.checkJobNotCancelled(jobId);
             ConnectionService connectionService = support.getConnectionService();
             AiConcurrencyLockService lockService = support.getLockService();
-            boolean needOuterLock = useLlm && connectionService != null && lockService != null;
+            boolean hasBatchVlm = !vlmProviderId.isBlank() && !vlmModel.isBlank();
+            boolean needOuterLock = (useLlm || hasBatchVlm) && connectionService != null && lockService != null;
+            long batchLockSec = Math.min(2400L, Math.max(1200L, pendingIndices.size() * 240L));
             AiConcurrencyLockService.LockHandle batchLock = needOuterLock
-                    ? lockService.tryAcquire(userId, "视频全片并发生成", "video", 1200L, buildVideoLockMeta(jobId, projectId, null))
+                    ? lockService.tryAcquire(userId, "视频全片并发生成", "video", batchLockSec, buildVideoLockMeta(jobId, projectId, null))
                     : null;
             if (batchLock != null && jobId != null && !jobId.isBlank()) {
                 lockService.registerCancelHook(batchLock, () -> support.cancelRunningVideoJobOnly(userId, jobId));
@@ -729,7 +776,7 @@ public class VideoRenderOrchestrator {
                 t.setDaemon(true);
                 return t;
             });
-            List<Future<?>> batchFutures = new ArrayList<>();
+            List<Future<?>> batchFutures = new CopyOnWriteArrayList<>();
             VideoExecutionSupport.RunningVideoJob parentTracker = support.getActiveJob(jobId);
             try {
                 boolean lockHeldByBatch = batchLock != null;
@@ -866,7 +913,7 @@ public class VideoRenderOrchestrator {
             result.put("previewVideoUrl", previewVideoUrl);
             repository.updateJobStatus(jobId, "DONE", 100, "", result);
             String doneMsg = sampleOnly
-                    ? "第 1 段 30 秒样片与 6 帧拼图已就绪，请验收后放行全片"
+                    ? "第 1 段样片与 6 帧拼图已就绪，请验收后放行全片"
                     : "全部 " + total + " 段预览与整片预览已就绪";
             support.emitProgress(jobId, "DONE", 100, doneMsg, result);
         }
@@ -876,12 +923,65 @@ public class VideoRenderOrchestrator {
     /**
      * Fast (~1s) lossless `-c:v copy` concat of all scenes' 30fps preview clips + audio for full-film preview.
      */
+    @SuppressWarnings("unchecked")
     public Map<String, Object> buildFullPreview(long userId, String projectId) {
         Map<String, Object> project = repository.findProject(userId, projectId)
                 .orElseThrow(() -> ApiException.notFound("视频项目不存在。"));
         List<Map<String, Object>> scenes = repository.listScenes(userId, projectId);
         if (scenes.isEmpty()) {
             throw ApiException.badRequest("请先生成分镜。");
+        }
+        String aspectRatio = stringVal(project.get("aspectRatio")).isBlank() ? "16:9" : stringVal(project.get("aspectRatio"));
+        String worldPreset = stringVal(project.get("worldPreset")).isBlank() ? "nocturne" : stringVal(project.get("worldPreset"));
+        Map<String, Object> activeStyle = support.resolveStyleForProject(userId, stringVal(project.get("styleId")).trim(), worldPreset);
+        boolean refreshedAny = false;
+        for (Map<String, Object> s : scenes) {
+            boolean hasClip = !stringVal(s.get("previewClipUrl")).isBlank() || !stringVal(s.get("renderedClipUrl")).isBlank();
+            boolean hasCode = !stringVal(s.get("codeContent")).isBlank();
+            if (!hasClip && !hasCode) {
+                throw ApiException.badRequest("还有未生成预览画面的分镜，请先点击「一键生成全部画面」。");
+            }
+            // If project style switched since this scene's preview was rendered (or preview is missing while code exists),
+            // refresh this scene's 30fps preview at 0-Token so full-film preview never mixes old and new themes.
+            if (hasCode && (!hasClip || isPreviewStyleStale(s))) {
+                Map<String, Object> pPayload = new LinkedHashMap<>();
+                pPayload.put("userId", userId);
+                pPayload.put("projectId", projectId);
+                pPayload.put("sceneId", s.get("id"));
+                pPayload.put("code", s.get("codeContent"));
+                pPayload.put("aspectRatio", aspectRatio);
+                pPayload.put("durationSec", s.getOrDefault("durationSec", 14.0));
+                pPayload.put("beats", s.getOrDefault("beats", List.of()));
+                pPayload.put("sampleTimes", s.getOrDefault("sampleTimes", List.of()));
+                pPayload.put("subtitles", s.getOrDefault("subtitles", List.of()));
+                pPayload.put("styleMeta", activeStyle.getOrDefault("meta", Map.of()));
+                pPayload.put("audioMode", project.get("audioMode"));
+                pPayload.put("previewFps", 30);
+                try {
+                    Map<String, Object> prevRes = pythonVideoClient.previewSceneOnly(pPayload, currentTraceId());
+                    if (prevRes != null && Boolean.TRUE.equals(prevRes.get("ok"))) {
+                        Map<String, Object> mergedQc = preserveQcMetadata(
+                                s,
+                                prevRes.get("qcReport") instanceof Map<?, ?> m ? (Map<String, Object>) m : Map.of()
+                        );
+                        repository.updateScenePreviewOnly(
+                                userId,
+                                stringVal(s.get("id")),
+                                prevRes.get("previewFrames") instanceof List<?> l ? l : List.of(),
+                                stringVal(prevRes.get("contactSheetUrl")),
+                                stringVal(prevRes.get("blindContactSheetUrl")),
+                                stringVal(prevRes.get("previewClipUrl")),
+                                mergedQc
+                        );
+                        refreshedAny = true;
+                    }
+                } catch (PythonWorkflowException ex) {
+                    throw new ApiException(ex.getStatus(), ex.getMessage(), ex.getCode());
+                }
+            }
+        }
+        if (refreshedAny) {
+            scenes = repository.listScenes(userId, projectId);
         }
         for (Map<String, Object> s : scenes) {
             if (stringVal(s.get("previewClipUrl")).isBlank() && stringVal(s.get("renderedClipUrl")).isBlank()) {
@@ -914,7 +1014,8 @@ public class VideoRenderOrchestrator {
         return Map.of(
                 "ok", true,
                 "previewVideoUrl", signed,
-                "project", support.signProjectUrls(repository.findProject(userId, projectId).orElseThrow())
+                "project", support.signProjectUrls(repository.findProject(userId, projectId).orElseThrow()),
+                "scenes", repository.listScenes(userId, projectId).stream().map(support::signSceneUrls).toList()
         );
     }
 
@@ -923,7 +1024,8 @@ public class VideoRenderOrchestrator {
             List<Map<String, Object>> scenes = repository.listScenes(userId, projectId);
             if (scenes.isEmpty()) return "";
             boolean allReady = scenes.stream().allMatch(
-                    s -> !stringVal(s.get("previewClipUrl")).isBlank() || !stringVal(s.get("renderedClipUrl")).isBlank()
+                    s -> (!stringVal(s.get("previewClipUrl")).isBlank() || !stringVal(s.get("renderedClipUrl")).isBlank())
+                            && !isPreviewStyleStale(s)
             );
             if (!allReady) return "";
             Map<String, Object> out = buildFullPreview(userId, projectId);
@@ -934,8 +1036,9 @@ public class VideoRenderOrchestrator {
     }
 
     /**
-     * 0-Token instant theme switch: updates project's style_id, clears cached final rendered clips,
-     * and optionally re-renders the active scene's 30fps preview with zero LLM tokens.
+     * 0-Token instant theme switch: updates project's style_id & world_preset, clears cached final rendered clips,
+     * marks other generated scenes' previews as style-stale (auto-refreshed on full-film preview),
+     * and re-renders the active scene's 30fps preview with zero LLM tokens.
      */
     @SuppressWarnings("unchecked")
     public Map<String, Object> switchProjectStyle(long userId, String projectId, Map<String, Object> body) {
@@ -943,16 +1046,24 @@ public class VideoRenderOrchestrator {
                 .orElseThrow(() -> ApiException.notFound("视频项目不存在。"));
         String rawStyleId = body != null ? stringVal(body.get("styleId")).trim() : "";
         String styleId = (rawStyleId.isEmpty() || "none".equalsIgnoreCase(rawStyleId)) ? null : rawStyleId;
+        String currentPreset = stringVal(project.get("worldPreset")).isBlank() ? "nocturne" : stringVal(project.get("worldPreset"));
+        Map<String, Object> chosenStyle = null;
         if (styleId != null) {
-            repository.findStyleAccessible(userId, styleId)
+            chosenStyle = repository.findStyleAccessible(userId, styleId)
                     .orElseThrow(() -> ApiException.badRequest("所选风格不存在或无权使用。"));
         }
-        repository.updateProjectStyle(userId, projectId, styleId);
+        String nextWorldPreset = chosenStyle != null ? inferWorldPresetFromStyle(chosenStyle, currentPreset) : currentPreset;
+        if (chosenStyle != null && !nextWorldPreset.equals(currentPreset)) {
+            repository.updateProjectStyle(userId, projectId, styleId, nextWorldPreset);
+        } else {
+            repository.updateProjectStyle(userId, projectId, styleId);
+        }
 
         String previewSceneId = body != null ? stringVal(body.get("previewSceneId")).trim() : "";
-        String worldPreset = stringVal(project.get("worldPreset")).isBlank() ? "nocturne" : stringVal(project.get("worldPreset"));
         String aspectRatio = stringVal(project.get("aspectRatio")).isBlank() ? "16:9" : stringVal(project.get("aspectRatio"));
-        Map<String, Object> newStyle = support.resolveStyleForProject(userId, styleId, worldPreset);
+        Map<String, Object> newStyle = chosenStyle != null
+                ? chosenStyle
+                : support.resolveStyleForProject(userId, styleId, nextWorldPreset);
         List<Map<String, Object>> allScenes = repository.listScenes(userId, projectId);
         Map<String, Object> targetScene = null;
         if (!previewSceneId.isBlank()) {
@@ -961,6 +1072,18 @@ public class VideoRenderOrchestrator {
         if (targetScene == null) {
             targetScene = allScenes.stream().filter(s -> !stringVal(s.get("codeContent")).isBlank()).findFirst().orElse(null);
         }
+        String targetSceneId = targetScene != null ? stringVal(targetScene.get("id")) : "";
+        for (Map<String, Object> other : allScenes) {
+            String otherId = stringVal(other.get("id"));
+            if (otherId.equals(targetSceneId) || stringVal(other.get("codeContent")).isBlank()) continue;
+            Map<String, Object> staleQc = new LinkedHashMap<>(
+                    other.get("qcReport") instanceof Map<?, ?> m ? (Map<String, Object>) m : Map.of()
+            );
+            staleQc.put("previewStyleStale", true);
+            String otherStatus = stringVal(other.get("status")).isBlank() ? "CODE_READY" : stringVal(other.get("status"));
+            repository.updateSceneQcStatus(userId, otherId, otherStatus, staleQc);
+        }
+
         String previewWarning = "";
         if (targetScene != null && !stringVal(targetScene.get("codeContent")).isBlank()) {
             try {
@@ -978,6 +1101,10 @@ public class VideoRenderOrchestrator {
                 pPayload.put("audioMode", project.get("audioMode"));
                 Map<String, Object> prevRes = pythonVideoClient.previewSceneOnly(pPayload, currentTraceId());
                 if (prevRes != null && Boolean.TRUE.equals(prevRes.get("ok"))) {
+                    Map<String, Object> mergedQc = preserveQcMetadata(
+                            targetScene,
+                            prevRes.get("qcReport") instanceof Map<?, ?> m ? (Map<String, Object>) m : Map.of()
+                    );
                     repository.updateScenePreviewOnly(
                             userId,
                             stringVal(targetScene.get("id")),
@@ -985,7 +1112,7 @@ public class VideoRenderOrchestrator {
                             stringVal(prevRes.get("contactSheetUrl")),
                             stringVal(prevRes.get("blindContactSheetUrl")),
                             stringVal(prevRes.get("previewClipUrl")),
-                            prevRes.get("qcReport") instanceof Map<?, ?> m ? (Map<String, Object>) m : Map.of()
+                            mergedQc
                     );
                 }
             } catch (Exception ex) {
@@ -1016,6 +1143,7 @@ public class VideoRenderOrchestrator {
         }
 
         boolean async = body != null && Boolean.TRUE.equals(body.get("async"));
+        boolean useLlm = body == null || body.get("useLlm") == null || Boolean.TRUE.equals(body.get("useLlm"));
         String rawOverride = body != null ? stringVal(body.get("audioModeOverride")).trim().toLowerCase() : "";
         String audioModeOverride = "silent".equals(rawOverride) ? "silent" : "";
         boolean hideSubtitles = body != null && Boolean.TRUE.equals(body.get("hideSubtitles"));
@@ -1030,7 +1158,7 @@ public class VideoRenderOrchestrator {
             support.submitTrackedJob(jobId, userId, () -> {
                 MDC.put("traceId", traceId);
                 try {
-                    executeRenderProject(userId, projectId, project, scenes, fps, jobId, vlmProviderId, vlmModel, audioModeOverride, hideSubtitles);
+                    executeRenderProject(userId, projectId, project, scenes, fps, jobId, vlmProviderId, vlmModel, audioModeOverride, hideSubtitles, useLlm);
                 } catch (Exception ex) {
                     if (support.isJobCancelled(jobId) || support.isCancelledException(ex)) {
                         support.markJobCancelled(jobId, Map.of("projectId", projectId));
@@ -1046,7 +1174,7 @@ public class VideoRenderOrchestrator {
             return Map.of("ok", true, "async", true, "jobId", jobId);
         }
 
-        return executeRenderProject(userId, projectId, project, scenes, fps, jobId, vlmProviderId, vlmModel, audioModeOverride, hideSubtitles);
+        return executeRenderProject(userId, projectId, project, scenes, fps, jobId, vlmProviderId, vlmModel, audioModeOverride, hideSubtitles, useLlm);
     }
 
     private Map<String, Object> executeRenderProject(
@@ -1059,7 +1187,8 @@ public class VideoRenderOrchestrator {
             String vlmProviderId,
             String vlmModel,
             String audioModeOverride,
-            boolean hideSubtitles
+            boolean hideSubtitles,
+            boolean useLlm
     ) {
         String aspectRatio = stringVal(project.get("aspectRatio")).isBlank() ? "16:9" : stringVal(project.get("aspectRatio"));
         String worldPreset = stringVal(project.get("worldPreset")).isBlank() ? "nocturne" : stringVal(project.get("worldPreset"));
@@ -1073,13 +1202,15 @@ public class VideoRenderOrchestrator {
                 support.checkJobNotCancelled(jobId);
                 Map<String, Object> scene = scenes.get(i);
                 String sceneId = stringVal(scene.get("id"));
-                // Generate code automatically if scene hasn't compiled yet
-                if (stringVal(scene.get("codeContent")).isBlank()) {
+                // Generate code automatically if scene hasn't compiled yet or storyboard/recipe was edited (DRAFT)
+                boolean needsCode = stringVal(scene.get("codeContent")).isBlank()
+                        || "DRAFT".equalsIgnoreCase(stringVal(scene.get("status")));
+                if (needsCode) {
                     int genPct = 8 + (int) Math.round((i / (double) total) * 35.0);
                     repository.updateJobStatus(jobId, "RUNNING", genPct, "", Map.of("sceneId", sceneId));
-                    support.emitProgress(jobId, "RUNNING", genPct, "第 " + (i + 1) + "/" + total + " 幕尚无代码，正在调用大模型编写动效…", Map.of("sceneId", sceneId));
+                    support.emitProgress(jobId, "RUNNING", genPct, "第 " + (i + 1) + "/" + total + " 段待重绘，正在调用大模型编写动效…", Map.of("sceneId", sceneId));
                     Map<String, Object> subBody = new LinkedHashMap<>();
-                    subBody.put("useLlm", true);
+                    subBody.put("useLlm", useLlm);
                     if (vlmProviderId != null && !vlmProviderId.isBlank() && vlmModel != null && !vlmModel.isBlank()) {
                         subBody.put("vlmProviderId", vlmProviderId);
                         subBody.put("vlmModel", vlmModel);
@@ -1130,7 +1261,9 @@ public class VideoRenderOrchestrator {
             String effectiveAudioMode = (audioModeOverride != null && !audioModeOverride.isBlank())
                     ? audioModeOverride
                     : stringVal(project.get("audioMode"));
+            boolean isSilentVariant = "silent".equals(audioModeOverride) || hideSubtitles;
             muxPayload.put("audioMode", effectiveAudioMode);
+            muxPayload.put("silentExport", isSilentVariant);
             muxPayload.put("worldPreset", worldPreset);
             String bgmId = "silent".equals(effectiveAudioMode) ? "" : stringVal(project.get("bgmId"));
             muxPayload.put("bgmId", bgmId);
@@ -1144,31 +1277,48 @@ public class VideoRenderOrchestrator {
             Map<String, Object> muxRes = pythonVideoClient.muxProject(muxPayload, currentTraceId());
             String videoUrl = stringVal(muxRes.get("outputVideoUrl"));
             String srtUrl = stringVal(muxRes.get("outputSrtUrl"));
-            repository.updateProjectOutput(userId, projectId, videoUrl, srtUrl, "RENDERED");
+            if (!isSilentVariant) {
+                repository.updateProjectOutput(userId, projectId, videoUrl, srtUrl, "RENDERED");
+            }
 
             String signedVideoUrl = support.signMediaUrl(videoUrl);
             String signedSrtUrl = support.signMediaUrl(srtUrl);
-            Map<String, Object> finalResult = Map.of(
-                    "outputVideoUrl", signedVideoUrl,
-                    "outputSrtUrl", signedSrtUrl,
-                    "fps", fps,
-                    "losslessVideoCopy", true
-            );
+            Map<String, Object> finalResult = new LinkedHashMap<>();
+            finalResult.put("outputVideoUrl", signedVideoUrl);
+            finalResult.put("outputSrtUrl", signedSrtUrl);
+            finalResult.put("fps", fps);
+            finalResult.put("losslessVideoCopy", true);
+            finalResult.put("silentExport", isSilentVariant);
             repository.updateJobStatus(jobId, "DONE", 100, "", finalResult);
-            support.emitProgress(jobId, "DONE", 100, "1080p 成片已导出完成", finalResult);
+            support.emitProgress(
+                    jobId,
+                    "DONE",
+                    100,
+                    isSilentVariant ? "无字幕纯静音版 MP4 已导出（未覆盖主成片）" : "1080p 成片已导出完成",
+                    finalResult
+            );
 
             return Map.of(
                     "ok", true,
                     "jobId", jobId,
                     "outputVideoUrl", signedVideoUrl,
                     "outputSrtUrl", signedSrtUrl,
+                    "silentExport", isSilentVariant,
                     "project", support.signProjectUrls(repository.findProject(userId, projectId).orElseThrow())
             );
         } catch (PythonWorkflowException ex) {
+            if (support.isJobCancelled(jobId) || support.isCancelledException(ex)) {
+                support.markJobCancelled(jobId, Map.of("projectId", projectId));
+                throw new ApiException(HttpStatus.REQUEST_TIMEOUT, "已停止导出，原有成片已保留。", "USER_CANCELLED");
+            }
             repository.updateJobStatus(jobId, "FAILED", 100, ex.getMessage(), Map.of());
             support.emitProgress(jobId, "FAILED", 100, ex.getMessage(), Map.of());
             throw new ApiException(ex.getStatus(), ex.getMessage(), ex.getCode());
         } catch (ApiException ex) {
+            if (support.isJobCancelled(jobId) || support.isCancelledException(ex)) {
+                support.markJobCancelled(jobId, Map.of("projectId", projectId));
+                throw ex;
+            }
             repository.updateJobStatus(jobId, "FAILED", 100, ex.getMessage(), Map.of());
             support.emitProgress(jobId, "FAILED", 100, ex.getMessage(), Map.of());
             throw ex;
@@ -1286,7 +1436,11 @@ public class VideoRenderOrchestrator {
                 ? stringVal(scene.get("contactSheetUrl"))
                 : stringVal(scene.get("blindContactSheetUrl")));
         String userFocus = body != null ? stringVal(body.get("instruction")).trim() : "";
+        List<Integer> selectedCueIndices = extractSelectedCueIndices(body, scene);
         payload.put("userFocus", userFocus);
+        if (!selectedCueIndices.isEmpty()) {
+            payload.put("selectedCueIndices", selectedCueIndices);
+        }
         List<String> memPos = collectAppliedMemory(scene, 5);
         if (!memPos.isEmpty()) payload.put("editMemoryPositive", memPos);
         List<String> memNeg = collectNegativeMemory(scene);
@@ -1294,7 +1448,7 @@ public class VideoRenderOrchestrator {
         payload.put("vlmConfig", vlmCfg);
 
         boolean useLlm = body == null || body.get("useLlm") == null || Boolean.TRUE.equals(body.get("useLlm"));
-        Map<String, Object> res = support.runWithOptionalLlmGuard(userId, "视频VLM看图精修", useLlm, false, buildVideoLockMeta(jobId, projectId, sceneId), jobId, (llmCfg, traceId) -> {
+        Map<String, Object> res = support.runWithOptionalLlmGuard(userId, "视频VLM看图精修", useLlm, true, false, buildVideoLockMeta(jobId, projectId, sceneId), jobId, (llmCfg, traceId) -> {
             if (llmCfg != null) payload.put("llmConfig", llmCfg);
             return pythonVideoClient.vlmRefineScene(payload, traceId);
         });
@@ -1367,6 +1521,36 @@ public class VideoRenderOrchestrator {
         out.put("vlmAudit", vlmAudit);
         if (!previewWarning.isBlank()) out.put("previewWarning", previewWarning);
         return out;
+    }
+
+    private static List<Integer> extractSelectedCueIndices(Map<String, Object> body, Map<String, Object> scene) {
+        if (body == null) return List.of();
+        Object raw = body.get("selectedCueIndices");
+        if (!(raw instanceof List<?> list) || list.isEmpty()) {
+            return List.of();
+        }
+        int maxCues = (scene != null && scene.get("subtitles") instanceof List<?> subs) ? subs.size() : 0;
+        Set<Integer> seen = new LinkedHashSet<>();
+        for (Object item : list) {
+            if (item instanceof Boolean) continue;
+            int idx;
+            if (item instanceof Number n) {
+                idx = n.intValue();
+            } else {
+                try {
+                    idx = Integer.parseInt(String.valueOf(item).trim());
+                } catch (NumberFormatException ex) {
+                    continue;
+                }
+            }
+            if (idx < 0) continue;
+            if (maxCues > 0 && idx >= maxCues) continue;
+            seen.add(idx);
+            if (seen.size() >= 12) break;
+        }
+        List<Integer> sorted = new ArrayList<>(seen);
+        Collections.sort(sorted);
+        return sorted;
     }
 
     private static List<String> extractRejectedMemory(Map<String, Object> scene) {
@@ -1456,7 +1640,7 @@ public class VideoRenderOrchestrator {
                     if (it instanceof Map<?, ?> m) {
                         String code = stringVal(m.get("code"));
                         if ("SLOW_FRAME_PERF".equals(code)) {
-                            String note = "性能避坑: 上版曾触发单帧过慢，请务必将大量静态元素离屏缓存到 lib.createCanvas，避免高频 shadowBlur";
+                            String note = "性能避坑: 上版曾触发单帧过慢，请减少海量 SVG 滤镜/阴影与每帧 DOM 重建，改用轻量矢量节点与 CSS transform 动画";
                             if (!neg.contains(note)) neg.add(note);
                         } else if ("SUBTITLE_BAND_POLLUTION".equals(code)) {
                             String note = "构图避坑: 上版曾触发主体严重沉底侵入底部字幕带，请将核心主体上移至 y=40..840 舞台区，并避免镜头 zoom 与局部 scale 叠加过大";

@@ -66,6 +66,25 @@
             />
           </div>
 
+          <div class="vp-field">
+            <label>目标时长</label>
+            <div id="video-duration-chips" class="vp-chip-row" role="radiogroup" aria-label="目标时长">
+              <button
+                v-for="opt in s.targetDurationOptions"
+                :key="opt.value"
+                type="button"
+                role="radio"
+                :aria-checked="s.createForm.targetDurationSec === opt.value"
+                class="vp-dir-chip"
+                :class="{ active: s.createForm.targetDurationSec === opt.value }"
+                :disabled="s.busy"
+                @click="s.createForm.targetDurationSec = opt.value"
+              >
+                {{ opt.label }}
+              </button>
+            </div>
+          </div>
+
           <div class="vp-field vp-field-grow">
             <label>参考素材（选填）</label>
             <n-input

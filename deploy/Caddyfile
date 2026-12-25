@@ -7,16 +7,16 @@
         -Server
     }
 
-    # SSE 流式端点：强制 flush_interval -1 禁止代理缓冲，保障逐字首字直达浏览器
+    # SSE 流式端点：强制 flush_interval -1 禁止代理缓冲，保障逐字首字与视频进度直达浏览器
     @sse {
-        path /api/items/*/ai-draft /api/items/*/ai-refine
+        path /api/items/*/ai-draft /api/items/*/ai-refine /api/video/jobs/*/stream
     }
     handle @sse {
         reverse_proxy backend-java:8080 {
             flush_interval -1
             transport http {
-                read_timeout 180s
-                write_timeout 180s
+                read_timeout 900s
+                write_timeout 900s
             }
         }
     }

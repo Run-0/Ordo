@@ -20,6 +20,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -1160,5 +1161,444 @@ class VideoServiceTest {
         verify(pythonVideoClient).renderScene(renderCap.capture(), anyString());
         assertThat(renderCap.getValue().get("hideSubtitles")).isEqualTo(true);
         verify(repository, org.mockito.Mockito.never()).updateSceneRenderedClip(eq(1L), eq("vsc_s1"), anyString(), eq(30));
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void selectedCueIndicesAreWhitelistedAndForwardedForPartialEditAndVlmRefine() {
+        Map<String, Object> proj = new LinkedHashMap<>();
+        proj.put("id", "vproj_cue");
+        proj.put("topic", "幽灵堵车");
+        proj.put("aspectRatio", "16:9");
+        proj.put("worldPreset", "nocturne");
+        proj.put("styleId", "style_builtin_swiss");
+        proj.put("audioMode", "cinema_sfx");
+        proj.put("factBundle", new LinkedHashMap<>());
+        proj.put("conceptMetaphors", List.of());
+
+        Map<String, Object> scene = new LinkedHashMap<>();
+        scene.put("id", "vsc_cue");
+        scene.put("projectId", "vproj_cue");
+        scene.put("sceneOrder", 1);
+        scene.put("keyword", "拥堵悖论");
+        scene.put("durationSec", 16.0);
+        scene.put("codeVersion", 4);
+        scene.put("codeContent", "<!doctype html><html><body><!-- @ordo-cue-start:1 -->x<!-- @ordo-cue-end:1 --></body></html>");
+        scene.put("subtitles", List.of(
+                Map.of("startSec", 0.0, "endSec", 3.5, "text", "s0"),
+                Map.of("startSec", 3.5, "endSec", 7.5, "text", "s1"),
+                Map.of("startSec", 7.5, "endSec", 11.0, "text", "s2")
+        ));
+        scene.put("codeHistory", List.of());
+        scene.put("qcReport", Map.of());
+
+        when(repository.findProject(1L, "vproj_cue")).thenReturn(Optional.of(proj));
+        when(repository.findScene(1L, "vsc_cue")).thenReturn(Optional.of(scene));
+        when(repository.listScenes(1L, "vproj_cue")).thenReturn(List.of(scene));
+        when(repository.findStyleAccessible(1L, "style_builtin_swiss")).thenReturn(Optional.of(Map.of(
+                "id", "style_builtin_swiss",
+                "slug", "ordo-swiss-cinema",
+                "compiledStyleMarkdown", "# swiss",
+                "meta", Map.of()
+        )));
+
+        List<Map<String, Object>> capturedGen = new ArrayList<>();
+        when(pythonVideoClient.generateSceneCode(anyMap(), anyString())).thenAnswer(inv -> {
+            capturedGen.add(new LinkedHashMap<>(inv.getArgument(0)));
+            return Map.of(
+                    "code", "<!doctype html><html></html>",
+                    "status", "CODE_READY",
+                    "sfxEvents", List.of(),
+                    "qcReport", Map.of("level1", Map.of("passed", true)),
+                    "previewFrames", List.of()
+            );
+        });
+
+        // 1. Partial edit sanitizes duplicates, negative, out-of-range, and non-numeric values
+        service.regenerateSceneCode(1L, "vsc_cue", Map.of(
+                "instruction", "仅修第2句",
+                "preserveExistingCode", true,
+                "selectedCueIndices", List.of(2, 1, -1, 99, 1, "bad"),
+                "useLlm", false
+        ));
+        assertThat(capturedGen).hasSize(1);
+        assertThat(capturedGen.get(0).get("selectedCueIndices")).isEqualTo(List.of(1, 2));
+
+        // 2. Whole-scene regeneration (preserveExistingCode=false) MUST NOT forward selectedCueIndices
+        service.regenerateSceneCode(1L, "vsc_cue", Map.of(
+                "instruction", "整段重画",
+                "preserveExistingCode", false,
+                "selectedCueIndices", List.of(1),
+                "useLlm", false
+        ));
+        assertThat(capturedGen).hasSize(2);
+        assertThat(capturedGen.get(1)).doesNotContainKey("selectedCueIndices");
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void targetDurationSecWhitelistedAndConceptCountDrivesStoryboardSceneCount() {
+        when(repository.findProject(eq(1L), anyString())).thenAnswer(inv -> Optional.of(Map.of(
+                "id", inv.getArgument(1),
+                "topic", "2分钟深度解说",
+                "knowledgeMode", "NONE",
+                "aspectRatio", "16:9",
+                "worldPreset", "nocturne",
+                "styleId", "",
+                "audioMode", "cinema_sfx",
+                "factBundle", Map.of("targetDurationSec", 120)
+        )));
+
+        service.createProject(1L, Map.of(
+                "topic", "2分钟深度解说",
+                "knowledgeMode", "NONE",
+                "targetDurationSec", 120
+        ));
+        org.mockito.ArgumentCaptor<Map<String, Object>> createCap = org.mockito.ArgumentCaptor.forClass(Map.class);
+        verify(repository, org.mockito.Mockito.atLeastOnce()).insertProject(createCap.capture());
+        Map<String, Object> savedFb = (Map<String, Object>) createCap.getValue().get("factBundle");
+        assertThat(savedFb.get("targetDurationSec")).isEqualTo(120);
+
+        // Invalid duration falls back to 0 (auto)
+        service.createProject(1L, Map.of(
+                "topic", "非法时长兜底",
+                "knowledgeMode", "NONE",
+                "targetDurationSec", 999
+        ));
+        verify(repository, org.mockito.Mockito.atLeast(2)).insertProject(createCap.capture());
+        Map<String, Object> fallbackFb = (Map<String, Object>) createCap.getValue().get("factBundle");
+        assertThat(fallbackFb.get("targetDurationSec")).isEqualTo(0);
+
+        // Storyboard follows conceptMetaphors count (6 cards -> sceneCount=6) when sceneCount not overridden,
+        // sends 0 when skipConcepts with empty metaphors, and clamps out-of-range sceneCount=99 to 10.
+        List<Map<String, Object>> sixCards = new ArrayList<>();
+        for (int i = 1; i <= 6; i++) {
+            sixCards.add(Map.of("concept", "段落" + i, "everydayMetaphor", "演法" + i));
+        }
+        Map<String, Object> projWithSix = new LinkedHashMap<>();
+        projWithSix.put("id", "vproj_dur6");
+        projWithSix.put("topic", "2分钟深度解说");
+        projWithSix.put("knowledgeMode", "NONE");
+        projWithSix.put("aspectRatio", "16:9");
+        projWithSix.put("worldPreset", "nocturne");
+        projWithSix.put("styleId", "");
+        projWithSix.put("audioMode", "cinema_sfx");
+        projWithSix.put("factBundle", new LinkedHashMap<>(Map.of("targetDurationSec", 120)));
+        projWithSix.put("conceptMetaphors", sixCards);
+
+        when(repository.findProject(1L, "vproj_dur6")).thenReturn(Optional.of(projWithSix));
+        when(repository.listScenes(1L, "vproj_dur6")).thenReturn(List.of());
+        List<Map<String, Object>> capturedSb = new ArrayList<>();
+        when(pythonVideoClient.generateStoryboard(anyMap(), anyString())).thenAnswer(inv -> {
+            capturedSb.add(new LinkedHashMap<>(inv.getArgument(0)));
+            return Map.of("scenes", List.of(), "factBundle", Map.of(), "worldPreset", "nocturne");
+        });
+
+        service.generateStoryboard(1L, "vproj_dur6", Map.of("knowledgeMode", "NONE", "useLlm", false));
+        assertThat(capturedSb.get(0).get("sceneCount")).isEqualTo(6);
+        assertThat(capturedSb.get(0).get("targetDurationSec")).isEqualTo(120);
+
+        service.generateStoryboard(1L, "vproj_dur6", Map.of(
+                "knowledgeMode", "NONE",
+                "conceptMetaphors", List.of(),
+                "skipConcepts", true,
+                "targetDurationSec", 180,
+                "useLlm", false
+        ));
+        assertThat(capturedSb.get(1).get("sceneCount")).isEqualTo(0);
+        assertThat(capturedSb.get(1).get("targetDurationSec")).isEqualTo(180);
+
+        service.generateStoryboard(1L, "vproj_dur6", Map.of(
+                "knowledgeMode", "NONE",
+                "sceneCount", 99,
+                "useLlm", false
+        ));
+        assertThat(capturedSb.get(2).get("sceneCount")).isEqualTo(10);
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void extendedShotRecipesAreWhitelistedAndPersistedOnSceneUpdate() {
+        when(repository.findProject(eq(1L), anyString())).thenAnswer(inv -> Optional.of(Map.of(
+                "id", inv.getArgument(1),
+                "topic", "RAG 流水线原理",
+                "audioMode", "cinema_sfx",
+                "styleId", "style_builtin_swiss",
+                "factBundle", Map.of("visualMode", "architecture_flow")
+        )));
+        service.createProject(1L, Map.of(
+                "topic", "RAG 流水线原理",
+                "knowledgeMode", "NONE",
+                "visualMode", "architecture_flow"
+        ));
+        org.mockito.ArgumentCaptor<Map<String, Object>> projCap = org.mockito.ArgumentCaptor.forClass(Map.class);
+        verify(repository, org.mockito.Mockito.atLeastOnce()).insertProject(projCap.capture());
+        Map<String, Object> savedFb = (Map<String, Object>) projCap.getValue().get("factBundle");
+        assertThat(savedFb.get("visualMode")).isEqualTo("architecture_flow");
+
+        Map<String, Object> sc = new LinkedHashMap<>();
+        sc.put("id", "vsc_recipe_1");
+        sc.put("projectId", "vproj_recipe");
+        sc.put("sceneOrder", 1);
+        sc.put("badge", "第 1 段");
+        sc.put("keyword", "架构图");
+        sc.put("narration", "架构讲解");
+        sc.put("visualIntent", "拓扑流");
+        sc.put("drawMode", "architecture_flow");
+        sc.put("beatCount", 32);
+        sc.put("durationSec", 16.0);
+        sc.put("subtitles", List.of());
+        when(repository.findScene(1L, "vsc_recipe_1")).thenReturn(Optional.of(sc));
+
+        // 1. Valid extended recipe drawMode is saved cleanly
+        service.updateScene(1L, "vsc_recipe_1", Map.of(
+                "keyword", "坐标系推演",
+                "drawMode", "geometry_proof"
+        ));
+        verify(repository).updateSceneEditableFields(
+                eq(1L),
+                eq("vsc_recipe_1"),
+                eq("第 1 段"),
+                eq("坐标系推演"),
+                eq("架构讲解"),
+                eq("拓扑流"),
+                eq("geometry_proof"),
+                eq(32),
+                anyList(),
+                anyList()
+        );
+
+        // 2. Invalid drawMode is ignored and preserves existing drawMode
+        service.updateScene(1L, "vsc_recipe_1", Map.of(
+                "keyword", "非法画法忽略",
+                "drawMode", "not_a_real_recipe"
+        ));
+        verify(repository).updateSceneEditableFields(
+                eq(1L),
+                eq("vsc_recipe_1"),
+                eq("第 1 段"),
+                eq("非法画法忽略"),
+                eq("架构讲解"),
+                eq("拓扑流"),
+                eq("architecture_flow"),
+                eq(32),
+                anyList(),
+                anyList()
+        );
+
+        // 3. regenerateSceneCode forwards extended scene drawMode ("code_terminal") to Python
+        sc.put("drawMode", "code_terminal");
+        when(repository.findStyleAccessible(1L, "style_builtin_swiss")).thenReturn(Optional.of(Map.of(
+                "id", "style_builtin_swiss",
+                "slug", "ordo-swiss-cinema",
+                "compiledStyleMarkdown", "",
+                "meta", Map.of("accent", "#10B981")
+        )));
+        List<Map<String, Object>> capturedGen = new ArrayList<>();
+        when(pythonVideoClient.generateSceneCode(anyMap(), anyString())).thenAnswer(inv -> {
+            capturedGen.add(new LinkedHashMap<>(inv.getArgument(0)));
+            return Map.of("code", "<!doctype html><html><body></body></html>", "status", "CODE_READY");
+        });
+        service.regenerateSceneCode(1L, "vsc_recipe_1", Map.of("useLlm", false));
+        assertThat(capturedGen).hasSize(1);
+        assertThat(capturedGen.get(0).get("visualMode")).isEqualTo("code_terminal");
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void auditFixesGuardrailsDraftRedrawSilentExportAndMetadataPreservation() {
+        // 1. P0 Guardrail: useLlm=false + vlmProviderId/vlmModel MUST still acquire lock, preDeduct/settle budget, and log usage
+        com.ordo.modules.connection.service.ConnectionService connSvc = org.mockito.Mockito.mock(com.ordo.modules.connection.service.ConnectionService.class);
+        com.ordo.modules.connection.service.ConnectionRepository connRepo = org.mockito.Mockito.mock(com.ordo.modules.connection.service.ConnectionRepository.class);
+        com.ordo.guard.AiConcurrencyLockService lockSvc = org.mockito.Mockito.mock(com.ordo.guard.AiConcurrencyLockService.class);
+        com.ordo.guard.AiDailyBudgetService budgetSvc = org.mockito.Mockito.mock(com.ordo.guard.AiDailyBudgetService.class);
+        service.setConnectionService(connSvc);
+        service.setConnectionRepository(connRepo);
+        service.setLockService(lockSvc);
+        service.setBudgetService(budgetSvc);
+
+        when(connSvc.resolveProviderCredential(1L, "vlm_prov")).thenReturn(
+                new com.ordo.modules.connection.service.ConnectionService.ResolvedProviderCredential(
+                        "vlm_prov", "VisionProv", "https://api.example.com/v1", "sk-secret", false, List.of("gpt-4o"), "default", "none"
+                )
+        );
+        com.ordo.guard.AiConcurrencyLockService.LockHandle handle = org.mockito.Mockito.mock(com.ordo.guard.AiConcurrencyLockService.LockHandle.class);
+        when(lockSvc.tryAcquire(eq(1L), anyString(), eq("video"), anyLong(), anyMap())).thenReturn(handle);
+        when(budgetSvc.currentDbDayKey()).thenReturn("2026-12-25");
+        when(connRepo.getOrCreateGuardSettings(1L)).thenReturn(
+                new com.ordo.modules.connection.service.ConnectionRepository.GuardSettingsRow(
+                        java.math.BigDecimal.valueOf(5.0), java.math.BigDecimal.valueOf(5.0), "Asia/Shanghai"
+                )
+        );
+        when(connRepo.getTodaySpentCny(1L, "2026-12-25")).thenReturn(java.math.BigDecimal.ZERO);
+        com.ordo.guard.AiDailyBudgetService.BudgetReservation reservation =
+                new com.ordo.guard.AiDailyBudgetService.BudgetReservation(1L, "k", "2026-12-25", 100L);
+        when(budgetSvc.preDeduct(eq(1L), any(), any())).thenReturn(reservation);
+
+        Map<String, Object> vlmScene = new LinkedHashMap<>();
+        vlmScene.put("id", "vsc_vlm_guard");
+        vlmScene.put("projectId", "vproj_vlm_guard");
+        vlmScene.put("sceneOrder", 1);
+        vlmScene.put("codeContent", "<!doctype html><html><body></body></html>");
+        vlmScene.put("codeVersion", 1);
+        vlmScene.put("status", "CODE_READY");
+        vlmScene.put("drawMode", "simulation_stage");
+        vlmScene.put("subtitles", List.of());
+        when(repository.findScene(1L, "vsc_vlm_guard")).thenReturn(Optional.of(vlmScene));
+        when(repository.findProject(1L, "vproj_vlm_guard")).thenReturn(Optional.of(Map.of(
+                "id", "vproj_vlm_guard",
+                "audioMode", "cinema_sfx",
+                "aspectRatio", "16:9",
+                "worldPreset", "nocturne",
+                "factBundle", Map.of()
+        )));
+        when(repository.listScenes(1L, "vproj_vlm_guard")).thenReturn(List.of(vlmScene));
+        when(pythonVideoClient.vlmRefineScene(anyMap(), anyString())).thenReturn(Map.of(
+                "ok", true,
+                "refined", false,
+                "vlmAudit", Map.of("passed", true),
+                "usageRecords", List.of(Map.of("provider", "vlm_prov", "model", "gpt-4o", "status", "success", "estimatedCny", 0.05))
+        ));
+
+        service.vlmRefineScene(1L, "vsc_vlm_guard", Map.of(
+                "useLlm", false,
+                "vlmProviderId", "vlm_prov",
+                "vlmModel", "gpt-4o"
+        ));
+        verify(lockSvc).tryAcquire(eq(1L), eq("视频VLM看图精修"), eq("video"), anyLong(), anyMap());
+        verify(budgetSvc).preDeduct(eq(1L), any(), any());
+        verify(budgetSvc).settle(eq(reservation), any());
+        verify(connRepo).insertUsageLog(eq(1L), anyString(), eq("2026-12-25"), eq("vlm_prov"), eq("gpt-4o"), eq("success"), anyInt(), anyInt(), anyInt(), any(), any(), anyString(), anyString(), any(), any());
+        verify(lockSvc).release(handle);
+
+        // Reset optional guards for deterministic tests below
+        service.setConnectionService(null);
+        service.setConnectionRepository(null);
+        service.setLockService(null);
+        service.setBudgetService(null);
+
+        // 2. Edited DRAFT scene with existing codeContent is auto-redrawn by generateAllScenes(force=false)
+        Map<String, Object> draftEditedScene = new LinkedHashMap<>();
+        draftEditedScene.put("id", "vsc_draft_1");
+        draftEditedScene.put("projectId", "vproj_draft");
+        draftEditedScene.put("sceneOrder", 1);
+        draftEditedScene.put("codeContent", "<!doctype html><html><body>old</body></html>");
+        draftEditedScene.put("status", "DRAFT");
+        draftEditedScene.put("drawMode", "code_terminal");
+        draftEditedScene.put("subtitles", List.of());
+        when(repository.findProject(1L, "vproj_draft")).thenReturn(Optional.of(Map.of(
+                "id", "vproj_draft",
+                "audioMode", "cinema_sfx",
+                "aspectRatio", "16:9",
+                "worldPreset", "nocturne",
+                "factBundle", Map.of()
+        )));
+        when(repository.listScenes(1L, "vproj_draft")).thenReturn(List.of(draftEditedScene));
+        when(repository.findScene(1L, "vsc_draft_1")).thenReturn(Optional.of(draftEditedScene));
+        when(pythonVideoClient.generateSceneCode(anyMap(), anyString())).thenReturn(Map.of(
+                "code", "<!doctype html><html><body>new</body></html>",
+                "status", "CODE_READY"
+        ));
+        Map<String, Object> genAllOut = service.generateAllScenes(1L, "vproj_draft", Map.of("useLlm", false, "force", false));
+        assertThat(genAllOut.get("generatedCount")).isEqualTo(1);
+
+        // 3. generateStoryboard preserves existing conceptHistory/conceptVersion/oneLineThesis/ahaMoment in factBundle
+        Map<String, Object> oldHist = Map.of("version", 1, "oneLineThesis", "旧论点");
+        when(repository.findProject(1L, "vproj_hist")).thenReturn(Optional.of(Map.of(
+                "id", "vproj_hist",
+                "topic", "测试保留历史",
+                "knowledgeMode", "NONE",
+                "audioMode", "cinema_sfx",
+                "worldPreset", "nocturne",
+                "conceptMetaphors", List.of(Map.of("concept", "A")),
+                "factBundle", Map.of(
+                        "conceptVersion", 2,
+                        "conceptHistory", List.of(oldHist),
+                        "oneLineThesis", "保留论点",
+                        "ahaMoment", "保留高光",
+                        "lastDirectionHint", "偏案例"
+                )
+        )));
+        when(pythonVideoClient.generateStoryboard(anyMap(), anyString())).thenReturn(Map.of(
+                "scenes", List.of(Map.of("keyword", "段1", "durationSec", 14.0)),
+                "factBundle", Map.of("facts", List.of())
+        ));
+        service.generateStoryboard(1L, "vproj_hist", Map.of("useLlm", false));
+        org.mockito.ArgumentCaptor<Map<String, Object>> fbCap = org.mockito.ArgumentCaptor.forClass(Map.class);
+        verify(repository).updateProjectConcepts(eq(1L), eq("vproj_hist"), anyString(), anyList(), fbCap.capture(), eq("STORYBOARD_READY"));
+        assertThat(fbCap.getValue().get("conceptVersion")).isEqualTo(2);
+        assertThat(fbCap.getValue().get("oneLineThesis")).isEqualTo("保留论点");
+        assertThat(fbCap.getValue().get("ahaMoment")).isEqualTo("保留高光");
+        assertThat((List<?>) fbCap.getValue().get("conceptHistory")).hasSize(1);
+
+        // 4. Silent/no-subtitle export sends silentExport=true and NEVER overwrites canonical project output_video_url
+        Map<String, Object> readyScene = new LinkedHashMap<>();
+        readyScene.put("id", "vsc_sil_1");
+        readyScene.put("projectId", "vproj_sil");
+        readyScene.put("sceneOrder", 1);
+        readyScene.put("codeContent", "<!doctype html><html><body>ok</body></html>");
+        readyScene.put("status", "CODE_READY");
+        readyScene.put("durationSec", 12.0);
+        readyScene.put("renderedClipUrl", "/api/video/media/u_1/clip.mp4");
+        readyScene.put("renderedFps", 30);
+        when(repository.findProject(1L, "vproj_sil")).thenReturn(Optional.of(Map.of(
+                "id", "vproj_sil",
+                "audioMode", "cinema_sfx",
+                "targetFps", 30,
+                "aspectRatio", "16:9",
+                "worldPreset", "nocturne",
+                "outputVideoUrl", "/api/video/media/u_1/projects/vproj_sil/output.mp4"
+        )));
+        when(repository.listScenes(1L, "vproj_sil")).thenReturn(List.of(readyScene));
+        when(pythonVideoClient.renderScene(anyMap(), anyString())).thenReturn(Map.of(
+                "renderedClipUrl", "/api/video/media/u_1/projects/vproj_sil/scenes/vsc_sil_1/clip_30fps_nosub.mp4"
+        ));
+        List<Map<String, Object>> muxPayloads = new ArrayList<>();
+        when(pythonVideoClient.muxProject(anyMap(), anyString())).thenAnswer(inv -> {
+            muxPayloads.add(new LinkedHashMap<>(inv.getArgument(0)));
+            return Map.of(
+                    "outputVideoUrl", "/api/video/media/u_1/projects/vproj_sil/output_silent.mp4",
+                    "outputSrtUrl", "/api/video/media/u_1/projects/vproj_sil/output_silent.srt"
+            );
+        });
+        Map<String, Object> silOut = service.renderProject(1L, "vproj_sil", Map.of(
+                "fps", 30,
+                "audioModeOverride", "silent",
+                "hideSubtitles", true
+        ));
+        assertThat(muxPayloads).hasSize(1);
+        assertThat(muxPayloads.get(0).get("silentExport")).isEqualTo(true);
+        assertThat(silOut.get("silentExport")).isEqualTo(true);
+        verify(repository, org.mockito.Mockito.never()).updateProjectOutput(eq(1L), eq("vproj_sil"), anyString(), anyString(), anyString());
+
+        // 5. updateScene truncates >64-char keyword and forwards existing durationSec to avoid +0.6s drift
+        String longKw = "超长标题".repeat(25); // 100 chars > VARCHAR(64)
+        Map<String, Object> kwScene = new LinkedHashMap<>();
+        kwScene.put("id", "vsc_kw");
+        kwScene.put("projectId", "vproj_sil");
+        kwScene.put("badge", "PART 01");
+        kwScene.put("keyword", "原标题");
+        kwScene.put("narration", "原旁白");
+        kwScene.put("visualIntent", "原意图");
+        kwScene.put("drawMode", "simulation_stage");
+        kwScene.put("beatCount", 24);
+        kwScene.put("durationSec", 15.0);
+        kwScene.put("subtitles", List.of());
+        when(repository.findScene(1L, "vsc_kw")).thenReturn(Optional.of(kwScene));
+        List<Map<String, Object>> timingReqs = new ArrayList<>();
+        when(pythonVideoClient.refreshSceneTiming(anyMap(), anyString())).thenAnswer(inv -> {
+            timingReqs.add(new LinkedHashMap<>(inv.getArgument(0)));
+            return Map.of("ok", true, "beatCount", 30, "audioDurationMs", 15000, "beats", List.of(), "audioWords", List.of());
+        });
+        service.updateScene(1L, "vsc_kw", Map.of(
+                "keyword", longKw,
+                "subtitles", List.of(Map.of("startSec", 0.0, "endSec", 15.0, "text", "新句"))
+        ));
+        verify(repository).updateSceneEditableFields(
+                eq(1L), eq("vsc_kw"), eq("PART 01"), eq(longKw.substring(0, 64)), anyString(), anyString(), anyString(), anyInt(), anyList(), anyList()
+        );
+        assertThat(timingReqs).hasSize(1);
+        assertThat(timingReqs.get(0).get("durationSec")).isEqualTo(15.0);
+        verify(repository).updateSceneTiming(eq(1L), eq("vsc_kw"), eq(30), anyList(), anyString(), eq(15000), anyList(), anyList());
     }
 }

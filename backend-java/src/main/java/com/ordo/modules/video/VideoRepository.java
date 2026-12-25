@@ -383,18 +383,38 @@ public class VideoRepository {
     }
 
     public void updateProjectStyle(long userId, String projectId, String styleId) {
-        jdbcTemplate.update(
-                """
-                UPDATE video_projects
-                SET style_id = ?, preview_video_url = '', output_video_url = '',
-                    status = CASE WHEN status = 'RENDERED' THEN 'STORYBOARD_READY' ELSE status END,
-                    updated_at = NOW()
-                WHERE id = ? AND user_id = ?
-                """,
-                styleId,
-                projectId,
-                userId
-        );
+        updateProjectStyle(userId, projectId, styleId, null);
+    }
+
+    public void updateProjectStyle(long userId, String projectId, String styleId, String worldPreset) {
+        if (worldPreset != null && !worldPreset.isBlank()) {
+            jdbcTemplate.update(
+                    """
+                    UPDATE video_projects
+                    SET style_id = ?, world_preset = ?, preview_video_url = '', output_video_url = '',
+                        status = CASE WHEN status = 'RENDERED' THEN 'STORYBOARD_READY' ELSE status END,
+                        updated_at = NOW()
+                    WHERE id = ? AND user_id = ?
+                    """,
+                    styleId,
+                    worldPreset,
+                    projectId,
+                    userId
+            );
+        } else {
+            jdbcTemplate.update(
+                    """
+                    UPDATE video_projects
+                    SET style_id = ?, preview_video_url = '', output_video_url = '',
+                        status = CASE WHEN status = 'RENDERED' THEN 'STORYBOARD_READY' ELSE status END,
+                        updated_at = NOW()
+                    WHERE id = ? AND user_id = ?
+                    """,
+                    styleId,
+                    projectId,
+                    userId
+            );
+        }
         jdbcTemplate.update(
                 """
                 UPDATE video_scenes
@@ -514,6 +534,7 @@ public class VideoRepository {
             String keyword,
             String narration,
             String visualIntent,
+            String drawMode,
             int beatCount,
             List<?> subtitles,
             List<?> sampleTimes
@@ -521,7 +542,7 @@ public class VideoRepository {
         return jdbcTemplate.update(
                 """
                 UPDATE video_scenes
-                SET badge = ?, keyword = ?, narration = ?, visual_intent = ?, beat_count = ?,
+                SET badge = ?, keyword = ?, narration = ?, visual_intent = ?, draw_mode = ?, beat_count = ?,
                     subtitles_json = ?::jsonb, sample_times_json = ?::jsonb,
                     rendered_clip_url = '', rendered_fps = 0, status = 'DRAFT', updated_at = NOW()
                 WHERE id = ? AND user_id = ?
@@ -530,6 +551,7 @@ public class VideoRepository {
                 keyword,
                 narration,
                 visualIntent,
+                drawMode,
                 beatCount,
                 toJson(subtitles != null ? subtitles : List.of()),
                 toJson(sampleTimes != null ? sampleTimes : List.of()),

@@ -254,9 +254,9 @@ def _format_reasoning_exhausted_hint(completion_tokens: Any, reasoning_tokens: A
 
 def _resolve_timeout_sec(task_label: str, *, is_reasoner: bool, thinking_enabled: bool = False) -> float:
     task_str = str(task_label or "")
-    if task_str.startswith("video_scene_code"):
+    if task_str.startswith(("video_scene_code", "video_storyboard")):
         return max(float(settings.llm_reasoner_timeout_sec), 180.0)
-    if task_str.startswith(("video_storyboard", "video_concepts", "video_style_compile")):
+    if task_str.startswith(("video_concepts", "video_style_compile")):
         return max(float(settings.llm_reasoner_timeout_sec), 120.0)
     if is_reasoner or thinking_enabled:
         return max(float(settings.llm_reasoner_timeout_sec), 120.0)

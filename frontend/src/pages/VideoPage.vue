@@ -162,7 +162,7 @@
             @click="s.focusFirstSample"
           >
             <span v-if="s.activeProject.sampleApproved && s.studioStep !== 'sample'" class="vp-step-dot" aria-hidden="true" />
-            <span>30s 样片验收</span>
+            <span>首段样片验收</span>
           </button>
           <button
             type="button"

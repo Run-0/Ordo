@@ -1,14 +1,22 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 from pathlib import Path
+import shutil
+import signal
 import subprocess
+import sys
+import tempfile
+import time
 from typing import Any
 
 import httpx
 
 from app.config import settings
+
+logger = logging.getLogger(__name__)
 
 
 class RenderWorkerError(RuntimeError):
@@ -25,7 +33,21 @@ def _looks_like_infra_message(msg: str) -> bool:
             "单幕渲染超时",
             "渲染子进程启动失败",
             "渲染子进程输出解析失败",
+            "渲染请求已取消",
             "输出路径超出",
+            "headless chromium",
+            "cdp 端口连接超时",
+            "cdp websocket",
+            "cdp 指令超时",
+            "等待浏览器事件超时",
+            "无头浏览器启动失败",
+            "无头浏览器提前退出",
+            "ffmpeg 编码失败",
+            "ffmpeg 启动失败",
+            "ffmpeg 编码提前中止",
+            "ffmpeg 管道已关闭",
+            "ffmpeg 写入期间退出",
+            "合成六帧拼图失败",
             "timed out",
             "econnrefused",
             "socket hang up",
@@ -48,11 +70,21 @@ class SkiaRenderClient:
     def _run_local_child(self, payload: dict[str, Any], timeout_sec: float) -> dict[str, Any]:
         if not self.runner_path.exists():
             raise RenderWorkerError(f"找不到本地 Skia 渲染脚本：{self.runner_path}", is_infra_error=True)
+        repo_root = Path(__file__).resolve().parents[3]
+        video_tmp = Path(os.environ.get("VIDEO_TMP_DIR") or str(repo_root / ".local" / "video_tmp")).resolve()
+        browser_tmp_root = Path(os.environ.get("RENDER_TMP_DIR") or str(video_tmp / "browser_tmp")).resolve()
+        browser_tmp_root.mkdir(parents=True, exist_ok=True)
+        job_tmp_dir = Path(tempfile.mkdtemp(prefix="ordo-html-render-py-", dir=str(browser_tmp_root)))
         child_env = {
             "PATH": os.environ.get("PATH", ""),
             "SYSTEMROOT": os.environ.get("SYSTEMROOT", ""),
-            "TEMP": os.environ.get("TEMP", "/tmp"),
-            "TMP": os.environ.get("TMP", "/tmp"),
+            "TEMP": str(job_tmp_dir),
+            "TMP": str(job_tmp_dir),
+            "TMPDIR": str(job_tmp_dir),
+            "XDG_CONFIG_HOME": str(job_tmp_dir),
+            "XDG_CACHE_HOME": str(job_tmp_dir),
+            "VIDEO_TMP_DIR": str(video_tmp),
+            "RENDER_TMP_DIR": str(job_tmp_dir),
             "FFMPEG_BIN": os.environ.get("FFMPEG_BIN", ""),
             "RENDER_BROWSER_BIN": os.environ.get("RENDER_BROWSER_BIN", ""),
             "LOCALAPPDATA": os.environ.get("LOCALAPPDATA", ""),
@@ -62,32 +94,82 @@ class SkiaRenderClient:
             "HOME": os.environ.get("HOME", ""),
             "NODE_ENV": "production",
         }
+
+        def _kill_proc_tree(target_proc: subprocess.Popen[str] | None) -> None:
+            if target_proc is None or not target_proc.pid:
+                return
+            if sys.platform == "win32":
+                subprocess.run(
+                    ["taskkill", "/F", "/T", "/PID", str(target_proc.pid)],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    check=False,
+                )
+            else:
+                try:
+                    os.killpg(target_proc.pid, signal.SIGKILL)
+                except OSError:
+                    try:
+                        target_proc.kill()
+                    except OSError:
+                        pass
+
+        proc: subprocess.Popen[str] | None = None
         try:
-            proc = subprocess.run(
+            proc = subprocess.Popen(
                 ["node", "--max-old-space-size=512", str(self.runner_path)],
-                input=json.dumps(payload, ensure_ascii=False),
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
                 text=True,
                 encoding="utf-8",
-                capture_output=True,
                 env=child_env,
-                timeout=timeout_sec,
+                start_new_session=(sys.platform != "win32"),
             )
-        except subprocess.TimeoutExpired as exc:
-            raise RenderWorkerError(
-                f"渲染子进程超时（>{round(timeout_sec)}s），已终止。",
-                is_infra_error=True,
-            ) from exc
+            try:
+                stdout, stderr = proc.communicate(
+                    input=json.dumps(payload, ensure_ascii=False),
+                    timeout=timeout_sec,
+                )
+            except subprocess.TimeoutExpired as exc:
+                _kill_proc_tree(proc)
+                try:
+                    proc.communicate(timeout=3)
+                except Exception:
+                    pass
+                raise RenderWorkerError(
+                    f"渲染子进程超时（>{round(timeout_sec)}s），已终止。",
+                    is_infra_error=True,
+                ) from exc
+            except BaseException:
+                if proc.poll() is None:
+                    _kill_proc_tree(proc)
+                raise
         except OSError as exc:
             raise RenderWorkerError(f"渲染子进程启动失败：{exc}", is_infra_error=True) from exc
+        finally:
+            last_rm_err: OSError | None = None
+            for attempt in range(5):
+                if not job_tmp_dir.exists():
+                    break
+                try:
+                    shutil.rmtree(job_tmp_dir)
+                    last_rm_err = None
+                    break
+                except OSError as rm_exc:
+                    last_rm_err = rm_exc
+                    time.sleep(0.2 * (attempt + 1))
+            if job_tmp_dir.exists():
+                logger.warning("Failed to remove local render job temp dir %s: %s", job_tmp_dir, last_rm_err)
         try:
-            data = json.loads((proc.stdout or "").strip() or "{}")
+            data = json.loads((stdout or "").strip() or "{}")
         except json.JSONDecodeError as exc:
             raise RenderWorkerError(
-                f"渲染子进程输出解析失败 (exit={proc.returncode}): {proc.stderr[-300:]}",
+                f"渲染子进程输出解析失败 (exit={proc.returncode}): {(stderr or '')[-300:]}",
                 is_infra_error=True,
             ) from exc
         if proc.returncode != 0 or data.get("ok") is False:
-            msg = str(data.get("error") or proc.stderr or f"渲染失败 (exit={proc.returncode})")
+            msg = str(data.get("error") or stderr or f"渲染失败 (exit={proc.returncode})")
             raise RenderWorkerError(msg, is_infra_error=_looks_like_infra_message(msg))
         return data
 
@@ -165,10 +247,11 @@ class SkiaRenderClient:
             payload["outputDir"] = str(output_dir.resolve())
         if preview_output_path:
             payload["previewOutputPath"] = str(preview_output_path.resolve())
+        # Always give HTTP client >= 25s headroom above render-worker-node's internal child timeout
         timeout = (
-            max(125.0, float(duration) * 8.5)
+            max(180.0, float(duration) * 11.0 + 30.0)
             if preview_output_path
-            else max(55.0, float(duration) * 3.8)
+            else max(90.0, float(duration) * 5.0 + 25.0)
         )
         return self._post_rpc("/internal/render/qc", payload, timeout_sec=timeout)
 
@@ -212,7 +295,7 @@ class SkiaRenderClient:
             payload["subtitles"] = subtitles
         if segment_fade_sec is not None:
             payload["segmentFadeSec"] = segment_fade_sec
-        timeout = max(125.0, float(duration) * 8.5)
+        timeout = max(180.0, float(duration) * 11.0 + 30.0)
         return self._post_rpc("/internal/render/preview", payload, timeout_sec=timeout)
 
     def render_scene(
@@ -254,7 +337,11 @@ class SkiaRenderClient:
             payload["subtitles"] = subtitles
         if segment_fade_sec is not None:
             payload["segmentFadeSec"] = segment_fade_sec
-        timeout = max(95.0, float(duration) * 7.5) if fps <= 30 else max(130.0, float(duration) * 15.5)
+        timeout = (
+            max(180.0, float(duration) * 11.0 + 30.0)
+            if fps <= 30
+            else max(255.0, float(duration) * 19.0 + 35.0)
+        )
         return self._post_rpc("/internal/render/scene", payload, timeout_sec=timeout)
 
     def annotate_vlm_sheet(
@@ -264,8 +351,9 @@ class SkiaRenderClient:
         output_path: Path,
     ) -> Path:
         payload = {
+            "mode": "annotate_sheet",
             "inputPath": str(input_path.resolve()),
             "outputPath": str(output_path.resolve()),
         }
-        res = self._post_rpc("/internal/render/annotate-sheet", payload, timeout_sec=25.0)
-        return Path(str(res.get("vlmAnchorSheetPath") or output_path))
+        res = self._post_rpc("/internal/render/annotate-sheet", payload, timeout_sec=35.0)
+        return Path(str(res.get("vlmAnchorSheetPath") or res.get("outputPath") or output_path))

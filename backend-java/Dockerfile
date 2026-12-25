@@ -19,8 +19,10 @@ RUN ./mvnw -B -DskipTests package
 
 FROM eclipse-temurin:17-jre-alpine AS runtime
 WORKDIR /app
-RUN addgroup -S ordo && adduser -S ordo -G ordo \
-    && apk add --no-cache curl tzdata
+RUN addgroup -g 1000 -S ordo && adduser -u 1000 -S ordo -G ordo \
+    && apk add --no-cache curl tzdata \
+    && mkdir -p /data/video_media \
+    && chown -R 1000:1000 /app /data/video_media
 ENV TZ=Asia/Shanghai \
     SERVER_PORT=8080 \
     STATIC_LOCATIONS=classpath:/static/ \

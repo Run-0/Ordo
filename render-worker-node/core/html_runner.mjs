@@ -6,7 +6,7 @@
  * and performs automated DOM bounding-box QC (overlap, safe-area overflow, subtitle band).
  */
 
-import { spawn, spawnSync, execSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
 import fs from 'node:fs';
 import net from 'node:net';
@@ -15,7 +15,57 @@ import path from 'node:path';
 import { pathToFileURL, fileURLToPath } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const DEFAULT_RENDER_TMP_DIR = path.resolve(__dirname, '..', '..', '.local', 'video_tmp', 'browser_tmp');
 const MOTION_RUNTIME_SOURCE = fs.readFileSync(path.join(__dirname, 'motion_runtime.js'), 'utf8');
+
+export const LEAN_HEADLESS_BROWSER_FLAGS = Object.freeze([
+  '--headless=new',
+  '--disable-gpu',
+  '--no-sandbox',
+  '--disable-dev-shm-usage',
+  '--force-device-scale-factor=1',
+  '--hide-scrollbars',
+  '--mute-audio',
+  '--no-first-run',
+  '--no-default-browser-check',
+  '--disable-component-update',
+  '--disable-background-networking',
+  '--disable-sync',
+  '--disable-extensions',
+  '--disable-default-apps',
+  '--disable-crash-reporter',
+  '--disable-breakpad',
+  '--metrics-recording-only',
+  '--no-pings',
+  '--disk-cache-size=1',
+  '--media-cache-size=1',
+  '--disable-client-side-phishing-detection',
+  '--disable-domain-reliability',
+  '--disable-background-timer-throttling',
+  '--disable-features=OptimizationHints,MediaRouter,Translate,msEdgeEntityExtraction,PaintHolding,EdgeSmartScreen,EdgeCollections,EdgeSidebar',
+]);
+
+export function resolveRenderTmpDir() {
+  const explicit = String(process.env.RENDER_TMP_DIR || '').trim();
+  const fromVideoTmp = String(process.env.VIDEO_TMP_DIR || '').trim()
+    ? path.join(path.resolve(process.env.VIDEO_TMP_DIR), 'browser_tmp')
+    : '';
+  const target = path.resolve(explicit || fromVideoTmp || DEFAULT_RENDER_TMP_DIR);
+  fs.mkdirSync(target, { recursive: true });
+  return target;
+}
+
+/**
+ * On Linux/POSIX, Chromium creates `<TMPDIR>/org.chromium.Chromium.XXXXXX/SingletonSocket`
+ * (47 extra bytes). Linux AF_UNIX sockaddr_un.sun_path max is 108 bytes (107 + NUL).
+ * Keep TMPDIR inside tmpBase whenever safe (and always on Windows); fall back to os.tmpdir()
+ * only if tmpBase would overflow POSIX sun_path, while --user-data-dir stays in tmpBase.
+ */
+export function resolvePosixSafeTmpDir(tmpBase, platform = process.platform) {
+  if (platform === 'win32') return tmpBase;
+  const probe = path.posix.join(String(tmpBase || ''), 'org.chromium.Chromium.XXXXXX', 'SingletonSocket');
+  return Buffer.byteLength(probe, 'utf8') <= 104 ? tmpBase : os.tmpdir();
+}
 
 function buildBeats(duration, bpm = 120, offsetMs = 0) {
   const safeBpm = Math.max(40, Math.min(240, Number(bpm) || 120));
@@ -81,7 +131,7 @@ export function isHtmlSceneCode(code) {
   if (/^(?:<!doctype\s+html|<html\b|<div\b|<section\b|<main\b|<svg\b|<style\b)/i.test(src)) {
     return true;
   }
-  return /\bOrdoMotion\.registerScene\b|\bwindow\.__renderAt\b/.test(src);
+  return /\bOrdoMotion\.(?:registerScene|registerCue|registerBackdrop|registerSequence)\b|\bwindow\.__renderAt\b/.test(src);
 }
 
 export function validateHtmlSceneSafety(code) {
@@ -104,10 +154,10 @@ export function resolveBrowserBin() {
   if (envBin && fs.existsSync(envBin)) return envBin;
   const candidates = process.platform === 'win32'
     ? [
-        'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe',
-        'C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe',
         'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
         'C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe',
+        'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe',
+        'C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe',
       ]
     : [
         '/usr/bin/chromium',
@@ -117,7 +167,7 @@ export function resolveBrowserBin() {
       ];
   const found = candidates.find((p) => fs.existsSync(p));
   if (!found) {
-    throw new Error('渲染服务未检测到可用的 headless Chromium / Edge（可通过 RENDER_BROWSER_BIN 指定）。');
+    throw new Error('渲染服务未检测到可用的 headless Chromium / Chrome / Edge（可通过 RENDER_BROWSER_BIN 指定）。');
   }
   return found;
 }
@@ -161,11 +211,23 @@ function findFreePort() {
   });
 }
 
-async function waitForPageWs(port, timeoutMs = 15000) {
+async function waitForPageWs(port, timeoutMs = 15000, proc = null, getSpawnErr = null, getStderrTail = null) {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
+    const spawnErr = typeof getSpawnErr === 'function' ? getSpawnErr() : null;
+    if (spawnErr) {
+      throw new Error(`无头浏览器启动失败: ${spawnErr.message || spawnErr}`);
+    }
+    if (proc && (proc.exitCode !== null || proc.signalCode !== null)) {
+      const fullStderr = typeof getStderrTail === 'function' ? getStderrTail().trim() : '';
+      const fatalLine = fullStderr.split(/\r?\n/).find((line) => line.includes('FATAL:')) || '';
+      const summary = fatalLine ? fatalLine.slice(0, 320) : fullStderr.slice(-240);
+      throw new Error(`无头浏览器提前退出 (code=${proc.exitCode}, signal=${proc.signalCode})${summary ? `: ${summary}` : ''}`);
+    }
     try {
-      const res = await fetch(`http://127.0.0.1:${port}/json/list`);
+      const res = await fetch(`http://127.0.0.1:${port}/json/list`, {
+        signal: typeof AbortSignal.timeout === 'function' ? AbortSignal.timeout(2000) : undefined,
+      });
       if (res.ok) {
         const list = await res.json();
         const page = list.find((t) => t.type === 'page' && t.webSocketDebuggerUrl);
@@ -183,11 +245,28 @@ class CdpClient {
     this.nextId = 1;
     this.pending = new Map();
     this.listeners = new Map();
+    this.pageExceptions = [];
+    this.closed = false;
+  }
+  _rejectAll(reason) {
+    for (const [id, entry] of this.pending.entries()) {
+      clearTimeout(entry.timer);
+      this.pending.delete(id);
+      entry.reject(new Error(reason));
+    }
   }
   async open() {
     await new Promise((resolve, reject) => {
       this.ws.addEventListener('open', resolve, { once: true });
       this.ws.addEventListener('error', (e) => reject(e.error || new Error('CDP WebSocket error')), { once: true });
+    });
+    this.ws.addEventListener('close', () => {
+      this.closed = true;
+      this._rejectAll('CDP WebSocket 连接意外断开（浏览器可能已崩溃）');
+    });
+    this.ws.addEventListener('error', () => {
+      this.closed = true;
+      this._rejectAll('CDP WebSocket 通信错误');
     });
     this.ws.addEventListener('message', (ev) => {
       let msg;
@@ -197,20 +276,37 @@ class CdpClient {
         return;
       }
       if (msg.id && this.pending.has(msg.id)) {
-        const { resolve, reject } = this.pending.get(msg.id);
+        const entry = this.pending.get(msg.id);
+        clearTimeout(entry.timer);
         this.pending.delete(msg.id);
-        if (msg.error) reject(new Error(`${msg.error.code}: ${msg.error.message}`));
-        else resolve(msg.result);
+        if (msg.error) entry.reject(new Error(`${msg.error.code}: ${msg.error.message}`));
+        else entry.resolve(msg.result);
       } else if (msg.method && this.listeners.has(msg.method)) {
         for (const fn of [...this.listeners.get(msg.method)]) fn(msg.params);
       }
     });
   }
-  send(method, params = {}) {
+  send(method, params = {}, timeoutMs = 30000) {
     const id = this.nextId++;
-    this.ws.send(JSON.stringify({ id, method, params }));
     return new Promise((resolve, reject) => {
-      this.pending.set(id, { resolve, reject });
+      if (this.closed) {
+        reject(new Error(`CDP 连接已关闭，无法发送 ${method}`));
+        return;
+      }
+      const timer = setTimeout(() => {
+        if (this.pending.delete(id)) {
+          reject(new Error(`CDP 指令超时 (${method}, >${Math.round(timeoutMs / 1000)}s)`));
+        }
+      }, timeoutMs);
+      if (typeof timer.unref === 'function') timer.unref();
+      this.pending.set(id, { resolve, reject, timer });
+      try {
+        this.ws.send(JSON.stringify({ id, method, params }));
+      } catch (err) {
+        clearTimeout(timer);
+        this.pending.delete(id);
+        reject(err instanceof Error ? err : new Error(String(err)));
+      }
     });
   }
   on(method, fn) {
@@ -221,6 +317,7 @@ class CdpClient {
   waitEvent(method, timeoutMs = 15000) {
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => reject(new Error(`等待浏览器事件超时: ${method}`)), timeoutMs);
+      if (typeof timer.unref === 'function') timer.unref();
       const handler = (params) => {
         clearTimeout(timer);
         const arr = this.listeners.get(method) || [];
@@ -231,23 +328,111 @@ class CdpClient {
     });
   }
   close() {
+    this.closed = true;
+    this._rejectAll('CDP 连接已关闭');
     try {
       this.ws.close();
     } catch {}
   }
 }
 
-function killBrowserTree(proc) {
-  if (!proc || !proc.pid) return;
+function formatCdpException(details) {
+  if (!details) return '';
+  const desc = details.exception?.description || details.exception?.value || details.text || 'JS 运行期异常';
+  const loc = Number.isInteger(details.lineNumber) ? ` (line ${details.lineNumber + 1})` : '';
+  return `${String(desc).trim().slice(0, 320)}${loc}`;
+}
+
+async function evalChecked(cdp, params, label = 'Runtime.evaluate') {
+  const res = await cdp.send('Runtime.evaluate', params);
+  if (res?.exceptionDetails) {
+    throw new Error(`场景 JS 执行失败 [${label}]: ${formatCdpException(res.exceptionDetails)}`);
+  }
+  return res;
+}
+
+function isFileUrlWithinDir(rawUrl, allowedRootDir) {
+  try {
+    const targetPath = path.resolve(fileURLToPath(rawUrl));
+    const rootPath = path.resolve(allowedRootDir);
+    const rel = path.relative(rootPath, targetPath);
+    return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+  } catch {
+    return false;
+  }
+}
+
+export function killProcessTree(pid) {
+  const numPid = Number(pid);
+  if (!Number.isInteger(numPid) || numPid <= 0) return;
   if (process.platform === 'win32') {
     try {
-      execSync(`taskkill /F /T /PID ${proc.pid}`, { stdio: 'ignore' });
+      spawnSync('taskkill', ['/F', '/T', '/PID', String(numPid)], {
+        stdio: 'ignore',
+        windowsHide: true,
+        timeout: 8000,
+      });
       return;
     } catch {}
   }
   try {
-    proc.kill('SIGKILL');
+    process.kill(-numPid, 'SIGKILL');
+    return;
   } catch {}
+  try {
+    process.kill(numPid, 'SIGKILL');
+  } catch {}
+}
+
+function killBrowserTree(proc) {
+  if (!proc || !proc.pid) return;
+  killProcessTree(proc.pid);
+  try {
+    if (proc.exitCode === null && !proc.killed) {
+      proc.kill('SIGKILL');
+    }
+  } catch {}
+}
+
+function waitForProcessExit(proc, timeoutMs = 2500) {
+  if (!proc || proc.exitCode !== null || proc.signalCode !== null) {
+    return Promise.resolve();
+  }
+  return new Promise((resolve) => {
+    let settled = false;
+    const done = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      proc.removeListener('close', done);
+      proc.removeListener('exit', done);
+      resolve();
+    };
+    const timer = setTimeout(done, timeoutMs);
+    proc.once('close', done);
+    proc.once('exit', done);
+  });
+}
+
+export async function removeDirWithRetry(targetDir, { label = 'render-tmp', retries = 6, delayMs = 250 } = {}) {
+  if (!targetDir || !fs.existsSync(targetDir)) return true;
+  let lastErr = null;
+  for (let attempt = 1; attempt <= retries; attempt += 1) {
+    try {
+      fs.rmSync(targetDir, { recursive: true, force: true });
+      if (!fs.existsSync(targetDir)) return true;
+    } catch (err) {
+      lastErr = err;
+    }
+    if (attempt < retries) {
+      await new Promise((r) => setTimeout(r, delayMs * attempt));
+    }
+  }
+  if (fs.existsSync(targetDir)) {
+    console.warn(`[ordo-render-worker-node] WARN: failed to remove ${label} (${targetDir}): ${lastErr?.message || 'still exists'}`);
+    return false;
+  }
+  return true;
 }
 
 function safeJsonForScript(val) {
@@ -310,6 +495,9 @@ function wrapHtmlSceneDocument(rawCode, { width, height, duration, beats, styleM
 
   const guardCss = `<style id="ordo-cpu-guard">
 html, body { width: ${width}px !important; height: ${height}px !important; overflow: hidden !important; margin: 0 !important; padding: 0 !important; }
+.ordo-backdrop, .ordo-cue { position: absolute; inset: 0; width: 100%; height: 100%; box-sizing: border-box; }
+.ordo-backdrop { z-index: 1; }
+.ordo-cue { z-index: 2; }
 *, *::before, *::after { backdrop-filter: none !important; -webkit-backdrop-filter: none !important; transition: none !important; animation: none !important; }
 </style>`;
 
@@ -366,48 +554,78 @@ ${hostSubtitleBlock}
 
 async function withHeadlessPage(htmlContent, { width, height }, fn) {
   const browserBin = resolveBrowserBin();
-  const tmpBase = fs.mkdtempSync(path.join(os.tmpdir(), 'ordo-html-render-'));
-  const profileDir = path.join(tmpBase, 'profile');
+  const tmpRoot = resolveRenderTmpDir();
+  const dirPrefix = path.basename(tmpRoot).startsWith('ordo-') ? 'r-' : 'ordo-r-';
+  const tmpBase = fs.mkdtempSync(path.join(tmpRoot, dirPrefix));
+  const profileDir = path.join(tmpBase, 'p');
   const htmlPath = path.join(tmpBase, 'scene.html');
   fs.mkdirSync(profileDir, { recursive: true });
   fs.writeFileSync(htmlPath, htmlContent, 'utf8');
 
+  const browserTmpEnv = resolvePosixSafeTmpDir(tmpBase);
   const port = await findFreePort();
   const proc = spawn(
     browserBin,
     [
-      '--headless=new',
-      '--disable-gpu',
-      '--no-sandbox',
-      '--disable-dev-shm-usage',
+      ...LEAN_HEADLESS_BROWSER_FLAGS,
       `--remote-debugging-port=${port}`,
       `--window-size=${width},${height}`,
-      '--force-device-scale-factor=1',
-      '--hide-scrollbars',
-      '--mute-audio',
-      '--no-first-run',
-      '--no-default-browser-check',
       `--user-data-dir=${profileDir}`,
       'about:blank',
     ],
-    { stdio: ['ignore', 'ignore', 'pipe'] },
+    {
+      stdio: ['ignore', 'ignore', 'pipe'],
+      windowsHide: true,
+      detached: process.platform !== 'win32',
+      env: {
+        ...process.env,
+        TEMP: browserTmpEnv,
+        TMP: browserTmpEnv,
+        TMPDIR: browserTmpEnv,
+        XDG_CONFIG_HOME: tmpBase,
+        XDG_CACHE_HOME: tmpBase,
+      },
+    },
   );
+  let browserSpawnErr = null;
+  let browserStderrTail = '';
+  proc.on('error', (err) => {
+    browserSpawnErr = err;
+  });
+  if (proc.stderr) {
+    proc.stderr.setEncoding('utf8');
+    proc.stderr.on('data', (chunk) => {
+      browserStderrTail = (browserStderrTail + chunk).slice(-8000);
+    });
+  }
 
   let cdp = null;
   try {
-    const wsUrl = await waitForPageWs(port, 15000);
+    const wsUrl = await waitForPageWs(port, 15000, proc, () => browserSpawnErr, () => browserStderrTail);
     cdp = new CdpClient(wsUrl);
     await cdp.open();
 
-    // Block all outbound HTTP/HTTPS requests inside the headless renderer
+    // Block all outbound HTTP/HTTPS requests and any out-of-bounds file:// reads
     await cdp.send('Fetch.enable', {
-      patterns: [{ urlPattern: 'http://*' }, { urlPattern: 'https://*' }],
+      patterns: [{ urlPattern: 'http://*' }, { urlPattern: 'https://*' }, { urlPattern: 'file://*' }],
     });
     cdp.on('Fetch.requestPaused', (params) => {
+      const reqUrl = String(params?.request?.url || '');
+      if (reqUrl.toLowerCase().startsWith('file://') && isFileUrlWithinDir(reqUrl, tmpBase)) {
+        cdp.send('Fetch.continueRequest', { requestId: params.requestId }).catch(() => {});
+        return;
+      }
       cdp.send('Fetch.failRequest', {
         requestId: params.requestId,
         errorReason: 'BlockedByClient',
       }).catch(() => {});
+    });
+
+    cdp.on('Runtime.exceptionThrown', (params) => {
+      const msg = formatCdpException(params?.exceptionDetails);
+      if (msg && cdp.pageExceptions.length < 16) {
+        cdp.pageExceptions.push(msg);
+      }
     });
 
     await cdp.send('Page.enable');
@@ -432,10 +650,9 @@ async function withHeadlessPage(htmlContent, { width, height }, fn) {
   } finally {
     if (cdp) cdp.close();
     killBrowserTree(proc);
-    await new Promise((r) => setTimeout(r, process.platform === 'win32' ? 500 : 120));
-    try {
-      fs.rmSync(tmpBase, { recursive: true, force: true, maxRetries: 3, retryDelay: 200 });
-    } catch {}
+    await waitForProcessExit(proc, 2500);
+    await new Promise((r) => setTimeout(r, process.platform === 'win32' ? 250 : 80));
+    await removeDirWithRetry(tmpBase, { label: 'html-render-tmp', retries: 6, delayMs: 220 });
   }
 }
 
@@ -466,7 +683,11 @@ const DOM_INSPECT_SCRIPT = `(() => {
     let cur = el;
     while (cur && cur.nodeType === 1 && cur !== document.body && cur !== document.documentElement) {
       const clsStr = typeof cur.className === 'string' ? cur.className : '';
-      const isStageRoot = cur.id === 'stage' || /\\bstage\\b/.test(clsStr);
+      const isStageRoot = cur.id === 'stage'
+        || cur.id === 'ordo-backdrop'
+        || cur.hasAttribute('data-ordo-cue')
+        || cur.hasAttribute('data-ordo-backdrop')
+        || /\\b(?:stage|ordo-cue|ordo-backdrop)\\b/.test(clsStr);
       if (!isStageRoot) {
         const cs = window.getComputedStyle(cur);
         if (cs.position === 'absolute' || cs.position === 'fixed') {
@@ -754,11 +975,26 @@ function evaluateDomQcSamples(samples, { width, height, hasSubtitles, hideSubtit
         message: fixMsg,
         fixHint: fixMsg,
       });
-    } else if ((normMode === 'simulation_stage' || normMode === 'whiteboard_sketch') && maxSvgShapes < 3 && !anyCanvas) {
-      const modeHint = normMode === 'whiteboard_sketch'
-        ? '请使用内联 <svg> 配合 OrdoMotion.sketchLine / sketchCircle / sketchArrow / drawStroke 逐笔画出可视化草图与标注'
-        : '请使用全屏 <svg> 或 <canvas> 绘制随时间 t 真实运动的物理/现象仿真舞台并搭配 OrdoMotion.camera 运镜';
-      const fixMsg = `本段画法设定为 ${normMode}，但未检测到足够的 SVG/Canvas 动态图形主体（svgGraphicCount=${maxSvgShapes}）。${modeHint}，不要退化为纯文字卡片。`;
+    } else if (
+      (
+        normMode === 'simulation_stage'
+        || normMode === 'whiteboard_sketch'
+        || normMode === 'architecture_flow'
+        || normMode === 'geometry_proof'
+        || normMode === 'timeline_journey'
+        || normMode === 'editorial_infographic'
+      ) && maxSvgShapes < 3 && !anyCanvas
+    ) {
+      const modeHintMap = {
+        whiteboard_sketch: '请使用内联 <svg> 配合 OrdoMotion.sketchLine / sketchCircle / sketchArrow / drawStroke 逐笔画出可视化草图与标注',
+        architecture_flow: '请使用全屏 <svg> 绘制分层拓扑节点、曲线连线与随时间流动的数据包脉冲，避免退化为静态文字方框',
+        geometry_proof: '请使用全屏 <svg> 绘制坐标系网格、函数曲线或可变换向量/面积块，并用 drawStroke/spring 呈现几何推演',
+        timeline_journey: '请使用宽幅 <svg> 绘制横向时间轴轨道、里程碑节点与推进游标，避免退化为多列静态文字卡片',
+        editorial_infographic: '请使用占舞台 65%+ 面积的 <svg>/<canvas> 图表（瀑布条、折线图或排行柱图）并用细引线标注数据节点',
+        simulation_stage: '请使用全屏 <svg> 或 <canvas> 绘制随时间 t 真实运动的物理/现象仿真舞台并搭配 OrdoMotion.camera 运镜',
+      };
+      const modeHint = modeHintMap[normMode] || modeHintMap.simulation_stage;
+      const fixMsg = `本段镜头配方设定为 ${normMode}，但未检测到足够的 SVG/Canvas 动态图形主体（svgGraphicCount=${maxSvgShapes}）。${modeHint}，不要退化为纯文字卡片。`;
       warnings.push({
         code: 'MISSING_VISUAL_STAGE',
         userMessage: '本段设定为动态图形舞台，但目前偏纯文字；建议点「一键按清单修复」补足动态图形演绎',
@@ -814,38 +1050,83 @@ async function encodeFramesToMp4(cdp, { width, height, renderScale, fps, duratio
       '-movflags', '+faststart',
       outputPath,
     ],
-    { stdio: ['pipe', 'ignore', 'pipe'] },
+    { stdio: ['pipe', 'ignore', 'pipe'], windowsHide: true },
   );
 
   let ffErr = '';
+  let ffSpawnErr = null;
+  let ffPipeErr = null;
+  let ffExited = false;
+  const closePromise = new Promise((resolve) => {
+    ffmpeg.once('close', (code, signal) => {
+      ffExited = true;
+      resolve({ code, signal });
+    });
+  });
+  ffmpeg.on('error', (err) => {
+    ffSpawnErr = err;
+  });
+  ffmpeg.stdin.on('error', (err) => {
+    ffPipeErr = err;
+  });
   ffmpeg.stderr.setEncoding('utf8');
   ffmpeg.stderr.on('data', (d) => {
     if (ffErr.length < 4000) ffErr += d;
   });
 
-  for (let i = 0; i < totalFrames; i++) {
-    const t = i / fps;
-    await cdp.send('Runtime.evaluate', {
-      expression: `if (typeof window.__renderAt === 'function') { window.__renderAt(${t.toFixed(4)}); } void document.body.offsetHeight;`,
-    });
-    const shot = await cdp.send('Page.captureScreenshot', {
-      format: 'jpeg',
-      quality: jpegQuality,
-      fromSurface: true,
-      optimizeForSpeed: true,
-    });
-    const buf = Buffer.from(shot.data, 'base64');
-    if (!ffmpeg.stdin.write(buf)) {
-      await once(ffmpeg.stdin, 'drain');
+  let finishedCleanly = false;
+  try {
+    for (let i = 0; i < totalFrames; i++) {
+      if (ffSpawnErr) {
+        throw new Error(`FFmpeg 启动失败: ${ffSpawnErr.message}`);
+      }
+      if (ffExited || ffPipeErr) {
+        throw new Error(`FFmpeg 编码提前中止: ${(ffPipeErr?.message || ffErr).slice(-400)}`);
+      }
+      const t = i / fps;
+      await evalChecked(
+        cdp,
+        { expression: `if (typeof window.__renderAt === 'function') { window.__renderAt(${t.toFixed(4)}); } void document.body.offsetHeight;` },
+        `encode_t=${t.toFixed(2)}`,
+      );
+      const shot = await cdp.send('Page.captureScreenshot', {
+        format: 'jpeg',
+        quality: jpegQuality,
+        fromSurface: true,
+        optimizeForSpeed: true,
+      });
+      const buf = Buffer.from(shot.data, 'base64');
+      if (ffExited || ffPipeErr || ffmpeg.stdin.destroyed) {
+        throw new Error(`FFmpeg 管道已关闭: ${(ffPipeErr?.message || ffErr).slice(-400)}`);
+      }
+      if (!ffmpeg.stdin.write(buf)) {
+        await Promise.race([
+          once(ffmpeg.stdin, 'drain'),
+          closePromise.then(() => {
+            throw new Error(`FFmpeg 写入期间退出: ${ffErr.slice(-400)}`);
+          }),
+        ]);
+      }
+    }
+
+    ffmpeg.stdin.end();
+    const { code: ffCode } = await closePromise;
+    if (ffSpawnErr) {
+      throw new Error(`FFmpeg 启动失败: ${ffSpawnErr.message}`);
+    }
+    if (ffCode !== 0) {
+      throw new Error(`FFmpeg 编码失败 (exit=${ffCode}): ${ffErr.slice(-400)}`);
+    }
+    finishedCleanly = true;
+    return { outputPath, totalFrames, fps, width: outW, height: outH };
+  } finally {
+    if (!finishedCleanly) {
+      try { ffmpeg.stdin.destroy(); } catch {}
+      if (!ffExited && ffmpeg.pid) {
+        killProcessTree(ffmpeg.pid);
+      }
     }
   }
-
-  ffmpeg.stdin.end();
-  const [ffCode] = await once(ffmpeg, 'close');
-  if (ffCode !== 0) {
-    throw new Error(`FFmpeg 编码失败 (exit=${ffCode}): ${ffErr.slice(-400)}`);
-  }
-  return { outputPath, totalFrames, fps, width: outW, height: outH };
 }
 
 async function computeFreezeDiffsInBrowser(cdp, frameBase64List) {
@@ -892,7 +1173,7 @@ async function computeFreezeDiffsInBrowser(cdp, frameBase64List) {
       diff02_08: Number(diffRatio(d0, d2).toFixed(5)),
     };
   })()`;
-  const ev = await cdp.send('Runtime.evaluate', { expression: expr, awaitPromise: true, returnByValue: true });
+  const ev = await evalChecked(cdp, { expression: expr, awaitPromise: true, returnByValue: true }, 'freeze_diff');
   return ev?.result?.value || { diff02_05: 1, diff05_08: 1, diff02_08: 1 };
 }
 
@@ -991,7 +1272,7 @@ async function buildContactSheetInBrowser(cdp, frameBase64List, labels = [], opt
     const dataUrl = cv.toDataURL(${safeJsonForScript(mime)}, ${quality});
     return dataUrl.split(',')[1] || '';
   })()`;
-  const ev = await cdp.send('Runtime.evaluate', { expression: expr, awaitPromise: true, returnByValue: true });
+  const ev = await evalChecked(cdp, { expression: expr, awaitPromise: true, returnByValue: true }, 'contact_sheet');
   const b64 = String(ev?.result?.value || '');
   if (!b64) throw new Error('浏览器离屏合成六帧拼图失败');
   return Buffer.from(b64, 'base64');
@@ -1067,12 +1348,14 @@ export async function annotateContactSheet(inputPath, outputPath) {
       }
       return cv.toDataURL('image/jpeg', 0.85).split(',')[1] || '';
     })()`;
-    const ev = await cdp.send('Runtime.evaluate', { expression: expr, awaitPromise: true, returnByValue: true });
-    return Buffer.from(String(ev?.result?.value || ''), 'base64');
+    const ev = await evalChecked(cdp, { expression: expr, awaitPromise: true, returnByValue: true }, 'annotate_sheet');
+    const b64 = String(ev?.result?.value || '');
+    if (!b64) throw new Error('离屏绘制视觉坐标参考线失败');
+    return Buffer.from(b64, 'base64');
   });
   fs.mkdirSync(path.dirname(dest), { recursive: true });
   fs.writeFileSync(dest, outBuf);
-  return { ok: true, mode: 'annotate_sheet', outputPath: dest };
+  return { ok: true, mode: 'annotate_sheet', outputPath: dest, vlmAnchorSheetPath: dest };
 }
 
 export async function runHtmlSceneJob(job) {
@@ -1080,7 +1363,7 @@ export async function runHtmlSceneJob(job) {
   const width = Math.max(320, Number(job.width) || 1920);
   const height = Math.max(240, Number(job.height) || 1080);
   const isLandscape = width > height;
-  const duration = Math.max(0.8, Math.min(60, Number(job.duration) || 12));
+  const duration = Math.max(0.8, Math.min(180, Number(job.duration) || 12));
   const fps = Math.max(10, Math.min(60, Number(job.fps) || 30));
   const bpm = Math.max(40, Math.min(240, Number(job.bpm) || 120));
   const beatOffsetMs = Number(job.beatOffsetMs) || 0;
@@ -1094,13 +1377,16 @@ export async function runHtmlSceneJob(job) {
   const htmlDoc = wrapHtmlSceneDocument(job.code, { width, height, duration, beats, styleMeta, subtitles, hideSubtitles });
 
   return withHeadlessPage(htmlDoc, { width, height }, async (cdp) => {
+    if (cdp.pageExceptions.length > 0) {
+      throw new Error(`场景脚本初始化报错: ${cdp.pageExceptions[0]}`);
+    }
     // Confirm scene registered __renderAt
-    const check = await cdp.send('Runtime.evaluate', {
+    const check = await evalChecked(cdp, {
       expression: 'typeof window.__renderAt === "function"',
       returnByValue: true,
-    });
+    }, 'check_renderAt');
     if (!check?.result?.value) {
-      throw new Error('HTML 场景未调用 OrdoMotion.registerScene(...) 注册逐帧渲染函数 window.__renderAt(t)。');
+      throw new Error('HTML 场景未调用 OrdoMotion.registerCue(...) / OrdoMotion.registerScene(...) 注册逐帧渲染函数 window.__renderAt(t)。');
     }
 
     // Collect sanitized sfxEvents
@@ -1185,13 +1471,17 @@ export async function runHtmlSceneJob(job) {
     for (let idx = 0; idx < customTimes.length; idx++) {
       const t = Number(customTimes[idx].toFixed(4));
       const t0 = performance.now();
-      await cdp.send('Runtime.evaluate', {
+      const prevErrCount = cdp.pageExceptions.length;
+      await evalChecked(cdp, {
         expression: `window.__renderAt(${t.toFixed(4)}); void document.body.offsetHeight;`,
-      });
-      const boxEval = await cdp.send('Runtime.evaluate', {
+      }, `qc_t=${t.toFixed(2)}`);
+      if (cdp.pageExceptions.length > prevErrCount) {
+        throw new Error(`场景脚本在 t=${t.toFixed(2)}s 抛出运行期异常: ${cdp.pageExceptions[prevErrCount]}`);
+      }
+      const boxEval = await evalChecked(cdp, {
         expression: DOM_INSPECT_SCRIPT,
         returnByValue: true,
-      });
+      }, `dom_inspect_t=${t.toFixed(2)}`);
       const shot = await cdp.send('Page.captureScreenshot', { format: 'png', fromSurface: true });
       frameTimesMs.push(performance.now() - t0);
 

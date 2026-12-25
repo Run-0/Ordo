@@ -308,7 +308,225 @@
   const tokens = applyThemeTokens(window.__ORDO_STYLE__ || {});
   window.__ORDO_SFX_FN__ = null;
 
+  let _backdropFn = null;
+  const _cueRegistry = new Map();
+  let _sequenceMounted = false;
+  let _sequenceFirstRenderDone = false;
+  let _sequenceInitScheduled = false;
+
+  function _parseFiniteSec(val) {
+    if (val === null || val === undefined) return null;
+    if (typeof val === 'string' && val.trim() === '') return null;
+    const n = Number(val);
+    return Number.isFinite(n) ? n : null;
+  }
+
+  function _parseCueAttrIndex(node) {
+    if (!node || typeof node.getAttribute !== 'function') return -1;
+    const raw = String(node.getAttribute('data-ordo-cue') ?? '').trim();
+    if (!/^\d+$/.test(raw)) return -1;
+    return Number(raw);
+  }
+
+  function _resolveCueWindows(dur) {
+    const safeDur = Math.max(0.5, Number(dur) || Number(window.__ORDO_DURATION__) || 12);
+    const rawSubs = Array.isArray(window.__ORDO_SUBTITLES__) ? window.__ORDO_SUBTITLES__ : [];
+    const domNodes = typeof document !== 'undefined' ? Array.from(document.querySelectorAll('[data-ordo-cue]')) : [];
+    let maxIdx = rawSubs.length - 1;
+    for (const key of _cueRegistry.keys()) {
+      if (Number.isInteger(key) && key > maxIdx) maxIdx = key;
+    }
+    for (const node of domNodes) {
+      const idx = _parseCueAttrIndex(node);
+      if (idx > maxIdx) maxIdx = idx;
+    }
+    const count = Math.max(0, maxIdx + 1);
+    if (count === 0) return [];
+
+    const slice = safeDur / count;
+    const raw = [];
+    for (let i = 0; i < count; i++) {
+      const sub = rawSubs[i] && typeof rawSubs[i] === 'object' ? rawSubs[i] : null;
+      const entry = _cueRegistry.get(i) || null;
+      const subStart = sub ? _parseFiniteSec(sub.startSec) : null;
+      const subEnd = sub ? _parseFiniteSec(sub.endSec) : null;
+      const optStart = entry ? _parseFiniteSec(entry.startSec) : null;
+      const optEnd = entry ? _parseFiniteSec(entry.endSec) : null;
+      const startSec = subStart !== null
+        ? Math.max(0, subStart)
+        : (optStart !== null ? Math.max(0, optStart) : i * slice);
+      const endSec = subEnd !== null
+        ? Math.max(startSec + 0.25, subEnd)
+        : (optEnd !== null ? Math.max(startSec + 0.25, optEnd) : Math.max(startSec + 0.25, (i + 1) * slice));
+      raw.push({ index: i, startSec, endSec });
+    }
+
+    const out = [];
+    let prevEnd = 0;
+    for (let i = 0; i < raw.length; i++) {
+      const cur = raw[i];
+      const next = raw[i + 1] || null;
+      const winStart = i === 0 ? 0 : Math.max(prevEnd, cur.startSec);
+      let winEnd;
+      if (next) {
+        const nextCandidate = Math.max(winStart + 0.15, next.startSec);
+        winEnd = Math.min(Math.max(winStart + 0.15, safeDur), nextCandidate);
+      } else {
+        winEnd = Math.max(winStart + 0.15, safeDur, cur.endSec);
+      }
+      prevEnd = winEnd;
+      out.push({
+        index: cur.index,
+        startSec: cur.startSec,
+        endSec: cur.endSec,
+        winStart,
+        winEnd,
+        cueDur: Math.max(0.15, winEnd - winStart),
+        isFirst: i === 0,
+        isLast: !next,
+      });
+    }
+    return out;
+  }
+
+  function _setCueContainerState(el, isActive, envOpacity) {
+    if (!el) return;
+    const styles = el.querySelectorAll ? el.querySelectorAll('style') : [];
+    for (let i = 0; i < styles.length; i++) {
+      try {
+        styles[i].disabled = !isActive;
+      } catch {}
+    }
+    if (!isActive) {
+      el.style.setProperty('display', 'none', 'important');
+      el.style.setProperty('visibility', 'hidden', 'important');
+      el.style.opacity = '0';
+      el.setAttribute('aria-hidden', 'true');
+    } else {
+      el.style.removeProperty('display');
+      el.style.visibility = 'visible';
+      el.style.opacity = clamp01(envOpacity).toFixed(3);
+      el.removeAttribute('aria-hidden');
+    }
+  }
+
+  function _mountSequenceRenderer() {
+    const dur = Number(window.__ORDO_DURATION__) || 12;
+    const beats = Array.isArray(window.__ORDO_BEATS__) ? window.__ORDO_BEATS__ : [];
+    if (!_sequenceMounted) {
+      _sequenceMounted = true;
+      window.__renderAt = function (t) {
+        _sequenceFirstRenderDone = true;
+        const safeT = clamp(Number(t) || 0, 0, Math.max(0, dur));
+        const baseCtx = { beats, style: tokens, subtitles: window.__ORDO_SUBTITLES__ || [] };
+
+        if (typeof _backdropFn === 'function') {
+          const bgEl = document.getElementById('ordo-backdrop') || document.querySelector('[data-ordo-backdrop]') || document.body;
+          _backdropFn(safeT, dur, bgEl, baseCtx);
+        }
+
+        const windows = _resolveCueWindows(dur);
+        if (windows.length > 0) {
+          let activeWin = windows.find((w) => safeT >= w.winStart && safeT < w.winEnd);
+          if (!activeWin) {
+            activeWin = safeT >= dur ? windows[windows.length - 1] : windows[0];
+          }
+          const domNodes = Array.from(document.querySelectorAll('[data-ordo-cue]'));
+          const activeEls = [];
+          for (let i = 0; i < domNodes.length; i++) {
+            const node = domNodes[i];
+            const idx = _parseCueAttrIndex(node);
+            if (idx === activeWin.index) {
+              activeEls.push(node);
+            } else {
+              _setCueContainerState(node, false, 0);
+            }
+          }
+          const localT = clamp(safeT - activeWin.winStart, 0, activeWin.cueDur);
+          const fadeSec = Math.min(0.12, activeWin.cueDur * 0.1);
+          const fadeIn = activeWin.isFirst || fadeSec <= 0.01 ? 1 : lerp(0.18, 1, easeOutCubic(seg(localT, 0, fadeSec)));
+          const fadeOut = activeWin.isLast || fadeSec <= 0.01 ? 1 : lerp(1, 0.18, easeInQuad(seg(localT, Math.max(fadeSec, activeWin.cueDur - fadeSec), activeWin.cueDur)));
+          const envOpacity = clamp01(Math.min(fadeIn, fadeOut));
+          for (let i = 0; i < activeEls.length; i++) {
+            _setCueContainerState(activeEls[i], true, envOpacity);
+          }
+          const primaryEl = activeEls.find((el) => el.tagName === 'SECTION') || activeEls[0] || null;
+          const entry = _cueRegistry.get(activeWin.index);
+          if (entry && typeof entry.render === 'function') {
+            entry.render(localT, activeWin.cueDur, primaryEl, {
+              ...baseCtx,
+              globalT: safeT,
+              totalDuration: dur,
+              cueIndex: activeWin.index,
+              cueStart: activeWin.winStart,
+              cueEnd: activeWin.winEnd,
+            });
+          }
+        }
+        updateHostSubtitle(safeT, dur);
+      };
+    }
+    if (!_sequenceInitScheduled) {
+      _sequenceInitScheduled = true;
+      const runInitial = () => {
+        if (!_sequenceFirstRenderDone && typeof window.__renderAt === 'function') {
+          window.__renderAt(0);
+        }
+      };
+      if (typeof document !== 'undefined' && document.readyState === 'loading') {
+        document.addEventListener('DOMContentLoaded', runInitial, { once: true });
+      } else if (typeof queueMicrotask === 'function') {
+        queueMicrotask(runInitial);
+      } else {
+        setTimeout(runInitial, 0);
+      }
+    }
+  }
+
+  function registerBackdrop(renderFn) {
+    if (typeof renderFn === 'function') {
+      _backdropFn = renderFn;
+    }
+    _mountSequenceRenderer();
+  }
+
+  function registerCue(index, renderFn, opts = {}) {
+    const idx = Number(index);
+    if (!Number.isInteger(idx) || idx < 0) return;
+    _cueRegistry.set(idx, {
+      render: typeof renderFn === 'function' ? renderFn : null,
+      startSec: opts ? _parseFiniteSec(opts.startSec) : null,
+      endSec: opts ? _parseFiniteSec(opts.endSec) : null,
+    });
+    _mountSequenceRenderer();
+  }
+
+  function registerSequence(config) {
+    if (!config || typeof config !== 'object') return;
+    if (typeof config.backdrop === 'function') {
+      _backdropFn = config.backdrop;
+    }
+    if (Array.isArray(config.cues)) {
+      config.cues.forEach((item, arrIdx) => {
+        if (typeof item === 'function') {
+          _cueRegistry.set(arrIdx, { render: item });
+        } else if (item && typeof item === 'object') {
+          const idx = Number.isInteger(Number(item.index)) ? Number(item.index) : arrIdx;
+          _cueRegistry.set(idx, {
+            render: typeof item.render === 'function' ? item.render : null,
+            startSec: _parseFiniteSec(item.startSec),
+            endSec: _parseFiniteSec(item.endSec),
+          });
+        }
+      });
+    }
+    _mountSequenceRenderer();
+  }
+
   function registerScene(renderFn) {
+    if (_sequenceMounted || _cueRegistry.size > 0 || typeof _backdropFn === 'function') {
+      return;
+    }
     const dur = Number(window.__ORDO_DURATION__) || 12;
     const beats = Array.isArray(window.__ORDO_BEATS__) ? window.__ORDO_BEATS__ : [];
     window.__renderAt = function (t) {
@@ -473,6 +691,9 @@
     sketchCircle,
     sketchArrow,
     renderSubtitle,
+    registerBackdrop,
+    registerCue,
+    registerSequence,
     registerScene,
     registerSfx,
     style: tokens,

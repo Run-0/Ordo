@@ -28,6 +28,13 @@ async function readStdin() {
   return Buffer.concat(chunks).toString('utf8');
 }
 
+function writeAndExit(payload, code) {
+  const serialized = JSON.stringify(payload);
+  process.stdout.write(serialized, () => {
+    process.exit(code);
+  });
+}
+
 const isMain = process.argv[1] && path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url));
 if (isMain) {
   (async () => {
@@ -35,11 +42,9 @@ if (isMain) {
       const raw = await readStdin();
       const job = JSON.parse(raw || '{}');
       const result = await runSandboxJob(job);
-      process.stdout.write(JSON.stringify(result));
-      process.exit(0);
+      writeAndExit(result, 0);
     } catch (err) {
-      process.stdout.write(JSON.stringify({ ok: false, error: err?.message || String(err) }));
-      process.exit(1);
+      writeAndExit({ ok: false, error: err?.message || String(err) }, 1);
     }
   })();
 }

@@ -1,11 +1,18 @@
 // Ordo v2 端到端浏览器全量回归（纯 Node 22 内置 WebSocket + 本机 Edge/Chrome CDP，零第三方依赖）
 // 默认连接 TARGET_BASE_URL=http://127.0.0.1:8080（Spring Boot + FastAPI 双服务），
 // 可选传入 MOCK_LLM_BASE_URL=http://127.0.0.1:18080 驱动真实 SSE 起草/微调/想法/诊断闭环（¥0 费用）。
-import { mkdtempSync, rmSync, existsSync } from 'node:fs';
-import { spawn } from 'node:child_process';
+import { mkdirSync, mkdtempSync, rmSync, existsSync } from 'node:fs';
+import { spawn, spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import net from 'node:net';
+
+const __dirname = dirname(fileURLToPath(import.meta.url));
+const UI_CHECK_TMP_ROOT = resolve(
+  process.env.UI_CHECK_TMP_DIR
+    || (process.env.VIDEO_TMP_DIR ? join(process.env.VIDEO_TMP_DIR, 'ui_check_tmp') : join(__dirname, '..', '.local', 'video_tmp', 'ui_check_tmp')),
+);
 
 const TARGET_BASE_URL = (process.env.TARGET_BASE_URL || 'http://127.0.0.1:8080').replace(/\/+$/, '');
 const MOCK_LLM_BASE_URL = (process.env.MOCK_LLM_BASE_URL || '').replace(/\/+$/, '');
@@ -15,14 +22,70 @@ const EMAIL_B = `ui-b-${RUN_ID}@example.com`;
 
 const BROWSERS = [
   process.env.CHROME_PATH,
-  'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe',
-  'C:/Program Files/Microsoft/Edge/Application/msedge.exe',
   'C:/Program Files/Google/Chrome/Application/chrome.exe',
   'C:/Program Files (x86)/Google/Chrome/Application/chrome.exe',
+  'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe',
+  'C:/Program Files/Microsoft/Edge/Application/msedge.exe',
   '/usr/bin/chromium',
   '/usr/bin/chromium-browser',
   '/usr/bin/google-chrome',
 ].filter(Boolean);
+
+const LEAN_BROWSER_FLAGS = [
+  '--headless=new',
+  '--disable-gpu',
+  '--no-sandbox',
+  '--disable-dev-shm-usage',
+  '--no-first-run',
+  '--no-default-browser-check',
+  '--disable-component-update',
+  '--disable-background-networking',
+  '--disable-sync',
+  '--disable-extensions',
+  '--disable-default-apps',
+  '--disable-crash-reporter',
+  '--disable-breakpad',
+  '--metrics-recording-only',
+  '--no-pings',
+  '--disk-cache-size=1',
+  '--media-cache-size=1',
+  '--disable-client-side-phishing-detection',
+  '--disable-domain-reliability',
+  '--disable-features=OptimizationHints,MediaRouter,Translate,msEdgeEntityExtraction,PaintHolding,EdgeSmartScreen,EdgeCollections,EdgeSidebar',
+];
+
+function killBrowserTree(proc) {
+  if (!proc || !proc.pid) return;
+  if (process.platform === 'win32') {
+    try {
+      spawnSync('taskkill', ['/F', '/T', '/PID', String(proc.pid)], { stdio: 'ignore', windowsHide: true, timeout: 8000 });
+      return;
+    } catch { /* fallback below */ }
+  } else {
+    try {
+      process.kill(-proc.pid, 'SIGKILL');
+      return;
+    } catch { /* fallback below */ }
+  }
+  try { proc.kill('SIGKILL'); } catch { /* ignore */ }
+}
+
+async function removeDirWithRetry(targetDir, retries = 6, delayMs = 250) {
+  if (!targetDir || !existsSync(targetDir)) return;
+  let lastErr = null;
+  for (let i = 1; i <= retries; i += 1) {
+    try {
+      rmSync(targetDir, { recursive: true, force: true });
+      if (!existsSync(targetDir)) return;
+    } catch (err) {
+      lastErr = err;
+    }
+    if (i < retries) await sleep(delayMs * i);
+  }
+  if (existsSync(targetDir)) {
+    console.warn(`[ui-check] WARN: failed to remove profile dir (${targetDir}): ${lastErr?.message || 'still exists'}`);
+  }
+}
 
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 
@@ -49,13 +112,23 @@ class Cdp {
       this.ws.addEventListener('open', resolveOpen, { once: true });
       this.ws.addEventListener('error', () => reject(new Error('无法连接浏览器调试端口')), { once: true });
     });
+    const rejectAllPending = (reason) => {
+      for (const [id, entry] of this.pending.entries()) {
+        clearTimeout(entry.timer);
+        this.pending.delete(id);
+        entry.reject(new Error(reason));
+      }
+    };
+    this.ws.addEventListener('close', () => rejectAllPending('浏览器调试连接意外断开'));
+    this.ws.addEventListener('error', () => rejectAllPending('浏览器调试连接错误'));
     this.ws.addEventListener('message', event => {
       const message = JSON.parse(event.data);
       if (message.id && this.pending.has(message.id)) {
-        const { resolve: done, reject } = this.pending.get(message.id);
+        const entry = this.pending.get(message.id);
+        clearTimeout(entry.timer);
         this.pending.delete(message.id);
-        if (message.error) reject(new Error(message.error.message));
-        else done(message.result);
+        if (message.error) entry.reject(new Error(message.error.message));
+        else entry.resolve(message.result);
         return;
       }
       if (message.method === 'Page.javascriptDialogOpening') {
@@ -79,15 +152,26 @@ class Cdp {
   }
   send(method, params = {}, sessionId) {
     const id = ++this.nextId;
-    this.ws.send(JSON.stringify({ id, method, params, ...(sessionId ? { sessionId } : {}) }));
     return new Promise((done, reject) => {
-      this.pending.set(id, { resolve: done, reject });
-      setTimeout(() => {
+      const timer = setTimeout(() => {
         if (this.pending.delete(id)) reject(new Error(`浏览器指令超时：${method}`));
       }, 150000);
+      if (typeof timer.unref === 'function') timer.unref();
+      this.pending.set(id, { resolve: done, reject, timer });
+      try {
+        this.ws.send(JSON.stringify({ id, method, params, ...(sessionId ? { sessionId } : {}) }));
+      } catch (err) {
+        clearTimeout(timer);
+        this.pending.delete(id);
+        reject(err);
+      }
     });
   }
   close() {
+    for (const [id, entry] of this.pending.entries()) {
+      clearTimeout(entry.timer);
+      this.pending.delete(id);
+    }
     try { this.ws.close(); } catch { /* ignore */ }
   }
 }
@@ -361,18 +445,53 @@ function buildBrowserScript({ emailA, emailB, mockLlmBaseUrl }) {
       return MOCK_LLM ? 'SSE 起草 + Open Canvas 微调撤回 + 检查确认全通' : '手动正文 + 检查确认全通';
     });
 
-    // ===== 6. 页面 5：视频制作（video）三栏剪辑台 + 本地分镜 + Python edge-tts 音色加载 =====
-    await step('页面 5（video 视频制作）：三栏剪辑台、本地分镜生成与 Python edge-tts 音色接口', async () => {
+    // ===== 6. 页面 5：视频制作（video）新建静音项目 -> 规划大纲 -> 生成分镜闭环 =====
+    await step('页面 5（video 视频制作）：静音模式创建、规划分镜结构与生成分镜闭环', async () => {
       await go('video');
-      await waitFor(() => Boolean($('#video-local-storyboard-btn')) && Boolean($('#video-voice-select')), '视频制作核心控件');
-      const voicesResp = await fetch('/api/tts/voices', { headers: { Authorization: '' } }).catch(() => null);
-      // 直接在页面点击本地分镜按钮
-      if (!$('#video-local-storyboard-btn').disabled) {
-        $('#video-local-storyboard-btn').click();
-        await waitIdle();
-        await waitFor(() => ($('#video-scenes-list')?.children?.length || 0) > 0, '本地分镜生成场景卡片');
+      await waitFor(
+        () => Boolean($('#video-topic-input'))
+          && Boolean($('#video-visual-mode-chips'))
+          && Boolean($('#video-duration-chips'))
+          && Boolean($('#video-audio-mode-picker'))
+          && Boolean($('#video-start-create-btn')),
+        '视频制作核心控件',
+      );
+      const silentBtn = Array.from(document.querySelectorAll('#video-audio-mode-picker button'))
+        .find(b => b.textContent?.includes('静音'));
+      if (!silentBtn) throw new Error('未找到背景声音「纯静音」选项');
+      silentBtn.click();
+      const dur30Btn = Array.from(document.querySelectorAll('#video-duration-chips button'))
+        .find(b => b.textContent?.includes('30'));
+      if (dur30Btn) dur30Btn.click();
+      setVal('#video-topic-input', '为什么没有车祸也会堵车？');
+      await waitFor(() => !$('#video-start-create-btn').disabled, '规划按钮可点击');
+      $('#video-start-create-btn').click();
+      await waitFor(() => shown($('#video-confirm-concepts-btn')), '静音项目创建并进入大纲规划视图', 30000);
+      if (MOCK_LLM) {
+        await waitFor(
+          () => document.querySelectorAll('.vp-metaphor-card').length > 0,
+          '视频大纲规划卡片生成',
+          45000,
+        );
+        const cardCount = document.querySelectorAll('.vp-metaphor-card').length;
+        $('#video-confirm-concepts-btn').click();
+        await waitFor(
+          () => Boolean($('#video-export-mp4-btn')) && !$('#video-export-mp4-btn').disabled && document.querySelectorAll('.vp-scene-tab, .vp-scene-chip, #video-regen-scene-btn').length > 0,
+          '视频分镜工作台生成',
+          45000,
+        );
+        return '静音项目创建 + ' + cardCount + ' 段大纲规划 + 分镜工作台闭环正常';
       }
-      return '三栏剪辑台与分镜渲染正常';
+      await waitFor(
+        () => document.querySelectorAll('.vp-metaphor-card').length > 0 || shown($('#video-error')),
+        '无密钥拦截提示或大纲结果',
+        30000,
+      );
+      const errTxt = ($('#video-error')?.textContent || '').trim();
+      if (errTxt && /500|constraint|SQL|JDBC|audio_mode/i.test(errTxt)) {
+        throw new Error('静音项目创建或规划出现后端异常: ' + errTxt);
+      }
+      return '静音项目创建入库成功（Flyway V15 生效）+ 无密钥安全门禁正常';
     });
 
     // ===== 7. 页面 6：发布管理（publish）标记已发布 =====
@@ -509,19 +628,43 @@ async function main() {
   const healthResp = await fetch(`${TARGET_BASE_URL}/api/health`);
   if (!healthResp.ok) throw new Error(`目标服务未就绪：${TARGET_BASE_URL}/api/health -> HTTP ${healthResp.status}`);
 
-  const profileDirectory = mkdtempSync(join(tmpdir(), 'ordo-v2-ui-profile-'));
+  mkdirSync(UI_CHECK_TMP_ROOT, { recursive: true });
+  const profileDirectory = mkdtempSync(join(UI_CHECK_TMP_ROOT, 'ordo-ui-'));
+  const posixSafeTmp = process.platform === 'win32'
+    || Buffer.byteLength(`${profileDirectory}/org.chromium.Chromium.XXXXXX/SingletonSocket`, 'utf8') <= 104
+    ? profileDirectory
+    : tmpdir();
   const debugPort = await freePort();
   const browser = spawn(browserPath, [
-    '--headless=new',
-    '--disable-gpu',
-    '--no-first-run',
-    '--no-default-browser-check',
+    ...LEAN_BROWSER_FLAGS,
     '--window-size=1440,900',
     '--remote-allow-origins=*',
     `--remote-debugging-port=${debugPort}`,
     `--user-data-dir=${profileDirectory}`,
     'about:blank',
-  ], { stdio: 'ignore' });
+  ], {
+    stdio: 'ignore',
+    windowsHide: true,
+    detached: process.platform !== 'win32',
+    env: {
+      ...process.env,
+      TEMP: posixSafeTmp,
+      TMP: posixSafeTmp,
+      TMPDIR: posixSafeTmp,
+      XDG_CONFIG_HOME: profileDirectory,
+      XDG_CACHE_HOME: profileDirectory,
+    },
+  });
+  let cleanedUp = false;
+  const cleanupOnSignal = () => {
+    if (cleanedUp) return;
+    cleanedUp = true;
+    killBrowserTree(browser);
+    try { rmSync(profileDirectory, { recursive: true, force: true }); } catch { /* ignore */ }
+    process.exit(130);
+  };
+  process.once('SIGINT', cleanupOnSignal);
+  process.once('SIGTERM', cleanupOnSignal);
 
   let cdp;
   try {
@@ -596,10 +739,13 @@ async function main() {
     if (cdp.consoleErrors.length) throw new Error(`控制台存在 ${cdp.consoleErrors.length} 条错误`);
     console.log(`ALL_UI_CHECKS_PASSED (${results.length} steps + 390px mobile + 0 console errors)`);
   } finally {
+    cleanedUp = true;
+    process.removeListener('SIGINT', cleanupOnSignal);
+    process.removeListener('SIGTERM', cleanupOnSignal);
     cdp?.close();
-    browser.kill();
-    await sleep(400);
-    try { rmSync(profileDirectory, { recursive: true, force: true }); } catch { /* ignore */ }
+    killBrowserTree(browser);
+    await sleep(process.platform === 'win32' ? 400 : 150);
+    await removeDirWithRetry(profileDirectory, 6, 250);
   }
 }
 

@@ -57,14 +57,22 @@ public class VideoExecutionSupport {
     static final Set<String> VALID_VISUAL_MODES = Set.of(
             "auto",
             "simulation_stage",
+            "architecture_flow",
+            "geometry_proof",
+            "editorial_infographic",
+            "split_comparison",
+            "timeline_journey",
             "whiteboard_sketch",
             "kinetic_typo",
-            "editorial_infographic"
+            "code_terminal",
+            "ui_mockup"
     );
     static final Set<String> VALID_SCENE_STATUSES = Set.of(
             "DRAFT", "TIMING_READY", "CODE_READY", "QC_WARN", "QC_FAILED", "RENDERED"
     );
     static final Set<Integer> PHASE12_ALLOWED_FPS = Set.of(30, 60);
+    static final Set<Integer> VALID_TARGET_DURATIONS = Set.of(0, 30, 60, 120, 180);
+    static final int MAX_SCENE_COUNT = 10;
 
     private final VideoRepository repository;
     private final VideoProgressHub progressHub;
@@ -495,7 +503,8 @@ public class VideoExecutionSupport {
             if (recommendedSlug.equalsIgnoreCase(stringVal(st.get("slug")).trim())) {
                 String matchedId = stringVal(st.get("id")).trim();
                 if (!matchedId.isEmpty()) {
-                    repository.updateProjectStyle(userId, projectId, matchedId);
+                    String inferredPreset = inferWorldPresetFromStyle(st, stringVal(project.get("worldPreset")));
+                    repository.updateProjectStyle(userId, projectId, matchedId, inferredPreset);
                 }
                 return;
             }
@@ -577,8 +586,23 @@ public class VideoExecutionSupport {
             String cancelJobId,
             VideoLlmRunner runner
     ) {
+        return runWithOptionalLlmGuard(userId, taskLabel, useLlm, false, lockHeldByBatch, lockMeta, cancelJobId, runner);
+    }
+
+    @SuppressWarnings("unchecked")
+    Map<String, Object> runWithOptionalLlmGuard(
+            long userId,
+            String taskLabel,
+            boolean useLlm,
+            boolean hasPaidVlm,
+            boolean lockHeldByBatch,
+            Map<String, String> lockMeta,
+            String cancelJobId,
+            VideoLlmRunner runner
+    ) {
         String traceId = currentTraceId();
-        if (!useLlm || connectionService == null) {
+        boolean needsPaidGuard = useLlm || hasPaidVlm;
+        if (!needsPaidGuard || connectionService == null) {
             try {
                 return runner.run(null, traceId);
             } catch (PythonWorkflowException ex) {
@@ -587,8 +611,8 @@ public class VideoExecutionSupport {
         }
 
         // Strict BYOK credential resolution: throws clear 400 if user hasn't connected a verified key
-        ConnectionService.ResolvedLlmConfig active = connectionService.resolveActiveLlmConfig(userId);
-        Map<String, Object> llmCfg = toLlmPayload(active);
+        ConnectionService.ResolvedLlmConfig active = useLlm ? connectionService.resolveActiveLlmConfig(userId) : null;
+        Map<String, Object> llmCfg = active != null ? toLlmPayload(active) : null;
 
         AiConcurrencyLockService.LockHandle lockHandle = (!lockHeldByBatch && lockService != null)
                 ? lockService.tryAcquire(userId, taskLabel, "video", 600L, lockMeta)
@@ -659,8 +683,10 @@ public class VideoExecutionSupport {
         for (Map<String, Object> rec : records) {
             if (rec == null) continue;
             String id = rec.get("requestId") instanceof String s && !s.isBlank() ? s : UUID.randomUUID().toString();
-            String provider = rec.get("provider") instanceof String s && !s.isBlank() ? s : active.providerId();
-            String model = rec.get("model") instanceof String s && !s.isBlank() ? s : active.model();
+            String defaultProvider = active != null ? active.providerId() : "vlm";
+            String defaultModel = active != null ? active.model() : "vlm";
+            String provider = rec.get("provider") instanceof String s && !s.isBlank() ? s : defaultProvider;
+            String model = rec.get("model") instanceof String s && !s.isBlank() ? s : defaultModel;
             String status = "success".equals(rec.get("status")) ? "success" : "failed";
             int pTok = rec.get("promptTokens") instanceof Number n ? Math.max(0, n.intValue()) : 0;
             int cTok = rec.get("completionTokens") instanceof Number n ? Math.max(0, n.intValue()) : 0;
@@ -705,6 +731,32 @@ public class VideoExecutionSupport {
             }
         }
         return "auto";
+    }
+
+    static int resolveTargetDurationSec(Map<String, Object> body, Map<String, Object> project) {
+        if (body != null && body.get("targetDurationSec") != null) {
+            Integer parsed = parseIntOrNull(body.get("targetDurationSec"));
+            if (parsed != null && VALID_TARGET_DURATIONS.contains(parsed)) {
+                return parsed;
+            }
+        }
+        if (project != null && project.get("factBundle") instanceof Map<?, ?> fb && fb.get("targetDurationSec") != null) {
+            Integer stored = parseIntOrNull(fb.get("targetDurationSec"));
+            if (stored != null && VALID_TARGET_DURATIONS.contains(stored)) {
+                return stored;
+            }
+        }
+        return 0;
+    }
+
+    private static Integer parseIntOrNull(Object raw) {
+        if (raw instanceof Boolean) return null;
+        if (raw instanceof Number n) return n.intValue();
+        try {
+            return Integer.parseInt(String.valueOf(raw).trim());
+        } catch (Exception ex) {
+            return null;
+        }
     }
 
     static String resolveContentTrack(Map<String, Object> body, Map<String, Object> project) {

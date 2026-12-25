@@ -11,7 +11,7 @@ from pydantic import BaseModel, Field
 from app.llm.client import LlmConfig, WorkflowError
 from app.video.audio.bgm_catalog import BUILTIN_BGM_CATALOG, analyze_bgm_beats
 from app.video.audio.mux import mux_final_video, resolve_ffmpeg_bin
-from app.video.renderer_client import SkiaRenderClient
+from app.video.renderer_client import RenderWorkerError, SkiaRenderClient
 from app.video.storage import get_default_storage, get_video_tmp_dir
 from app.video.styles.builtins import BUILTIN_STYLES, get_builtin_style
 from app.video.styles.style_compiler import compile_style_spec
@@ -77,6 +77,7 @@ class ConceptsRequest(BaseModel):
     avoidMetaphors: list[str] = Field(default_factory=list)
     lockedMetaphors: list[dict[str, Any]] = Field(default_factory=list)
     regenerateAttempt: int = 0
+    targetDurationSec: int = 0
     llmConfig: dict[str, Any] | None = None
 
 
@@ -99,7 +100,8 @@ class StoryboardRequest(BaseModel):
     bgmBpm: int | None = None
     bgmBeatOffsetMs: int | None = None
     voiceId: str = "zh-CN-XiaoxiaoNeural"
-    sceneCount: int = 3
+    sceneCount: int = 0
+    targetDurationSec: int = 0
     synthesizeTts: bool = False
     styleName: str = ""
     styleMeta: dict[str, Any] | None = None
@@ -126,6 +128,7 @@ class GenerateSceneCodeRequest(BaseModel):
     audioMode: str = "cinema_sfx"
     instruction: str = ""
     existingCode: str = ""
+    selectedCueIndices: list[int] = Field(default_factory=list)
     editMemoryPositive: list[str] = Field(default_factory=list)
     editMemoryNegative: list[str] = Field(default_factory=list)
     maxRetries: int | None = None
@@ -154,6 +157,7 @@ class VlmRefineSceneRequest(BaseModel):
     existingCode: str
     existingBlindSheetUrl: str = ""
     userFocus: str = ""
+    selectedCueIndices: list[int] = Field(default_factory=list)
     editMemoryPositive: list[str] = Field(default_factory=list)
     editMemoryNegative: list[str] = Field(default_factory=list)
     llmConfig: dict[str, Any] | None = None
@@ -184,6 +188,7 @@ class MuxProjectRequest(BaseModel):
     bgmPath: str | None = None
     bgmBpm: int | None = None
     bgmBeatOffsetMs: int = 0
+    silentExport: bool = False
     scenes: list[dict[str, Any]]
 
 
@@ -250,6 +255,26 @@ def compile_style(req: StyleCompileRequest):
     return {"ok": True, **compiled}
 
 
+def _cleanup_work_dir(work_dir: Path) -> None:
+    shutil.rmtree(work_dir, ignore_errors=True)
+    parent = work_dir.parent
+    try:
+        if parent.name.startswith("p_") and parent.exists() and not any(parent.iterdir()):
+            parent.rmdir()
+    except OSError:
+        pass
+
+
+def _save_if_file(storage, raw_path: Any, key: str) -> str:
+    clean = str(raw_path or "").strip()
+    if not clean:
+        return ""
+    p = Path(clean)
+    if p.is_file():
+        return storage.save_file(p, key)
+    return ""
+
+
 @router.post("/styles/preview")
 def preview_style(req: StylePreviewRequest):
     """Renders 1 static keyframe PNG + 1 5-second 30fps try-on MP4 via native Skia Worker."""
@@ -280,25 +305,31 @@ def preview_style(req: StylePreviewRequest):
         preview_mp4 = work_dir / "tryon_5s_30fps.mp4"
 
         client = SkiaRenderClient()
-        res = client.run_qc(
-            code=code,
-            duration=5.0,
-            width=1920,
-            height=1080,
-            bpm=int(meta.get("defaultBpm") or 120),
-            style_meta=meta,
-            subtitles=demo_scene["subtitles"],
-            output_dir=work_dir / "kf",
-            preview_output_path=preview_mp4,
-            preview_fps=30,
-            force_preview=True,
-        )
+        try:
+            res = client.run_qc(
+                code=code,
+                duration=5.0,
+                width=1920,
+                height=1080,
+                bpm=int(meta.get("defaultBpm") or 120),
+                style_meta=meta,
+                subtitles=demo_scene["subtitles"],
+                output_dir=work_dir / "kf",
+                preview_output_path=preview_mp4,
+                preview_fps=30,
+                force_preview=True,
+            )
+        except RenderWorkerError as exc:
+            raise WorkflowError(
+                f"风格试妆渲染失败：{exc}",
+                status_code=503 if exc.is_infra_error else 422,
+                code="RENDER_WORKER_UNAVAILABLE" if exc.is_infra_error else "STYLE_PREVIEW_FAILED",
+            ) from exc
         kfs = res.get("keyframes") or []
         frame_url = ""
         if kfs:
-            mid = Path(kfs[min(1, len(kfs) - 1)])
-            frame_url = storage.save_file(mid, f"u_{req.userId}/styles/{req.styleId}/preview_frame.png")
-        clip_url = storage.save_file(preview_mp4, f"u_{req.userId}/styles/{req.styleId}/preview_5s.mp4")
+            frame_url = _save_if_file(storage, kfs[min(1, len(kfs) - 1)], f"u_{req.userId}/styles/{req.styleId}/preview_frame.png")
+        clip_url = _save_if_file(storage, preview_mp4, f"u_{req.userId}/styles/{req.styleId}/preview_5s.mp4")
 
         return {
             "ok": True,
@@ -307,7 +338,7 @@ def preview_style(req: StylePreviewRequest):
             "qcReport": res.get("qcReport") or {},
         }
     finally:
-        shutil.rmtree(work_dir, ignore_errors=True)
+        _cleanup_work_dir(work_dir)
 
 
 @router.post("/concepts")
@@ -332,6 +363,7 @@ def generate_concepts(req: ConceptsRequest):
         avoid_metaphors=req.avoidMetaphors,
         locked_metaphors=req.lockedMetaphors,
         regenerate_attempt=req.regenerateAttempt,
+        target_duration_sec=req.targetDurationSec,
         llm_config=_parse_llm_config(req.llmConfig),
     )
     return {"ok": True, **result}
@@ -365,6 +397,7 @@ def generate_storyboard(req: StoryboardRequest):
         bgm_beat_offset_ms=req.bgmBeatOffsetMs,
         voice_id=req.voiceId,
         scene_count=req.sceneCount,
+        target_duration_sec=req.targetDurationSec,
         synthesize_tts=req.synthesizeTts,
         style_name=req.styleName,
         style_meta=req.styleMeta,
@@ -397,44 +430,41 @@ def preview_scene_only(req: PreviewSceneOnlyRequest):
         preview_mp4 = work_dir / "preview_30fps.mp4"
         safe_preview_fps = max(10, min(30, int(req.previewFps or 30)))
         client = SkiaRenderClient()
-        res = client.run_qc(
-            code=req.code,
-            duration=req.durationSec,
-            beats=req.beats,
-            width=1920,
-            height=1080,
-            style_meta=req.styleMeta or {},
-            sample_times=req.sampleTimes or None,
-            subtitles=req.subtitles or None,
-            output_dir=work_dir / "kf",
-            preview_output_path=preview_mp4,
-            preview_fps=safe_preview_fps,
-            force_preview=True,
-        )
+        try:
+            res = client.run_qc(
+                code=req.code,
+                duration=req.durationSec,
+                beats=req.beats,
+                width=1920,
+                height=1080,
+                style_meta=req.styleMeta or {},
+                sample_times=req.sampleTimes or None,
+                subtitles=req.subtitles or None,
+                output_dir=work_dir / "kf",
+                preview_output_path=preview_mp4,
+                preview_fps=safe_preview_fps,
+                force_preview=True,
+            )
+        except RenderWorkerError as exc:
+            raise WorkflowError(
+                f"重新渲染预览失败：{exc}",
+                status_code=503 if exc.is_infra_error else 422,
+                code="RENDER_WORKER_UNAVAILABLE" if exc.is_infra_error else "SCENE_PREVIEW_FAILED",
+            ) from exc
         frame_urls: list[str] = []
         for idx, kf in enumerate(res.get("keyframes") or []):
-            p = Path(kf)
-            if p.exists():
-                frame_urls.append(
-                    storage.save_file(p, f"u_{req.userId}/projects/{req.projectId}/scenes/{req.sceneId}/kf_{idx}.png")
-                )
-        contact_sheet_url = ""
-        cs_path = Path(res.get("contactSheetPath") or "")
-        if res.get("contactSheetPath") and cs_path.exists():
-            contact_sheet_url = storage.save_file(
-                cs_path, f"u_{req.userId}/projects/{req.projectId}/scenes/{req.sceneId}/contact_sheet.png"
-            )
-        blind_contact_sheet_url = ""
-        bcs_path = Path(res.get("blindContactSheetPath") or "")
-        if res.get("blindContactSheetPath") and bcs_path.exists():
-            blind_contact_sheet_url = storage.save_file(
-                bcs_path, f"u_{req.userId}/projects/{req.projectId}/scenes/{req.sceneId}/blind_contact_sheet.png"
-            )
-        preview_clip_url = ""
-        if preview_mp4.exists():
-            preview_clip_url = storage.save_file(
-                preview_mp4, f"u_{req.userId}/projects/{req.projectId}/scenes/{req.sceneId}/preview_30fps.mp4"
-            )
+            saved = _save_if_file(storage, kf, f"u_{req.userId}/projects/{req.projectId}/scenes/{req.sceneId}/kf_{idx}.png")
+            if saved:
+                frame_urls.append(saved)
+        contact_sheet_url = _save_if_file(
+            storage, res.get("contactSheetPath"), f"u_{req.userId}/projects/{req.projectId}/scenes/{req.sceneId}/contact_sheet.png"
+        )
+        blind_contact_sheet_url = _save_if_file(
+            storage, res.get("blindContactSheetPath"), f"u_{req.userId}/projects/{req.projectId}/scenes/{req.sceneId}/blind_contact_sheet.png"
+        )
+        preview_clip_url = _save_if_file(
+            storage, preview_mp4, f"u_{req.userId}/projects/{req.projectId}/scenes/{req.sceneId}/preview_30fps.mp4"
+        )
         return {
             "ok": True,
             "previewFrames": frame_urls,
@@ -444,7 +474,7 @@ def preview_scene_only(req: PreviewSceneOnlyRequest):
             "qcReport": {"level1": res.get("qcReport") or {}},
         }
     finally:
-        shutil.rmtree(work_dir, ignore_errors=True)
+        _cleanup_work_dir(work_dir)
 
 
 @router.post("/scenes/generate-code")
@@ -469,6 +499,7 @@ def generate_scene_code(req: GenerateSceneCodeRequest):
             audio_mode=req.audioMode,
             instruction=req.instruction,
             existing_code=req.existingCode,
+            selected_cue_indices=req.selectedCueIndices,
             edit_memory_positive=req.editMemoryPositive,
             edit_memory_negative=req.editMemoryNegative,
             max_retries=req.maxRetries,
@@ -483,32 +514,15 @@ def generate_scene_code(req: GenerateSceneCodeRequest):
 
         frame_urls: list[str] = []
         for idx, kf in enumerate(result.get("keyframes") or []):
-            p = Path(kf)
-            if p.exists():
-                frame_urls.append(
-                    storage.save_file(p, f"{ver_prefix}/kf_{idx}.png")
-                )
+            saved = _save_if_file(storage, kf, f"{ver_prefix}/kf_{idx}.png")
+            if saved:
+                frame_urls.append(saved)
 
-        contact_sheet_url = ""
-        cs_path = Path(result.get("contactSheetPath") or "")
-        if result.get("contactSheetPath") and cs_path.exists():
-            contact_sheet_url = storage.save_file(
-                cs_path, f"{ver_prefix}/contact_sheet.png"
-            )
-
-        blind_contact_sheet_url = ""
-        bcs_path = Path(result.get("blindContactSheetPath") or "")
-        if result.get("blindContactSheetPath") and bcs_path.exists():
-            blind_contact_sheet_url = storage.save_file(
-                bcs_path, f"{ver_prefix}/blind_contact_sheet.png"
-            )
-
-        preview_clip_url = ""
-        p_clip = Path(result.get("previewClipPath") or "")
-        if p_clip.exists():
-            preview_clip_url = storage.save_file(
-                p_clip, f"{ver_prefix}/preview_30fps.mp4"
-            )
+        contact_sheet_url = _save_if_file(storage, result.get("contactSheetPath"), f"{ver_prefix}/contact_sheet.png")
+        blind_contact_sheet_url = _save_if_file(
+            storage, result.get("blindContactSheetPath"), f"{ver_prefix}/blind_contact_sheet.png"
+        )
+        preview_clip_url = _save_if_file(storage, result.get("previewClipPath"), f"{ver_prefix}/preview_30fps.mp4")
 
         return {
             "ok": True,
@@ -525,7 +539,7 @@ def generate_scene_code(req: GenerateSceneCodeRequest):
             "usageRecords": result.get("usageRecords", []),
         }
     finally:
-        shutil.rmtree(work_dir, ignore_errors=True)
+        _cleanup_work_dir(work_dir)
 
 
 @router.post("/scenes/vlm-refine")
@@ -558,6 +572,7 @@ def vlm_refine_scene(req: VlmRefineSceneRequest):
             style_meta=req.styleMeta,
             audio_mode=req.audioMode,
             user_focus=req.userFocus,
+            selected_cue_indices=req.selectedCueIndices,
             edit_memory_positive=req.editMemoryPositive,
             edit_memory_negative=req.editMemoryNegative,
             existing_blind_sheet_path=existing_sheet_path,
@@ -577,22 +592,15 @@ def vlm_refine_scene(req: VlmRefineSceneRequest):
         ver_tag = uuid.uuid4().hex[:8]
         ver_prefix = f"u_{req.userId}/projects/{req.projectId}/scenes/{req.sceneId}/v_{ver_tag}"
         frame_urls = [
-            storage.save_file(Path(kf), f"{ver_prefix}/kf_{idx}.png")
+            saved
             for idx, kf in enumerate(result.get("keyframes") or [])
-            if Path(kf).exists()
+            if (saved := _save_if_file(storage, kf, f"{ver_prefix}/kf_{idx}.png"))
         ]
-        contact_sheet_url = ""
-        cs_path = Path(result.get("contactSheetPath") or "")
-        if result.get("contactSheetPath") and cs_path.exists():
-            contact_sheet_url = storage.save_file(cs_path, f"{ver_prefix}/contact_sheet.png")
-        blind_contact_sheet_url = ""
-        bcs_path = Path(result.get("blindContactSheetPath") or "")
-        if result.get("blindContactSheetPath") and bcs_path.exists():
-            blind_contact_sheet_url = storage.save_file(bcs_path, f"{ver_prefix}/blind_contact_sheet.png")
-        preview_clip_url = ""
-        p_clip = Path(result.get("previewClipPath") or "")
-        if result.get("previewClipPath") and p_clip.exists():
-            preview_clip_url = storage.save_file(p_clip, f"{ver_prefix}/preview_30fps.mp4")
+        contact_sheet_url = _save_if_file(storage, result.get("contactSheetPath"), f"{ver_prefix}/contact_sheet.png")
+        blind_contact_sheet_url = _save_if_file(
+            storage, result.get("blindContactSheetPath"), f"{ver_prefix}/blind_contact_sheet.png"
+        )
+        preview_clip_url = _save_if_file(storage, result.get("previewClipPath"), f"{ver_prefix}/preview_30fps.mp4")
 
         return {
             "ok": True,
@@ -612,7 +620,7 @@ def vlm_refine_scene(req: VlmRefineSceneRequest):
             "usageRecords": result.get("usageRecords", []),
         }
     finally:
-        shutil.rmtree(work_dir, ignore_errors=True)
+        _cleanup_work_dir(work_dir)
 
 
 @router.post("/scenes/render")
@@ -627,18 +635,25 @@ def render_scene_clip(req: RenderSceneRequest):
         out_mp4 = work_dir / f"scene_{req.fps}fps.mp4"
 
         client = SkiaRenderClient()
-        res = client.render_scene(
-            code=req.code,
-            duration=req.durationSec,
-            output_path=out_mp4,
-            fps=req.fps,
-            beats=req.beats,
-            width=1920,
-            height=1080,
-            style_meta=req.styleMeta,
-            hide_subtitles=req.hideSubtitles,
-            subtitles=req.subtitles or None,
-        )
+        try:
+            res = client.render_scene(
+                code=req.code,
+                duration=req.durationSec,
+                output_path=out_mp4,
+                fps=req.fps,
+                beats=req.beats,
+                width=1920,
+                height=1080,
+                style_meta=req.styleMeta,
+                hide_subtitles=req.hideSubtitles,
+                subtitles=req.subtitles or None,
+            )
+        except RenderWorkerError as exc:
+            raise WorkflowError(
+                f"单段视频渲染失败：{exc}",
+                status_code=503 if exc.is_infra_error else 422,
+                code="RENDER_WORKER_UNAVAILABLE" if exc.is_infra_error else "SCENE_RENDER_FAILED",
+            ) from exc
         suffix = "_nosub" if req.hideSubtitles else ""
         clip_url = storage.save_file(
             out_mp4, f"u_{req.userId}/projects/{req.projectId}/scenes/{req.sceneId}/clip_{req.fps}fps{suffix}.mp4"
@@ -652,7 +667,7 @@ def render_scene_clip(req: RenderSceneRequest):
             "sfxEvents": res.get("sfxEvents", []),
         }
     finally:
-        shutil.rmtree(work_dir, ignore_errors=True)
+        _cleanup_work_dir(work_dir)
 
 
 @router.post("/projects/mux")
@@ -684,28 +699,43 @@ def mux_project(req: MuxProjectRequest):
         out_mp4 = work_dir / "final_1080p.mp4"
         out_srt = work_dir / "final_1080p.srt"
         bgm_file = Path(req.bgmPath) if req.bgmPath else None
-        mux_res = mux_final_video(
-            scenes=resolved_scenes,
-            output_mp4_path=out_mp4,
-            output_srt_path=out_srt,
-            audio_mode=req.audioMode,
-            world_preset=req.worldPreset,
-            bgm_id=req.bgmId,
-            bgm_path=bgm_file if (bgm_file and bgm_file.exists()) else None,
-            bgm_bpm=req.bgmBpm,
-            bgm_beat_offset_ms=req.bgmBeatOffsetMs,
-            work_dir=work_dir,
+        try:
+            mux_res = mux_final_video(
+                scenes=resolved_scenes,
+                output_mp4_path=out_mp4,
+                output_srt_path=out_srt,
+                audio_mode=req.audioMode,
+                world_preset=req.worldPreset,
+                bgm_id=req.bgmId,
+                bgm_path=bgm_file if (bgm_file and bgm_file.exists()) else None,
+                bgm_bpm=req.bgmBpm,
+                bgm_beat_offset_ms=req.bgmBeatOffsetMs,
+                work_dir=work_dir,
+            )
+        except RuntimeError as exc:
+            raise WorkflowError(str(exc), status_code=500, code="MUX_FAILED") from exc
+        is_silent_export = bool(req.silentExport)
+        mp4_key = (
+            f"u_{req.userId}/projects/{req.projectId}/output_silent.mp4"
+            if is_silent_export
+            else f"u_{req.userId}/projects/{req.projectId}/output.mp4"
         )
-        video_url = storage.save_file(out_mp4, f"u_{req.userId}/projects/{req.projectId}/output.mp4")
-        srt_url = storage.save_file(out_srt, f"u_{req.userId}/projects/{req.projectId}/output.srt")
+        srt_key = (
+            f"u_{req.userId}/projects/{req.projectId}/output_silent.srt"
+            if is_silent_export
+            else f"u_{req.userId}/projects/{req.projectId}/output.srt"
+        )
+        video_url = storage.save_file(out_mp4, mp4_key)
+        srt_url = storage.save_file(out_srt, srt_key)
         return {
             "ok": True,
             "outputVideoUrl": video_url,
             "outputSrtUrl": srt_url,
+            "silentExport": is_silent_export,
             **mux_res,
         }
     finally:
-        shutil.rmtree(work_dir, ignore_errors=True)
+        _cleanup_work_dir(work_dir)
 
 
 @router.post("/projects/preview-mux")
@@ -738,18 +768,21 @@ def preview_mux_project(req: MuxProjectRequest):
         out_mp4 = work_dir / "preview_full_30fps.mp4"
         out_srt = work_dir / "preview_full_30fps.srt"
         bgm_file = Path(req.bgmPath) if req.bgmPath else None
-        mux_res = mux_final_video(
-            scenes=resolved_scenes,
-            output_mp4_path=out_mp4,
-            output_srt_path=out_srt,
-            audio_mode=req.audioMode,
-            world_preset=req.worldPreset,
-            bgm_id=req.bgmId,
-            bgm_path=bgm_file if (bgm_file and bgm_file.exists()) else None,
-            bgm_bpm=req.bgmBpm,
-            bgm_beat_offset_ms=req.bgmBeatOffsetMs,
-            work_dir=work_dir,
-        )
+        try:
+            mux_res = mux_final_video(
+                scenes=resolved_scenes,
+                output_mp4_path=out_mp4,
+                output_srt_path=out_srt,
+                audio_mode=req.audioMode,
+                world_preset=req.worldPreset,
+                bgm_id=req.bgmId,
+                bgm_path=bgm_file if (bgm_file and bgm_file.exists()) else None,
+                bgm_bpm=req.bgmBpm,
+                bgm_beat_offset_ms=req.bgmBeatOffsetMs,
+                work_dir=work_dir,
+            )
+        except RuntimeError as exc:
+            raise WorkflowError(str(exc), status_code=500, code="PREVIEW_MUX_FAILED") from exc
         preview_url = storage.save_file(out_mp4, f"u_{req.userId}/projects/{req.projectId}/preview_full_30fps.mp4")
         return {
             "ok": True,
@@ -757,4 +790,4 @@ def preview_mux_project(req: MuxProjectRequest):
             **mux_res,
         }
     finally:
-        shutil.rmtree(work_dir, ignore_errors=True)
+        _cleanup_work_dir(work_dir)

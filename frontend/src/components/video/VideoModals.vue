@@ -87,6 +87,14 @@
         <button type="button" class="vp-icon-close" aria-label="关闭看图精修弹窗" @click="s.vlmRefineModalOpen = false">×</button>
       </div>
       <div class="vp-modal-body">
+        <div v-if="s.selectedCueItems.length" class="vp-selected-chips-bar">
+          <span class="vp-chips-label">已锁 {{ s.selectedCueItems.length }} 句</span>
+          <div class="vp-chips-list">
+            <span v-for="item in s.selectedCueItems" :key="item.idx" class="vp-range-chip">
+              <span>{{ item.displayRange }}</span>
+            </span>
+          </div>
+        </div>
         <div v-if="s.activeScene?.blindContactSheetUrl || s.activeScene?.contactSheetUrl" class="vp-vlm-sheet-preview">
           <img
             :src="s.activeScene.blindContactSheetUrl || s.activeScene.contactSheetUrl"

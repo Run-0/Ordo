@@ -680,9 +680,9 @@ def test_motion_graphics_business_data_coffee_concepts_and_templates():
         scene_count=3,
     )
     assert len(sb["scenes"]) == 3
-    assert sb["scenes"][0]["drawMode"] == "cost_breakdown"
-    assert sb["scenes"][1]["drawMode"] == "compare_cards"
-    assert sb["scenes"][2]["drawMode"] == "trend_chart"
+    assert sb["scenes"][0]["drawMode"] == "editorial_infographic"
+    assert sb["scenes"][1]["drawMode"] == "split_comparison"
+    assert sb["scenes"][2]["drawMode"] == "editorial_infographic"
 
     c0 = generate_deterministic_cinema_16x9_code(scene=sb["scenes"][0], style_meta={}, scene_index=0, content_track="business_data")
     c1 = generate_deterministic_cinema_16x9_code(scene=sb["scenes"][1], style_meta={}, scene_index=1, content_track="business_data")
@@ -690,7 +690,8 @@ def test_motion_graphics_business_data_coffee_concepts_and_templates():
     c_tech = generate_deterministic_cinema_16x9_code(scene=sb["scenes"][0], style_meta={}, scene_index=0, content_track="tech_architecture")
     c_think = generate_deterministic_cinema_16x9_code(scene=sb["scenes"][0], style_meta={}, scene_index=0, content_track="thinking_cards")
 
-    assert "<!doctype html>" in c0 and "OrdoMotion.registerScene" in c0
+    assert "<!doctype html>" in c0 and "OrdoMotion.registerCue" in c0 and "OrdoMotion.registerBackdrop" in c0
+    assert "<!-- @ordo-backdrop-start -->" in c0 and "<!-- @ordo-cue-start:0 -->" in c0
     assert "OrdoMotion.renderSubtitle" not in c0 and "data-ordo-subtitle" not in c0
     assert "var(--bg)" in c0 and "var(--accent)" in c0
     assert "咖啡豆" not in c_tech and "Redis" not in c0
@@ -1702,3 +1703,550 @@ def test_sfx_prefers_assets_wav_and_falls_back_to_acoustic_synthesis(monkeypatch
         silence_windows=[(0.3, 0.7)],
     )
     assert amb_from_asset.exists() and amb_from_asset.stat().st_size > 1000
+
+
+def test_cue_block_hard_lock_and_splicing_invariants():
+    from app.video.workflows.cue_blocks import (
+        extract_updated_cue_blocks,
+        parse_cue_document,
+        resolve_cue_sample_times,
+        splice_locked_cue_blocks,
+    )
+    from app.video.workflows.scene_templates import generate_deterministic_cinema_16x9_code
+
+    scene = {
+        "keyword": "无车祸却拥堵的悖论",
+        "durationSec": 16.0,
+        "subtitles": [
+            {"startSec": 0.0, "endSec": 3.5, "text": "前面明明没出车祸，怎么就堵上了？"},
+            {"startSec": 3.5, "endSec": 7.5, "text": "而且一堵就是半小时，毫无征兆。"},
+            {"startSec": 7.5, "endSec": 11.0, "text": "没有事故，没有施工，也没有红绿灯。"},
+            {"startSec": 11.0, "endSec": 16.0, "text": "这种幽灵堵车到底怎么来的？"},
+        ],
+    }
+    base_code = generate_deterministic_cinema_16x9_code(scene=scene, style_meta={}, visual_mode="kinetic_typo")
+    orig_doc = parse_cue_document(base_code)
+    assert orig_doc is not None
+    assert orig_doc.backdrop is not None
+    assert orig_doc.cue_indices == [0, 1, 2, 3]
+
+    # LLM maliciously tries to edit backdrop, cue:0, cue:1, and cue:2 when ONLY cue:1 is allowed
+    malicious_llm = """```html
+<!-- @ordo-backdrop-start -->
+<div id="ordo-backdrop">HACKED BACKDROP</div>
+<!-- @ordo-backdrop-end -->
+
+<!-- @ordo-cue-start:0 -->
+<section data-ordo-cue="0" class="ordo-cue">HACKED CUE 0</section>
+<!-- @ordo-cue-end:0 -->
+
+<!-- @ordo-cue-start:1 -->
+<section data-ordo-cue="1" class="ordo-cue">
+  <style>[data-ordo-cue="1"] .timer { font-size: 92px; }</style>
+  <div class="timer" data-role="t">30分钟</div>
+</section>
+<script>
+const sharedVar = 1;
+OrdoMotion.registerCue(1, (localT, dur, el) => { el.querySelector('[data-role="t"]').textContent = localT.toFixed(1) + 's'; void sharedVar; });
+</script>
+<!-- @ordo-cue-end:1 -->
+
+<!-- @ordo-cue-start:2 -->
+<section data-ordo-cue="2" class="ordo-cue">HACKED CUE 2</section>
+<!-- @ordo-cue-end:2 -->
+```"""
+    extracted, err = extract_updated_cue_blocks(malicious_llm, [1])
+    assert err == ""
+    assert list(extracted.keys()) == [1]
+
+    spliced, splice_err = splice_locked_cue_blocks(base_code, extracted, [1])
+    assert splice_err == "" and spliced is not None
+    assert "HACKED BACKDROP" not in spliced
+    assert "HACKED CUE 0" not in spliced
+    assert "HACKED CUE 2" not in spliced
+    assert "30分钟" in spliced
+    # Top-level const in cue:1 must be auto-wrapped in an IIFE to prevent cross-cue redeclaration crashes
+    assert "(() => {" in spliced
+
+    new_doc = parse_cue_document(spliced)
+    assert new_doc is not None and new_doc.backdrop is not None
+    assert new_doc.backdrop.raw == orig_doc.backdrop.raw
+    assert new_doc.cues[0].raw == orig_doc.cues[0].raw
+    assert new_doc.cues[2].raw == orig_doc.cues[2].raw
+    assert new_doc.cues[3].raw == orig_doc.cues[3].raw
+    assert new_doc.cues[1].raw != orig_doc.cues[1].raw
+
+    samples = resolve_cue_sample_times(scene, [1])
+    assert samples is not None and len(samples) == 6
+    assert all(3.5 < t < 7.5 for t in samples), samples
+
+
+def test_locked_cue_partial_edit_and_vlm_refine_keep_untouched_cues_byte_identical(monkeypatch, tmp_path: Path):
+    from app.llm.client import LlmChatResult, LlmConfig
+    from app.video.workflows.cue_blocks import parse_cue_document
+    from app.video.workflows.scene_code_graph import generate_scene_code_with_qc, refine_scene_with_vlm_audit
+    from app.video.workflows.scene_templates import generate_deterministic_cinema_16x9_code
+
+    scene = {
+        "sceneOrder": 1,
+        "keyword": "无车祸却拥堵",
+        "durationSec": 16.0,
+        "visualMode": "kinetic_typo",
+        "subtitles": [
+            {"startSec": 0.0, "endSec": 3.5, "text": "前面明明没出车祸，怎么就堵上了？"},
+            {"startSec": 3.5, "endSec": 7.5, "text": "而且一堵就是半小时，毫无征兆。"},
+            {"startSec": 7.5, "endSec": 11.0, "text": "没有事故，没有施工，也没有红绿灯。"},
+            {"startSec": 11.0, "endSec": 16.0, "text": "这种幽灵堵车到底怎么来的？"},
+        ],
+    }
+    base_code = generate_deterministic_cinema_16x9_code(scene=scene, style_meta={}, visual_mode="kinetic_typo")
+    orig_doc = parse_cue_document(base_code)
+    assert orig_doc is not None
+
+    captured_prompts: list[str] = []
+    captured_qc_samples: list[list[float]] = []
+
+    async def fake_chat_stream(self, messages, *, on_delta=None, task_label="AI", max_output_tokens=None, temperature=None):
+        captured_prompts.append(messages[0]["content"] + "\n" + messages[1]["content"])
+        return LlmChatResult(
+            content=(
+                "```html\n"
+                "<!-- @ordo-cue-start:0 --><section data-ordo-cue=\"0\">SHOULD BE IGNORED</section><!-- @ordo-cue-end:0 -->\n"
+                "<!-- @ordo-cue-start:1 -->\n"
+                "<section data-ordo-cue=\"1\" class=\"ordo-cue\">\n"
+                "  <style>[data-ordo-cue=\"1\"] .fixed-num { font-size: 96px; color: var(--accent); padding: 80px; }</style>\n"
+                "  <div class=\"fixed-num\" data-role=\"n\">半小时拥堵已修正</div>\n"
+                "</section>\n"
+                "<script>OrdoMotion.registerCue(1, (localT, dur, el) => { el.querySelector('[data-role=\"n\"]').style.opacity = OrdoMotion.clamp01(localT + 0.3).toFixed(2); });</script>\n"
+                "<!-- @ordo-cue-end:1 -->\n"
+                "```"
+            ),
+            finish_reason="stop",
+            usage={"prompt_tokens": 60, "completion_tokens": 40, "total_tokens": 100},
+            estimated_cny=0.001,
+            request_id="req-cue-lock",
+            provider="OpenAI",
+            model="gpt-4o-mini",
+            latency_ms=5,
+        )
+
+    class FakeRenderClient:
+        def run_qc(self, **kwargs):
+            if kwargs.get("sample_times"):
+                captured_qc_samples.append(list(kwargs["sample_times"]))
+            p = tmp_path / f"cs_{len(captured_qc_samples)}.png"
+            p.write_bytes(b"png")
+            return {
+                "qcReport": {"passed": True, "issues": [], "warnings": []},
+                "sfxEvents": [],
+                "keyframes": [],
+                "contactSheetPath": str(p),
+                "blindContactSheetPath": str(p),
+                "vlmAnchorSheetPath": str(p),
+                "previewClipPath": "",
+            }
+
+        def render_preview(self, **kwargs):
+            out_p = Path(kwargs["preview_output_path"])
+            out_p.write_bytes(b"mp4")
+            return {"sfxEvents": []}
+
+    monkeypatch.setattr("app.llm.client.AsyncLlmClient.chat_stream", fake_chat_stream)
+    llm_cfg = LlmConfig(
+        provider_id="OpenAI",
+        provider_name="Mock",
+        base_url="https://api.example.com/v1",
+        model="gpt-4o-mini",
+        api_key="sk-test",
+        check_balance=False,
+    )
+
+    # 1. Partial edit with selected_cue_indices=[1]
+    res = generate_scene_code_with_qc(
+        scene=scene,
+        existing_code=base_code,
+        selected_cue_indices=[1],
+        instruction="把绿线和数字重叠修好，只改第2句",
+        work_dir=tmp_path / "cue_edit",
+        llm_config=llm_cfg,
+        render_client=FakeRenderClient(),
+    )
+    assert "后端分句硬锁定模式" in captured_prompts[-1]
+    assert "<!-- @ordo-cue-start:0 -->" not in captured_prompts[-1]
+    assert "<!-- @ordo-cue-start:2 -->" not in captured_prompts[-1]
+    assert "SHOULD BE IGNORED" not in res["code"]
+    assert "半小时拥堵已修正" in res["code"]
+    new_doc = parse_cue_document(res["code"])
+    assert new_doc is not None and new_doc.backdrop is not None and orig_doc.backdrop is not None
+    assert new_doc.backdrop.raw == orig_doc.backdrop.raw
+    assert new_doc.cues[0].raw == orig_doc.cues[0].raw
+    assert new_doc.cues[2].raw == orig_doc.cues[2].raw
+    assert new_doc.cues[3].raw == orig_doc.cues[3].raw
+    assert captured_qc_samples and all(3.5 < t < 7.5 for t in captured_qc_samples[-1])
+
+    # 2. VLM refine with selected_cue_indices=[1] ignores old full-scene sheet & recaptures cue-scoped frames
+    old_full_sheet = tmp_path / "old_full_sheet.png"
+    old_full_sheet.write_bytes(b"old_full")
+    vlm_seen_scenes: list[dict] = []
+    vlm_seen_paths: list[Path] = []
+
+    def fake_vlm_review(sheet_path: Path, style_md: str, sc: dict):
+        vlm_seen_paths.append(sheet_path)
+        vlm_seen_scenes.append(sc)
+        return {
+            "passed": False,
+            "severity": "critical",
+            "defects": [{"frame": "02", "issue": "数字与横线重叠", "fixInstruction": "上移数字 40px"}],
+            "feedback": "仅修复第2句数字重叠",
+        }
+
+    captured_qc_samples.clear()
+    vlm_out = refine_scene_with_vlm_audit(
+        scene=scene,
+        existing_code=base_code,
+        selected_cue_indices=[1],
+        existing_blind_sheet_path=old_full_sheet,
+        work_dir=tmp_path / "vlm_cue_edit",
+        llm_config=llm_cfg,
+        render_client=FakeRenderClient(),
+        vlm_review_fn=fake_vlm_review,
+    )
+    assert vlm_out["refined"] is True
+    assert vlm_seen_paths and vlm_seen_paths[0] != old_full_sheet
+    assert len(vlm_seen_scenes[0]["subtitles"]) == 1
+    assert vlm_seen_scenes[0]["subtitles"][0]["text"] == scene["subtitles"][1]["text"]
+    assert captured_qc_samples and all(3.5 < t < 7.5 for t in captured_qc_samples[0])
+    vlm_doc = parse_cue_document(vlm_out["code"])
+    assert vlm_doc is not None and vlm_doc.backdrop is not None
+    assert vlm_doc.backdrop.raw == orig_doc.backdrop.raw
+    assert vlm_doc.cues[0].raw == orig_doc.cues[0].raw
+    assert vlm_doc.cues[2].raw == orig_doc.cues[2].raw
+    assert vlm_doc.cues[3].raw == orig_doc.cues[3].raw
+
+    # 3. Legacy single-script scene with selected_cue_indices + overlap keyword stays in locked SEARCH/REPLACE mode
+    legacy_code = "<!doctype html><html><body><div id='a'>v4</div><script>OrdoMotion.registerScene((t)=>{});</script></body></html>"
+    captured_prompts.clear()
+
+    async def fake_legacy_patch(self, messages, *, on_delta=None, task_label="AI", max_output_tokens=None, temperature=None):
+        captured_prompts.append(messages[0]["content"] + "\n" + messages[1]["content"])
+        return LlmChatResult(
+            content="<<<<<<< SEARCH\n<div id='a'>v4</div>\n=======\n<div id='a'>v5</div>\n>>>>>>> REPLACE",
+            finish_reason="stop",
+            usage={"prompt_tokens": 50, "completion_tokens": 20, "total_tokens": 70},
+            estimated_cny=0.001,
+            request_id="req-leg",
+            provider="OpenAI",
+            model="gpt-4o-mini",
+            latency_ms=4,
+        )
+
+    monkeypatch.setattr("app.llm.client.AsyncLlmClient.chat_stream", fake_legacy_patch)
+    leg_out = generate_scene_code_with_qc(
+        scene=scene,
+        existing_code=legacy_code,
+        selected_cue_indices=[1],
+        instruction="3.5s-7.5s 文字重叠请微调",
+        work_dir=tmp_path / "legacy_lock",
+        llm_config=llm_cfg,
+        render_client=FakeRenderClient(),
+    )
+    assert "旧片段局部锁区精修铁律" in captured_prompts[-1]
+    assert "布局硬伤修复授权（整文件输出）" not in captured_prompts[-1]
+    assert "<div id='a'>v5</div>" in leg_out["code"]
+
+
+def test_target_duration_tiers_and_dynamic_scene_count_1_to_10():
+    from app.video.workflows.storyboard_graph import run_concepts_pipeline, run_storyboard_pipeline
+
+    # 1. Explicit duration tiers drive concept count cleanly (0=auto, 30=2, 60=3, 120=6, 180=9)
+    c30 = run_concepts_pipeline(topic="幽灵堵车是怎么形成的", knowledge_mode="NONE", target_duration_sec=30)
+    c60 = run_concepts_pipeline(topic="幽灵堵车是怎么形成的", knowledge_mode="NONE", target_duration_sec=60)
+    c120 = run_concepts_pipeline(topic="幽灵堵车是怎么形成的", knowledge_mode="NONE", target_duration_sec=120)
+    c180 = run_concepts_pipeline(topic="幽灵堵车是怎么形成的", knowledge_mode="NONE", target_duration_sec=180)
+    c_auto_long = run_concepts_pipeline(
+        topic="幽灵堵车是怎么形成的",
+        knowledge_mode="NONE",
+        target_duration_sec=0,
+        reference_text="这是深度科普参考资料，涵盖微观流体力学模型与驾驶员反应延迟。" * 45,
+    )
+    assert len(c30["conceptMetaphors"]) == 2
+    assert len(c60["conceptMetaphors"]) == 3
+    assert len(c120["conceptMetaphors"]) == 6
+    assert len(c180["conceptMetaphors"]) == 9
+    assert len(c_auto_long["conceptMetaphors"]) == 5
+
+    # 2. Storyboard sceneCount=0 follows conceptMetaphors count strictly across 1..10 (never clamped to 3 or 5)
+    sb1 = run_storyboard_pipeline(
+        topic="超短 15 秒爆款观点",
+        knowledge_mode="NONE",
+        concept_metaphors=[c30["conceptMetaphors"][0]],
+        scene_count=0,
+    )
+    assert len(sb1["scenes"]) == 1
+
+    sb7 = run_storyboard_pipeline(
+        topic="2 分钟详解",
+        knowledge_mode="NONE",
+        concept_metaphors=c180["conceptMetaphors"][:7],
+        scene_count=0,
+    )
+    assert len(sb7["scenes"]) == 7
+
+    ten_cards = [*c180["conceptMetaphors"], {"concept": "第10段终局收束", "everydayMetaphor": "全局总结", "visualAnchor": "10", "whyItClicks": "收束"}]
+    sb10 = run_storyboard_pipeline(
+        topic="3 分钟深度解说",
+        knowledge_mode="NONE",
+        concept_metaphors=ten_cards,
+        scene_count=0,
+    )
+    assert len(sb10["scenes"]) == 10
+
+    # 3. Skip-concepts + explicit duration tier & invalid clamping guardrails
+    sb_skip_120 = run_storyboard_pipeline(
+        topic="跳过规划直接做 2 分钟视频",
+        knowledge_mode="NONE",
+        skip_concepts=True,
+        target_duration_sec=120,
+        scene_count=0,
+    )
+    assert len(sb_skip_120["scenes"]) == 6
+
+    sb_clamped = run_storyboard_pipeline(
+        topic="超上限钳制测试",
+        knowledge_mode="NONE",
+        skip_concepts=True,
+        target_duration_sec=999,
+        scene_count=99,
+    )
+    assert len(sb_clamped["scenes"]) == 10
+
+
+def test_shot_recipes_catalog_prompt_injection_and_all_10_deterministic_templates():
+    from app.video.workflows.cue_blocks import parse_cue_document
+    from app.video.workflows.scene_templates import generate_deterministic_cinema_16x9_code
+    from app.video.workflows.shot_recipes import (
+        CONCRETE_VISUAL_MODES,
+        SHOT_RECIPES,
+        build_concept_recipe_catalog,
+        build_scene_recipe_rule,
+    )
+    from app.video.workflows.storyboard_graph import run_concepts_pipeline, run_storyboard_pipeline
+
+    assert len(SHOT_RECIPES) == 10
+    assert len(CONCRETE_VISUAL_MODES) == 10
+    assert all(len(rid) <= 32 for rid in CONCRETE_VISUAL_MODES)
+
+    catalog = build_concept_recipe_catalog()
+    for rid in CONCRETE_VISUAL_MODES:
+        assert rid in catalog
+        rule = build_scene_recipe_rule(rid)
+        assert rid in rule
+        # Single-card injection stays lean (< 1200 chars) and never dumps all other recipes
+        assert len(rule) < 1200
+
+    # All 10 recipes produce valid isolated-cue HTML documents
+    sample_scene = {
+        "sceneOrder": 1,
+        "keyword": "架构数据流演示",
+        "visualIntent": "展示请求从网关到工作节点的流转",
+        "durationSec": 16.0,
+        "subtitles": [
+            {"startSec": 0.2, "endSec": 4.2, "text": "第一句说明入口流量"},
+            {"startSec": 4.6, "endSec": 9.0, "text": "第二句展示路由与瓶颈"},
+            {"startSec": 9.5, "endSec": 14.2, "text": "第三句给出最终结论"},
+        ],
+    }
+    for rid in CONCRETE_VISUAL_MODES:
+        html = generate_deterministic_cinema_16x9_code(
+            scene=sample_scene,
+            style_meta={},
+            visual_mode=rid,
+        )
+        doc = parse_cue_document(html)
+        assert doc is not None, f"recipe {rid} did not emit valid cue blocks"
+        assert sorted(doc.cues.keys()) == [0, 1, 2]
+        assert "OrdoMotion.registerBackdrop" in html
+        assert "OrdoMotion.registerCue(0" in html
+
+    # Concepts + Storyboard propagate extended recipes cleanly into scene.drawMode
+    c_arch = run_concepts_pipeline(
+        topic="微服务限流网关原理",
+        knowledge_mode="NONE",
+        visual_mode="architecture_flow",
+        target_duration_sec=30,
+    )
+    assert all(m["visualMode"] == "architecture_flow" for m in c_arch["conceptMetaphors"])
+    sb = run_storyboard_pipeline(
+        topic="微服务限流网关原理",
+        knowledge_mode="NONE",
+        concept_metaphors=[
+            {**c_arch["conceptMetaphors"][0], "visualMode": "architecture_flow"},
+            {**c_arch["conceptMetaphors"][1], "visualMode": "code_terminal"},
+        ],
+        scene_count=0,
+    )
+    assert [s["drawMode"] for s in sb["scenes"]] == ["architecture_flow", "code_terminal"]
+
+
+def test_audit_fixes_cue_lock_security_templates_and_audio_mux(tmp_path):
+    from app.video.audio.bgm_catalog import synthesize_procedural_bgm_wav
+    from app.video.audio.sfx import SFX_TYPES
+    from app.video.renderer_client import SkiaRenderClient, _looks_like_infra_message
+    from app.video.workflows.cue_blocks import (
+        extract_updated_cue_blocks,
+        parse_cue_document,
+        resolve_cue_sample_times,
+        splice_locked_cue_blocks,
+        wrap_cue_scripts_iife,
+    )
+    from app.video.workflows.scene_code_graph import (
+        _fit_scene_messages_to_byte_budget,
+        generate_scene_code_with_qc,
+    )
+    from app.video.workflows.scene_templates import generate_deterministic_cinema_16x9_code
+    from app.video.workflows.storyboard_graph import refresh_scene_timing
+
+    # 1. Template XSS/marker breakout escaping + whiteboard dark theme + visual_mode='auto' + editorial SVG
+    tricky_scene = {
+        "sceneOrder": 1,
+        "keyword": "A & B 原理",
+        "visualIntent": "展示 X & Y 关系",
+        "drawMode": "whiteboard_sketch",
+        "durationSec": 12.0,
+        "subtitles": [
+            {"startSec": 0.0, "endSec": 4.0, "text": "关闭 </script> 标签 <!-- @ordo-backdrop-end -->"},
+            {"startSec": 4.0, "endSec": 8.0, "text": "不要破坏 <!-- @ordo-cue-start:0 --> 标记"},
+            {"startSec": 8.0, "endSec": 12.0, "text": "最终结论"},
+        ],
+    }
+    wb_html = generate_deterministic_cinema_16x9_code(scene=tricky_scene, style_meta={}, visual_mode="auto")
+    assert "boardSvg" in wb_html  # visual_mode="auto" honored scene["drawMode"] = "whiteboard_sketch"
+    assert "background-image:" not in wb_html  # dark theme gradient not wiped out
+    assert "</script> 标签" not in wb_html  # escaped as \u003c/script>
+    wb_doc = parse_cue_document(wb_html)
+    assert wb_doc is not None and sorted(wb_doc.cues.keys()) == [0, 1, 2]
+
+    info_html = generate_deterministic_cinema_16x9_code(
+        scene={**tricky_scene, "drawMode": "editorial_infographic"},
+        style_meta={},
+        visual_mode="auto",
+    )
+    assert "<svg" in info_html
+    assert "&amp;amp;" not in info_html
+
+    # 2. Cue hard-lock blocks sibling <style>, registerCue(other), registerBackdrop, nested markers, prose injection
+    _, err_style = splice_locked_cue_blocks(
+        wb_html,
+        {0: '<style>body{background:red}</style><section data-ordo-cue="0" class="ordo-cue"></section>'},
+        [0],
+    )
+    assert "全局 <style>" in err_style
+
+    _, err_hijack = splice_locked_cue_blocks(
+        wb_html,
+        {0: '<section data-ordo-cue="0" class="ordo-cue"></section><script>OrdoMotion.registerCue(1, () => {});</script>'},
+        [0],
+    )
+    assert "registerCue(1)" in err_hijack
+
+    _, err_bg = splice_locked_cue_blocks(
+        wb_html,
+        {0: '<section data-ordo-cue="0" class="ordo-cue"></section><script>OrdoMotion.registerBackdrop(() => {});</script>'},
+        [0],
+    )
+    assert "底轨" in err_bg
+
+    # Single-cue fallback strips surrounding chat prose & unfenced block survives a small CSS fence
+    prose_out = '好的改好了：\n<section data-ordo-cue="0" class="ordo-cue"><div>新内容</div></section>\n<script>OrdoMotion.registerCue(0, () => {});</script>\n祝好！'
+    found_prose, err_prose = extract_updated_cue_blocks(prose_out, [0])
+    assert err_prose == "" and "好的改好了" not in found_prose[0] and "祝好" not in found_prose[0]
+
+    mixed_fence = '说明：```css\n.x{}\n```\n<!-- @ordo-cue-start:0 --><section data-ordo-cue="0" class="ordo-cue"></section><!-- @ordo-cue-end:0 -->'
+    found_mixed, err_mixed = extract_updated_cue_blocks(mixed_fence, [0])
+    assert err_mixed == "" and 0 in found_mixed
+
+    # wrap_cue_scripts_iife skips application/json and wraps trailing global code after IIFE
+    json_script = '<script type="application/json">{"a": 1}</script>'
+    assert wrap_cue_scripts_iife(json_script) == json_script
+    trailing_js = '<script>(() => {})(); const leaked = 1;</script>'
+    assert wrap_cue_scripts_iife(trailing_js).count("(() => {") == 2
+
+    # resolve_cue_sample_times handles "3.5s" strings & evenly covers >6 selected cues
+    many_subs = [{"startSec": f"{i * 2.0}s", "endSec": f"{(i + 1) * 2.0}s", "text": f"句{i}"} for i in range(8)]
+    pts = resolve_cue_sample_times({"durationSec": 16.0, "subtitles": many_subs}, list(range(8)), total_frames=6)
+    assert pts is not None and len(pts) == 6 and pts[-1] > 13.0
+
+    # 3. 10-scene metaphor preservation + backslash safe deterministic locked-cue edit + full-scene recapture
+    ten_metaphors = [{"concept": f"段{i+1}", "everydayMetaphor": f"道具{i+1}", "visualAnchor": f"锚点{i+1}"} for i in range(10)]
+    msgs = _fit_scene_messages_to_byte_budget(
+        "sys",
+        header="hdr\n",
+        visual_bible="vb",
+        metaphors=ten_metaphors,
+        prev_summary="",
+        style_md="",
+        brief_label="b:",
+        brief_obj={"title": "段9"},
+        instruction="",
+        feedback="",
+        scene_index=8,
+    )
+    assert "段9" in msgs[1]["content"] and "段10" in msgs[1]["content"]
+
+    recorded_qc_calls: list[dict] = []
+
+    class _FakeRenderClient:
+        def run_qc(self, **kwargs):
+            recorded_qc_calls.append(kwargs)
+            out_dir = kwargs["output_dir"]
+            out_dir.mkdir(parents=True, exist_ok=True)
+            cs = out_dir / "contact_sheet.png"
+            cs.write_bytes(b"png")
+            if kwargs.get("preview_output_path"):
+                kwargs["preview_output_path"].write_bytes(b"mp4")
+            return {
+                "qcReport": {"passed": True, "issues": [], "warnings": []},
+                "sfxEvents": [],
+                "keyframes": [],
+                "contactSheetPath": str(cs),
+                "blindContactSheetPath": str(cs),
+                "vlmAnchorSheetPath": "",  # exercises empty-string Path("") guard!
+            }
+
+        def render_preview(self, **kwargs):
+            raise AssertionError("Cue-locked finalize must recapture full-scene contact sheet via run_qc, not reuse single-cue sheet")
+
+    locked_res = generate_scene_code_with_qc(
+        scene=tricky_scene,
+        existing_code=wb_html,
+        instruction=r"把路径 C:\Users\demo 改醒目",
+        selected_cue_indices=[0],
+        work_dir=tmp_path / "locked_work",
+        render_client=_FakeRenderClient(),
+    )
+    assert locked_res["status"] == "CODE_READY"
+    assert len(recorded_qc_calls) == 2
+    # Call 1 = cue-locked QC inside cue 0 (0..4s); Call 2 = full-scene recapture across full 12s!
+    assert max(recorded_qc_calls[0]["sample_times"]) < 4.5
+    assert recorded_qc_calls[1]["sample_times"] is None or max(recorded_qc_calls[1]["sample_times"]) > 8.0
+
+    # 4. Timing stability (no +0.6s drift), BPM-aware beatCount, compact 180s BGM loop, infra & annotate checks
+    t1 = refresh_scene_timing(audio_mode="cinema_sfx", bgm_bpm=96, duration_sec=16.0, subtitles=[{"startSec": 0.0, "endSec": 16.0, "text": "A"}])
+    t2 = refresh_scene_timing(audio_mode="cinema_sfx", bgm_bpm=96, duration_sec=t1["durationSec"], subtitles=[{"startSec": 0.0, "endSec": t1["durationSec"], "text": "A"}])
+    assert t1["durationSec"] == 16.0 and t2["durationSec"] == 16.0
+    assert t1["beatCount"] == 26  # 16s / (60/96) = 25.6 -> 26, not hardcoded 32!
+
+    bgm_wav = synthesize_procedural_bgm_wav(tmp_path / "loop_180s.wav", duration_sec=180.0, bpm=120, max_loop_bars=4)
+    assert bgm_wav.is_file() and bgm_wav.stat().st_size < 1_000_000  # 4-bar 8s loop ~705KB, not 16MB/288MB RAM
+
+    assert _looks_like_infra_message("CDP 端口连接超时 (port=9222)")
+    assert _looks_like_infra_message("FFmpeg 编码失败 (exit=1)")
+    assert "click" in SFX_TYPES
+
+    captured_rpc: list[dict] = []
+    rc = SkiaRenderClient(base_url="")
+    rc._post_rpc = lambda path, payload, timeout_sec: (captured_rpc.append(payload) or {"outputPath": payload["outputPath"]})  # type: ignore[method-assign]
+    rc.annotate_vlm_sheet(input_path=tmp_path / "in.png", output_path=tmp_path / "out.jpg")
+    assert captured_rpc and captured_rpc[0].get("mode") == "annotate_sheet"
+
+

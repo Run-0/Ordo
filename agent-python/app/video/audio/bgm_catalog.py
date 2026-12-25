@@ -66,10 +66,13 @@ def synthesize_procedural_bgm_wav(
     bpm: int = 120,
     mood: str = "tech_minimal",
     sample_rate: int = 44100,
+    max_loop_bars: int | None = None,
 ) -> Path:
     """
     Generates a clean, royalty-free layered percussion groove WAV (zero external audio files needed;
     beat 0 starts at exactly 0.000s). Checks `audio/assets/bgm_{mood}.wav` first for optional CC0 loops.
+    When `max_loop_bars` is set and duration exceeds the bar cycle, synthesizes a seamless loop
+    (avoiding multi-hundred-MB Python RAM spikes on 2–3 minute films; FFmpeg loops it cleanly).
     """
     import shutil
 
@@ -80,10 +83,17 @@ def synthesize_procedural_bgm_wav(
         shutil.copy2(asset_override, out_path)
         return out_path
 
-    n_samples = max(sample_rate, int(math.ceil(duration_sec * sample_rate)))
     safe_bpm = max(60, min(200, int(bpm or 120)))
     beat_len = 60.0 / safe_bpm
     step_len = beat_len * 0.25  # 16th-note grid
+    loop_mode = False
+    synth_duration = float(duration_sec)
+    if max_loop_bars is not None and max_loop_bars > 0:
+        loop_cycle_sec = beat_len * 4.0 * max_loop_bars
+        if synth_duration > loop_cycle_sec + 0.5:
+            synth_duration = loop_cycle_sec
+            loop_mode = True
+    n_samples = max(sample_rate, int(math.ceil(synth_duration * sample_rate)))
 
     # Bass root notes per 4-beat bar (warm sub groove, no harsh square beeps)
     if safe_mood == "warm_explainer":
@@ -177,8 +187,12 @@ def synthesize_procedural_bgm_wav(
                 + math.sin(2.0 * math.pi * (b_freq * 5.0) * t) * 0.03
             ) * math.exp(-bt * 2.6)
 
-        fade_in = min(1.0, t / 0.18)
-        fade_out = min(1.0, max(0.0, (duration_sec - t) / 0.42))
+        if loop_mode:
+            fade_in = min(1.0, t / 0.01)
+            fade_out = min(1.0, max(0.0, (synth_duration - t) / 0.01))
+        else:
+            fade_in = min(1.0, t / 0.18)
+            fade_out = min(1.0, max(0.0, (synth_duration - t) / 0.42))
         raw[i] = (kick + snare + hat + bass + shimmer) * fade_in * fade_out
 
     # Peak normalize cleanly to -3 dBFS (0.708)

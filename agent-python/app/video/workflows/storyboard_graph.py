@@ -12,6 +12,13 @@ from app.video.audio.bgm_catalog import compute_scene_beats, get_bgm_info
 from app.video.facts.factory import create_fact_provider
 from app.video.facts.rag_kb_provider import RagRetrieverFn
 from app.video.styles.builtins import BUILTIN_STYLES_BY_SLUG, recommend_builtin_style_slug
+from app.video.workflows.shot_recipes import (
+    CONCRETE_VISUAL_MODES,
+    VALID_VISUAL_MODES,
+    build_concept_recipe_catalog,
+    build_storyboard_recipe_enum,
+    normalize_visual_mode,
+)
 
 
 class StoryboardState(TypedDict, total=False):
@@ -38,6 +45,7 @@ class StoryboardState(TypedDict, total=False):
     bgm_beat_offset_ms: int
     voice_id: str
     scene_count: int
+    target_duration_sec: int
     synthesize_tts: bool
     style_name: str
     style_meta: dict[str, Any]
@@ -69,20 +77,51 @@ VALID_DRAW_MODES = (
 )
 VALID_AUDIO_MODES = ("cinema_sfx", "beat_sync", "silent")
 VALID_CONTENT_TRACKS = ("auto", "business_data", "tech_architecture", "thinking_cards")
-VALID_VISUAL_MODES = (
-    "auto",
-    "simulation_stage",
-    "whiteboard_sketch",
-    "kinetic_typo",
-    "editorial_infographic",
-)
-CONCRETE_VISUAL_MODES = (
-    "simulation_stage",
-    "whiteboard_sketch",
-    "kinetic_typo",
-    "editorial_infographic",
-)
 FORBIDDEN_PPT_TERMS: tuple[str, ...] = ()
+VALID_TARGET_DURATIONS = (0, 30, 60, 120, 180)
+MAX_SCENES = 10
+
+
+def _normalize_target_duration(val: Any) -> int:
+    try:
+        num = int(val or 0)
+    except (TypeError, ValueError):
+        return 0
+    return num if num in VALID_TARGET_DURATIONS else 0
+
+
+def _resolve_target_scene_plan(
+    target_duration_sec: int,
+    *,
+    reference_text: str = "",
+    facts_count: int = 0,
+) -> tuple[int, int, int, str]:
+    """
+    Maps target duration tier (0=auto, 30, 60, 120, 180s) to (min_count, default_count, max_count, prompt_guidance).
+    Each segment stays in the 15-22s golden cinema range for code reliability and cue-locked editing.
+    """
+    dur = _normalize_target_duration(target_duration_sec)
+    if dur == 30:
+        return (2, 2, 2, "目标时长约 30 秒快剪：精准拆成 2 个高密度段落（每段约 14–16 秒）。")
+    if dur == 60:
+        return (3, 3, 4, "目标时长约 1 分钟标准片：拆成 3–4 个节奏饱满的段落（每段约 16–20 秒）。")
+    if dur == 120:
+        return (6, 6, 7, "目标时长约 2 分钟详解片：拆成 6–7 个层层递进的段落（每段约 17–20 秒）。")
+    if dur == 180:
+        return (9, 9, 10, "目标时长约 3 分钟深度解说片：拆成 9–10 个完整递进的段落（每段约 18–20 秒）。")
+    ref_len = len(str(reference_text or "").strip())
+    if ref_len >= 1200 or facts_count >= 7:
+        auto_default = 5
+    elif ref_len >= 400 or facts_count >= 5:
+        auto_default = 4
+    else:
+        auto_default = 3
+    return (
+        2,
+        auto_default,
+        6,
+        "目标时长为自动档：请根据选题复杂度与参考资料信息量，在 2–6 个段落（约 35 秒–2 分钟，简单观点 2–3 段、常规科普 3–4 段、深度机制 5–6 段）间自主决定最合适的段数，每段约 15–22 秒。",
+    )
 
 
 def _normalize_content_track(val: Any) -> str:
@@ -91,8 +130,7 @@ def _normalize_content_track(val: Any) -> str:
 
 
 def _normalize_visual_mode(val: Any) -> str:
-    clean = str(val or "").strip().lower()
-    return clean if clean in VALID_VISUAL_MODES else "auto"
+    return normalize_visual_mode(val)
 
 
 _THINK_BLOCK_RE = re.compile(r"<think>[\s\S]*?</think>", re.IGNORECASE)
@@ -295,6 +333,33 @@ def _fit_messages_to_byte_budget(
             if _utf8_messages_bytes(msgs) <= max_bytes:
                 return msgs
 
+    # 3b. Trim avoidMetaphors and optional fields in lockedMetaphors (long 9-10 scene regen)
+    if isinstance(data.get("avoidMetaphors"), list):
+        for lim in (80, 40):
+            data["avoidMetaphors"] = [str(x)[:lim] for x in data["avoidMetaphors"]]
+            msgs = _build()
+            if _utf8_messages_bytes(msgs) <= max_bytes:
+                return msgs
+        while data["avoidMetaphors"]:
+            data["avoidMetaphors"].pop()
+            msgs = _build()
+            if _utf8_messages_bytes(msgs) <= max_bytes:
+                return msgs
+
+    if isinstance(data.get("lockedMetaphors"), list):
+        for why_lim, anc_lim in ((40, 60), (0, 36)):
+            for m in data["lockedMetaphors"]:
+                if isinstance(m, dict):
+                    if why_lim == 0:
+                        m.pop("whyItClicks", None)
+                    elif "whyItClicks" in m:
+                        m["whyItClicks"] = str(m.get("whyItClicks") or "")[:why_lim]
+                    if "visualAnchor" in m:
+                        m["visualAnchor"] = str(m.get("visualAnchor") or "")[:anc_lim]
+            msgs = _build()
+            if _utf8_messages_bytes(msgs) <= max_bytes:
+                return msgs
+
     # 4. Reduce facts count (keep at least 1) and shorten claim
     if isinstance(data.get("facts"), list):
         while len(data["facts"]) > 1:
@@ -433,22 +498,26 @@ _CONCEPT_CREATIVE_LENSES: tuple[tuple[str, str], ...] = (
 
 def _normalize_locked_metaphors(raw_locked: list[dict[str, Any]] | None) -> list[dict[str, Any]]:
     out: list[dict[str, Any]] = []
-    for item in (raw_locked or [])[:5]:
+    for item in (raw_locked or [])[:MAX_SCENES]:
         if not isinstance(item, dict):
             continue
         concept = str(item.get("concept") or "").strip()[:40]
         everyday = str(item.get("everydayMetaphor") or "").strip()[:60]
         anchor = str(item.get("visualAnchor") or "").strip()[:100]
         why = str(item.get("whyItClicks") or "").strip()[:120]
+        vmode = str(item.get("visualMode") or "").strip().lower()
         if not concept and not everyday:
             continue
-        out.append({
+        entry: dict[str, Any] = {
             "concept": concept,
             "everydayMetaphor": everyday,
             "visualAnchor": anchor,
             "whyItClicks": why,
             "locked": True,
-        })
+        }
+        if vmode in CONCRETE_VISUAL_MODES:
+            entry["visualMode"] = vmode
+        out.append(entry)
     return out
 
 
@@ -456,7 +525,7 @@ def _merge_locked_metaphors(
     locked: list[dict[str, Any]],
     generated: list[dict[str, Any]],
     *,
-    limit: int = 6,
+    limit: int = MAX_SCENES,
 ) -> list[dict[str, Any]]:
     if not locked:
         return generated[:limit]
@@ -487,9 +556,12 @@ def _build_deterministic_concepts(
     style_name: str = "",
     explicit_preset: str = "",
     content_track: str = "auto",
+    visual_mode: str = "auto",
     regenerate_attempt: int = 0,
     locked_metaphors: list[dict[str, Any]] | None = None,
     direction_hint: str = "",
+    target_duration_sec: int = 0,
+    reference_text: str = "",
 ) -> dict[str, Any]:
     track = _normalize_content_track(content_track)
     rec_slug = recommend_builtin_style_slug(topic, direction_hint)
@@ -533,7 +605,10 @@ def _build_deterministic_concepts(
         sample_objects = (
             ("全屏反常识大字钩子", "巨型标题逐词放大撞击 + 核心关键词高亮定格（零卡片框）", "开场 3 秒制造强烈反差，立刻抓住注意力", "kinetic_typo"),
             ("全屏动态现象仿真舞台", "无边框全屏 SVG/Canvas 演进真实运动、传播或因果机制 + 镜头推拉", "演出来给观众看，而不是写 4 个文字盒子让人读", "simulation_stage"),
-            ("手绘白板机制拆解与收束", "手绘抖动线条、箭头与荧光笔划重点，一步步把底层逻辑画透", "把复杂规律沉淀成一眼记住的视觉草图", "whiteboard_sketch"),
+            ("系统拓扑与数据流拆解", "分层节点与发光脉冲沿路径流动，高亮关键瓶颈与放大链路", "把看不见的内部流转变成一眼看清的动态链路", "architecture_flow"),
+            ("左右对照 / AB 实验", "全屏中轴对比旧思路与新机制的关键指标差值", "正面对比立刻放大反差感与说服力", "split_comparison"),
+            ("时间长河与演进节点", "横向时间轴跟拍关键转折点与阶段跃迁", "按演进顺序把因果连成一条清晰时间线", "timeline_journey"),
+            ("手绘白板机制收束", "手绘抖动线条、箭头与荧光笔划重点，一步步把底层逻辑画透", "把复杂规律沉淀成一眼记住的视觉草图", "whiteboard_sketch"),
         )
         thesis = f"{topic[:24]}：从直觉现象演透底层机制"
         aha = "跳过枯燥文字卡片，用连续动态舞台直观演透核心反转"
@@ -556,8 +631,17 @@ def _build_deterministic_concepts(
             thesis = f"{topic[:24]}：算清成本结构与核心杠杆"
             aha = "成本拆解条与规模趋势曲线同时揭晓盈亏反转点"
 
-    if eff_track == "business_data" and any(k in topic for k in ("咖啡", "9.9", "饮品", "奶茶")):
-        concepts_seed = ["单杯到底赚多少钱？", "快取模型改写了什么？", "规模拐点与复购护城河"]
+    _, default_cnt, max_cnt, _ = _resolve_target_scene_plan(
+        target_duration_sec,
+        reference_text=reference_text,
+        facts_count=len(facts),
+    )
+    desired_cnt = max(1, min(MAX_SCENES, max(default_cnt, len(locked_norm))))
+
+    req_vmode = _normalize_visual_mode(visual_mode)
+    if eff_track == "business_data" and any(k in topic for k in ("咖啡", "9.9", "饮品", "奶茶")) and desired_cnt <= 3:
+        concepts_seed = ["单杯到底赚多少钱？", "快取模型改写了什么？", "规模拐点与复购护城河"][:desired_cnt]
+        coffee_modes = ("editorial_infographic", "split_comparison", "editorial_infographic")
         for i, c_title in enumerate(concepts_seed):
             obj_name, anchor, why = sample_objects[i % len(sample_objects)]
             metaphors.append({
@@ -565,18 +649,35 @@ def _build_deterministic_concepts(
                 "everydayMetaphor": obj_name,
                 "visualAnchor": anchor,
                 "whyItClicks": why,
+                "visualMode": req_vmode if req_vmode in CONCRETE_VISUAL_MODES else coffee_modes[i % len(coffee_modes)],
                 "locked": False,
             })
     else:
-        src_facts = facts[:3] if facts else [{"claim": topic}, {"claim": "动态机制演进"}, {"claim": "关键反转与结论"}]
-        req_vmode = _normalize_visual_mode(state_visual_mode) if "state_visual_mode" in locals() else "auto"
+        fallback_titles = [
+            topic,
+            "核心触发机制",
+            "关键变量拆解",
+            "真实案例对照",
+            "反常识反转点",
+            "系统放大效应",
+            "边界条件与误区",
+            "实战落地路径",
+            "长期复利演进",
+            "核心结论收束",
+        ]
+        src_facts: list[dict[str, Any]] = []
+        for i in range(desired_cnt):
+            if i < len(facts) and isinstance(facts[i], dict) and str(facts[i].get("claim") or "").strip():
+                src_facts.append(facts[i])
+            else:
+                src_facts.append({"claim": fallback_titles[i % len(fallback_titles)]})
         for i, f in enumerate(src_facts):
             tup = sample_objects[i % len(sample_objects)]
             obj_name, anchor, why = tup[0], tup[1], tup[2]
             seg_vmode = (
                 req_vmode
                 if req_vmode in CONCRETE_VISUAL_MODES
-                else (tup[3] if len(tup) > 3 else ("simulation_stage" if eff_track == "tech_architecture" else "editorial_infographic"))
+                else (tup[3] if len(tup) > 3 else ("architecture_flow" if eff_track == "tech_architecture" else "editorial_infographic"))
             )
             metaphors.append({
                 "concept": _extract_keyword(str(f.get("claim") or f"核心段落 {i + 1}"), f"核心段落 {i + 1}"),
@@ -587,7 +688,7 @@ def _build_deterministic_concepts(
                 "locked": False,
             })
 
-    merged_metaphors = _merge_locked_metaphors(locked_norm, metaphors, limit=6)
+    merged_metaphors = _merge_locked_metaphors(locked_norm, metaphors, limit=desired_cnt)
     hint_tag = f"（方向：{direction_hint.strip()[:28]}）" if direction_hint.strip() else ""
     track_label = {
         "auto": "按段自动配版",
@@ -617,9 +718,11 @@ def _build_deterministic_cinema_segments(
     scene_count: int = 3,
     knowledge_mode: str = "NONE",
     content_track: str = "business_data",
+    visual_mode: str = "auto",
 ) -> list[dict[str, Any]]:
     track = _normalize_content_track(content_track)
-    target = max(2, min(5, scene_count or 3))
+    req_vmode = _normalize_visual_mode(visual_mode)
+    target = max(1, min(MAX_SCENES, scene_count or 3))
     verify_tag = "知识库证据已关联" if knowledge_mode == "KB" else "行业测算示意"
     is_coffee = any(k in topic for k in ("咖啡", "9.9", "饮品", "奶茶"))
 
@@ -627,7 +730,7 @@ def _build_deterministic_cinema_segments(
         presets = [
             (
                 "单杯成本拆解",
-                "cost_breakdown",
+                "editorial_infographic",
                 "大数字滚动展示 ¥9.9 售价与 ¥0.4 净利，下方横向瀑布条依次展开各项成本",
                 [
                     {"index": 1, "startSec": 0.2, "endSec": 3.0, "text": "一杯卖 9.9 元的咖啡，到底能不能赚钱？", "mode": "center_blank", "drawMode": "blank", "subject": "极简大字开篇", "verb": "居中标题轻柔浮现并留出停顿", "camera": "微呼吸", "sfxHint": "silent"},
@@ -639,7 +742,7 @@ def _build_deterministic_cinema_segments(
             ),
             (
                 "传统店 vs 快取模型",
-                "compare_cards",
+                "split_comparison",
                 "双栏 KPI 对比卡片并排展示传统堂食店与 9.9 快取模型效率差",
                 [
                     {"index": 1, "startSec": 0.3, "endSec": 4.1, "text": "既然单杯这么薄，它靠什么活下来？", "mode": "bottom", "drawMode": "compare_cards", "subject": "传统堂食店卡片", "verb": "左侧传统店卡片滑入并展示大面积高房租指标", "camera": "微推进", "sfxHint": "whoosh"},
@@ -650,7 +753,7 @@ def _build_deterministic_cinema_segments(
             ),
             (
                 "规模拐点与复购曲线",
-                "trend_chart",
+                "editorial_infographic",
                 "双折线趋势图展示日销杯数爬坡时单杯固定成本骤降并标注盈亏拐点",
                 [
                     {"index": 1, "startSec": 0.3, "endSec": 4.2, "text": "真正的反转，发生在单店日销冲破 350 杯之后。", "mode": "bottom", "drawMode": "trend_chart", "subject": "单杯固定成本折线图", "verb": "折线随日销 150→600 杯平滑向下显影", "camera": "微推进", "sfxHint": "riser"},
@@ -663,11 +766,21 @@ def _build_deterministic_cinema_segments(
         segments: list[dict[str, Any]] = []
         for idx in range(target):
             title, dmode, intent, subs, dur = presets[idx % len(presets)]
+            m_vmode = (
+                str(concept_metaphors[idx].get("visualMode") or "").strip().lower()
+                if idx < len(concept_metaphors) and isinstance(concept_metaphors[idx], dict)
+                else ""
+            )
+            eff_mode = (
+                req_vmode if req_vmode in CONCRETE_VISUAL_MODES
+                else (m_vmode if m_vmode in CONCRETE_VISUAL_MODES else dmode)
+            )
             segments.append({
                 "sceneOrder": idx + 1,
                 "shotType": _default_shot_type(idx, target),
                 "cameraMove": "steady_pulse",
-                "drawMode": dmode,
+                "drawMode": eff_mode,
+                "visualMode": eff_mode,
                 "stepTag": f"PART {idx + 1:02d}",
                 "badge": f"第 {idx + 1} 段 · 数据拆解",
                 "keyword": title,
@@ -724,11 +837,18 @@ def _build_deterministic_cinema_segments(
         raw_cite = str(fact.get("citation") or "").strip()[:32]
         if raw_cite == verify_tag:
             raw_cite = ""
+        m_vmode = str(metaphor.get("visualMode") or "").strip().lower()
+        fallback_recipe = "architecture_flow" if track == "tech_architecture" else "editorial_infographic"
+        seg_recipe = (
+            req_vmode if req_vmode in CONCRETE_VISUAL_MODES
+            else (m_vmode if m_vmode in CONCRETE_VISUAL_MODES else fallback_recipe)
+        )
         segments.append({
             "sceneOrder": idx + 1,
             "shotType": _default_shot_type(idx, target),
             "cameraMove": "steady_pulse",
-            "drawMode": subs[1]["drawMode"] if len(subs) > 1 else "metric_hero",
+            "drawMode": seg_recipe,
+            "visualMode": seg_recipe,
             "stepTag": f"PART {idx + 1:02d}",
             "badge": f"第 {idx + 1} 段 · 信息动效",
             "keyword": str(metaphor.get("concept") or f"段落 {idx + 1}")[:24],
@@ -781,6 +901,12 @@ def _run_layer1a_concepts(state: StoryboardState) -> StoryboardState:
 
     track = _normalize_content_track(state.get("content_track"))
     vmode = _normalize_visual_mode(state.get("visual_mode"))
+    target_duration_sec = _normalize_target_duration(state.get("target_duration_sec"))
+    min_cnt, default_cnt, max_cnt, duration_guidance = _resolve_target_scene_plan(
+        target_duration_sec,
+        reference_text=str(state.get("reference_text") or ""),
+        facts_count=len(facts),
+    )
     if llm_config is None:
         det = _build_deterministic_concepts(
             topic=topic,
@@ -788,9 +914,12 @@ def _run_layer1a_concepts(state: StoryboardState) -> StoryboardState:
             style_name=style_name,
             explicit_preset=explicit_preset,
             content_track=track,
+            visual_mode=vmode,
             regenerate_attempt=regenerate_attempt,
             locked_metaphors=locked_metaphors,
             direction_hint=direction_hint,
+            target_duration_sec=target_duration_sec,
+            reference_text=str(state.get("reference_text") or ""),
         )
         if vmode in CONCRETE_VISUAL_MODES:
             for item in det.get("conceptMetaphors") or []:
@@ -841,10 +970,12 @@ def _run_layer1a_concepts(state: StoryboardState) -> StoryboardState:
     )
 
     vmode_lock_rule = (
-        f"用户已指定全片统一画法为【{vmode}】，所有段落的 visualMode 必须严格设为 \"{vmode}\"。"
+        f"用户已指定全片统一镜头配方为【{vmode}】，所有段落的 visualMode 必须严格设为 \"{vmode}\"。"
         if vmode in CONCRETE_VISUAL_MODES
-        else "用户选择了「AI 按段自动混搭」：请根据每段内容性质，从 4 种非卡片画法中挑选最炸裂、最直观的 visualMode，且相邻段落尽量切换不同画法，绝不整片都做成同一种卡片。"
+        else f"用户选择了「AI 按段自动混搭」：请根据每段内容性质，从下方 {len(CONCRETE_VISUAL_MODES)} 张非卡片镜头配方卡中挑选最贴题、最直观的 visualMode，且相邻段落尽量切换不同配方，绝不整片都做成同一种卡片。"
     )
+    recipe_catalog_text = build_concept_recipe_catalog()
+    recipe_enum_text = build_storyboard_recipe_enum()
 
     system_prompt = (
         "你是 16:9 电影感知识短片（对标 3Blue1Brown / Kurzgesagt 极简几何 / Vox / Apple 广告 / lemo-opuscar）的总导演与视觉策划。\n"
@@ -852,11 +983,7 @@ def _run_layer1a_concepts(state: StoryboardState) -> StoryboardState:
         "【反卡片铁律（Show, Don't Tell）】\n"
         "- 严禁把科普、物理、交通、原理或故事拆成「3–4 个并排空心文字卡片盒子」来糊弄观众！\n"
         "- 讲现象和原理必须把真实过程「演出来」（例如幽灵堵车就画一条公路上十几辆运动的俯视小车和向后扩散的红色刹车波；系统拥堵就画密密麻麻奔涌的脉冲数据包撞向瓶颈），而不是放 4 个写满说明字的方框！\n\n"
-        "4 种官方画面画法（visualMode）：\n"
-        "1. `simulation_stage`（动态仿真舞台）：用全屏无边框 <svg>/<canvas> 跑真实随时间演进的物体、车流、粒子、波形、电路或因果动画 + 虚拟镜头推拉；最适合自然现象、物理/交通/生物/技术原理，0 张卡片框。\n"
-        "2. `whiteboard_sketch`（手绘白板笔迹）：像纸面/黑板板书一样逐笔画出抖动草图、手绘箭头、圆圈标注和荧光笔划重点；最适合心智模型、原理推导、方法论笔记，0 张网页盒子。\n"
-        "3. `kinetic_typo`（全屏大字快剪）：无边框巨型动态文字缩放撞击、关键词高亮、反色切换与极简几何标线；最适合开篇钩子、反常识宣言与金句收尾，0 张空盒子。\n"
-        "4. `editorial_infographic`（无框信息图）：仅在真讲成本账本、数据对比、时间轴或趋势曲线时用，主视觉图表占画面 65%+，直接用标注引线指向图形，禁止空心大卡片。\n\n"
+        f"{recipe_catalog_text}\n\n"
         "请根据选题与事实包，输出严格 JSON：\n"
         "{\n"
         "  \"worldPreset\": \"nocturne\" | \"fable\",\n"
@@ -867,8 +994,8 @@ def _run_layer1a_concepts(state: StoryboardState) -> StoryboardState:
         "  \"conceptMetaphors\": [\n"
         "    {\n"
         "      \"concept\": \"本段核心论点标题\",\n"
-        "      \"visualMode\": \"simulation_stage\" | \"whiteboard_sketch\" | \"kinetic_typo\" | \"editorial_infographic\",\n"
-        "      \"everydayMetaphor\": \"本段具体的画面演法（如：俯视公路 15 辆几何小车依次刹车形成逆向红波 / 白板逐笔画出反馈闭环草图 / 全屏巨型反差大字撞击 / 无边框瀑布成本条）\",\n"
+        f"      \"visualMode\": {recipe_enum_text},\n"
+        "      \"everydayMetaphor\": \"本段具体的画面演法（如：俯视公路 15 辆几何小车依次刹车形成逆向红波 / 分层架构发光数据包流 / 左右对比实验台 / 代码逐行高亮演示）\",\n"
         "      \"visualAnchor\": \"屏上真正要画出来的具体视觉元素、运动状态、关键数字或手绘草图要素\",\n"
         "      \"whyItClicks\": \"观众不看小字光看画面就能秒懂的亮点\"\n"
         "    }\n"
@@ -878,7 +1005,7 @@ def _run_layer1a_concepts(state: StoryboardState) -> StoryboardState:
         "- 若选浅色风格（ordo-paper-explainer / ordo-apple-light / ordo-fresh-studio），worldPreset 填 fable；其余深色风格填 nocturne。\n"
         "- 若用户输入中指定了 `requiredWorldPreset`，则 `worldPreset` 须遵从该值。\n\n"
         "硬性门槛：\n"
-        "1. 产出 3–5 个段落，每段只聚焦 1 个充满生命力的动态主角，禁止设计 3–4 个并排空心文字卡片。\n"
+        f"1. {duration_guidance} 每段只聚焦 1 个充满生命力的动态主角，禁止设计 3–4 个并排空心文字卡片。\n"
         "2. 严禁虚构权威财报出处；无用户数据时使用合理估算值并注明「行业测算示意」。\n"
         f"{regen_rules}\n"
         "仅输出合法 JSON，不要任何解释文字。"
@@ -944,7 +1071,7 @@ def _run_layer1a_concepts(state: StoryboardState) -> StoryboardState:
     metaphors_raw = parsed.get("conceptMetaphors") if isinstance(parsed, dict) else []
     metaphors: list[dict[str, Any]] = []
     if isinstance(metaphors_raw, list):
-        for idx_m, m in enumerate(metaphors_raw[:6]):
+        for idx_m, m in enumerate(metaphors_raw[:MAX_SCENES]):
             if not isinstance(m, dict):
                 continue
             raw_seg_vm = str(m.get("visualMode") or "").strip().lower()
@@ -970,12 +1097,16 @@ def _run_layer1a_concepts(state: StoryboardState) -> StoryboardState:
             style_name=style_name,
             explicit_preset=explicit_preset,
             content_track=track,
+            visual_mode=vmode,
             regenerate_attempt=regenerate_attempt,
             locked_metaphors=locked_metaphors,
             direction_hint=direction_hint,
+            target_duration_sec=target_duration_sec,
+            reference_text=str(state.get("reference_text") or ""),
         )["conceptMetaphors"]
     else:
-        metaphors = _merge_locked_metaphors(locked_metaphors, metaphors, limit=6)
+        cap = max(max_cnt, len(locked_metaphors), min_cnt)
+        metaphors = _merge_locked_metaphors(locked_metaphors, metaphors, limit=min(MAX_SCENES, cap))
 
     return {
         "world_preset": world_preset,
@@ -992,10 +1123,14 @@ def _normalize_cinema_segments(
     raw_segments: list[Any],
     *,
     knowledge_mode: str,
+    visual_mode: str = "auto",
+    concept_metaphors: list[dict[str, Any]] | None = None,
 ) -> list[dict[str, Any]]:
     verify_tag = "知识库证据已关联" if knowledge_mode == "KB" else "公开通识/待核实"
+    locked_vmode = _normalize_visual_mode(visual_mode)
+    metaphors_list = list(concept_metaphors or [])
     normalized: list[dict[str, Any]] = []
-    total_n = min(5, max(1, len(raw_segments)))
+    total_n = min(MAX_SCENES, max(1, len(raw_segments)))
 
     def _seg_sort_key(pair: tuple[int, Any]) -> tuple[int, int]:
         idx0, seg = pair
@@ -1007,7 +1142,7 @@ def _normalize_cinema_segments(
         return (1, idx0)
 
     ordered_segs = [seg for _, seg in sorted(enumerate(raw_segments), key=_seg_sort_key)]
-    for idx, seg in enumerate(ordered_segs[:5], start=1):
+    for idx, seg in enumerate(ordered_segs[:MAX_SCENES], start=1):
         if not isinstance(seg, dict):
             continue
         raw_subs = seg.get("subtitles") or []
@@ -1062,9 +1197,21 @@ def _normalize_cinema_segments(
 
         sample_times = compute_cinema_sample_times(subs, dur)
         raw_seg_vmode = str(seg.get("visualMode") or "").strip().lower()
+        meta_vm = (
+            str(metaphors_list[idx - 1].get("visualMode") or "").strip().lower()
+            if 0 <= idx - 1 < len(metaphors_list) and isinstance(metaphors_list[idx - 1], dict)
+            else ""
+        )
+        eff_vmode = (
+            locked_vmode if locked_vmode in CONCRETE_VISUAL_MODES
+            else (
+                raw_seg_vmode if raw_seg_vmode in CONCRETE_VISUAL_MODES
+                else (meta_vm if meta_vm in CONCRETE_VISUAL_MODES else "")
+            )
+        )
         dominant_draw = (
-            raw_seg_vmode
-            if raw_seg_vmode in CONCRETE_VISUAL_MODES
+            eff_vmode
+            if eff_vmode in CONCRETE_VISUAL_MODES
             else next((s["drawMode"] for s in subs if s["drawMode"] != "blank"), "concrete_action")
         )
         raw_cite = str(seg.get("citation") or "").strip()[:32]
@@ -1077,7 +1224,7 @@ def _normalize_cinema_segments(
                 "shotType": _default_shot_type(idx - 1, total_n),
                 "cameraMove": "pull_out" if idx == 1 else "push_in",
                 "drawMode": dominant_draw,
-                "visualMode": raw_seg_vmode if raw_seg_vmode in CONCRETE_VISUAL_MODES else "",
+                "visualMode": eff_vmode,
                 "stepTag": f"PART {idx:02d}",
                 "badge": f"第 {idx} 段 · 连续镜头",
                 "keyword": str(seg.get("title") or seg.get("keyword") or f"第 {idx} 段")[:24],
@@ -1117,7 +1264,27 @@ def _build_storyboard_graph(rag_retriever: RagRetrieverFn | None = None):
     def layer1b_storyboard(state: StoryboardState) -> StoryboardState:
         bundle = state["fact_bundle"]
         facts = bundle.get("facts") or []
-        scene_count = int(state.get("scene_count") or 3)
+        raw_scene_count = int(state.get("scene_count") or 0)
+        target_duration_sec = _normalize_target_duration(state.get("target_duration_sec"))
+        metaphors = list(state.get("concept_metaphors") or [])
+        min_cnt, default_cnt, max_cnt, duration_guidance = _resolve_target_scene_plan(
+            target_duration_sec,
+            reference_text=str(state.get("reference_text") or ""),
+            facts_count=len(facts),
+        )
+        if raw_scene_count > 0:
+            resolved_count = max(1, min(MAX_SCENES, raw_scene_count))
+            count_instruction = f"严格编写 {resolved_count} 个【连续段落（segments）】"
+        elif metaphors:
+            resolved_count = max(1, min(MAX_SCENES, len(metaphors)))
+            count_instruction = f"严格对照给定的 {resolved_count} 项 conceptMetaphors，一一对应编写 {resolved_count} 个【连续段落（segments）】"
+        elif target_duration_sec == 0:
+            resolved_count = default_cnt
+            count_instruction = f"根据选题复杂度与参考素材信息量，在 {min_cnt}–{max_cnt} 个【连续段落（segments）】之间自主决定最合适的段数"
+        else:
+            resolved_count = default_cnt
+            count_instruction = f"编写 {resolved_count} 个【连续段落（segments）】（{duration_guidance}）"
+
         llm_config = state.get("llm_config")
         usage_records = list(state.get("usage_records") or [])
 
@@ -1127,16 +1294,17 @@ def _build_storyboard_graph(rag_retriever: RagRetrieverFn | None = None):
             str(state.get("topic") or ""),
             style_name=str(state.get("style_name") or ""),
         )
-        metaphors = list(state.get("concept_metaphors") or [])
         visual_bible = str(state.get("visual_bible") or "")
+        vmode = _normalize_visual_mode(state.get("visual_mode"))
         if llm_config is None:
             segments = _build_deterministic_cinema_segments(
                 topic=str(state.get("topic") or "未命名选题"),
                 facts=facts,
                 concept_metaphors=metaphors,
-                scene_count=scene_count,
+                scene_count=resolved_count,
                 knowledge_mode=str(state.get("knowledge_mode") or "NONE"),
                 content_track=track,
+                visual_mode=vmode,
             )
             return {
                 "scenes": segments,
@@ -1145,22 +1313,23 @@ def _build_storyboard_graph(rag_retriever: RagRetrieverFn | None = None):
                 "usage_records": usage_records,
             }
 
-        vmode = _normalize_visual_mode(state.get("visual_mode"))
+        sb_recipe_enum = build_storyboard_recipe_enum()
         vmode_desc = (
-            f"全片锁定画法为【{vmode}】"
+            f"全片锁定镜头配方为【{vmode}】"
             if vmode in CONCRETE_VISUAL_MODES
-            else "按每段 conceptMetaphors[i].visualMode 混搭 4 种非卡片画法（simulation_stage / whiteboard_sketch / kinetic_typo / editorial_infographic）"
+            else f"按每段 conceptMetaphors[i].visualMode 混搭 {len(CONCRETE_VISUAL_MODES)} 种非卡片镜头配方"
         )
+        seg_dur_hint = "14-16 秒" if target_duration_sec == 30 else "15-22 秒"
         system_prompt = (
             "你是 16:9 电影感知识短片导演（对标 3Blue1Brown / Kurzgesagt 极简几何 / Vox / lemo-opuscar）。"
             f"{vmode_desc}。观众读底部单行极简字幕，同时看上方 80% 真正会动、有生命力的视觉舞台演进，**严禁设计 3–4 个并排空心文字卡片**！\n\n"
-            f"请基于给定的 worldPreset（{world_preset}）与 conceptMetaphors，编写 {max(2, min(5, scene_count))} 个【连续段落（segments）】，"
-            "每段时长 14-22 秒，每段围绕 1 个核心动态舞台演进 3-5 句短字幕，禁止 3-4 秒就硬切。\n\n"
+            f"请基于给定的 worldPreset（{world_preset}）与 conceptMetaphors，{count_instruction}，"
+            f"每段时长 {seg_dur_hint}，每段围绕 1 个核心动态舞台演进 3-5 句短字幕，禁止 3-4 秒就硬切。\n\n"
             "严格输出 JSON：{\"segments\": [...]}\n"
             "每个 segment 包含：\n"
             "- segmentOrder (1..N)\n"
             "- title (段落简短标题，如：幽灵刹车波扩散)\n"
-            "- visualMode (\"simulation_stage\" | \"whiteboard_sketch\" | \"kinetic_typo\" | \"editorial_infographic\"，严格承接对应 conceptMetaphors 的 visualMode)\n"
+            f"- visualMode ({sb_recipe_enum}，严格承接对应 conceptMetaphors 的 visualMode)\n"
             "- durationSec (14.0 - 22.0)\n"
             "- visualStage (详细描述屏上真正要画出来的动态舞台、运动主体/手绘草图/大字编排与镜头推拉，严禁写成多列文字卡片)\n"
             "- subtitles (3-5 项，按时间顺序排列)：\n"
@@ -1243,7 +1412,12 @@ def _build_storyboard_graph(rag_retriever: RagRetrieverFn | None = None):
                     code="STORYBOARD_EMPTY",
                     usage_records=usage_records,
                 )
-            normalized = _normalize_cinema_segments(raw_segs, knowledge_mode=str(state.get("knowledge_mode") or "NONE"))
+            normalized = _normalize_cinema_segments(
+                raw_segs,
+                knowledge_mode=str(state.get("knowledge_mode") or "NONE"),
+                visual_mode=vmode,
+                concept_metaphors=metaphors,
+            )
             if not normalized or (fell_back_to_scenes and not any(s.get("subtitles") for s in normalized)):
                 raise WorkflowError(
                     "模型返回的分镜缺少 16:9 连续电影字幕数组（subtitles），请重试。",
@@ -1282,7 +1456,7 @@ def _build_storyboard_graph(rag_retriever: RagRetrieverFn | None = None):
                     dur_sec = round(float(item["durationSec"]), 3)
                     item["beatCount"] = max(4, int(round(dur_sec / beat_sec)))
                 else:
-                    beat_count = max(4, min(16, int(item.get("beatCount") or 8)))
+                    beat_count = max(4, min(64, int(item.get("beatCount") or 8)))
                     dur_sec = round(beat_count * beat_sec, 3)
                     item["beatCount"] = beat_count
                 item["durationSec"] = dur_sec
@@ -1294,7 +1468,9 @@ def _build_storyboard_graph(rag_retriever: RagRetrieverFn | None = None):
                     item["sampleTimes"] = compute_cinema_sample_times(subs, dur_sec)
             else:
                 max_end = max((_safe_float(x.get("endSec"), 0.0) for x in subs if isinstance(x, dict)), default=0.0)
-                dur_sec = round(max(_safe_float(item.get("durationSec"), 14.0), max_end + 0.6), 3)
+                base_dur = _safe_float(item.get("durationSec"), 0.0)
+                dur_sec = round(max(base_dur, max_end) if base_dur > 0 else max(14.0, max_end + 0.4), 3)
+                item["beatCount"] = max(4, int(round(dur_sec / beat_sec)))
                 item["durationSec"] = dur_sec
                 item["audioDurationMs"] = int(round(dur_sec * 1000))
                 item["beats"] = compute_scene_beats(dur_sec, bpm, beat_offset_ms)
@@ -1334,7 +1510,7 @@ def refresh_scene_timing(
     bpm = max(40, min(240, int(bgm_bpm or 120)))
     offset_ms = max(0, int(bgm_beat_offset_ms or 0))
     if audio_mode == "beat_sync" and not subtitles:
-        bc = max(4, min(16, int(beat_count or 8)))
+        bc = max(4, min(64, int(beat_count or 8)))
         dur_sec = round(bc * (60.0 / bpm), 3)
         return {
             "beatCount": bc,
@@ -1346,9 +1522,14 @@ def refresh_scene_timing(
         }
     subs = list(subtitles or [])
     max_end = max((_safe_float(s.get("endSec"), 0.0) for s in subs if isinstance(s, dict)), default=0.0)
-    dur = round(max(4.0, _safe_float(duration_sec, 0.0), max_end + 0.6), 3)
+    base_dur = _safe_float(duration_sec, 0.0)
+    if base_dur >= max_end and base_dur >= 4.0:
+        dur = round(base_dur, 3)
+    else:
+        dur = round(max(4.0, base_dur, max_end + 0.4), 3)
+    beat_sec = 60.0 / bpm
     return {
-        "beatCount": max(4, int(round(dur * 2))),
+        "beatCount": max(4, int(round(dur / beat_sec))),
         "durationSec": dur,
         "audioDurationMs": int(round(dur * 1000)),
         "beats": compute_scene_beats(dur, bpm, offset_ms),
@@ -1373,6 +1554,7 @@ def run_concepts_pipeline(
     avoid_metaphors: list[str] | None = None,
     locked_metaphors: list[dict[str, Any]] | None = None,
     regenerate_attempt: int = 0,
+    target_duration_sec: int = 0,
     llm_config: LlmConfig | None = None,
     rag_retriever: RagRetrieverFn | None = None,
 ) -> dict[str, Any]:
@@ -1391,6 +1573,7 @@ def run_concepts_pipeline(
         "avoid_metaphors": list(avoid_metaphors or []),
         "locked_metaphors": list(locked_metaphors or []),
         "regenerate_attempt": max(0, int(regenerate_attempt or 0)),
+        "target_duration_sec": _normalize_target_duration(target_duration_sec),
         "llm_config": llm_config,
         "usage_records": [],
     }
@@ -1429,7 +1612,8 @@ def run_storyboard_pipeline(
     bgm_bpm: int | None = None,
     bgm_beat_offset_ms: int | None = None,
     voice_id: str = "zh-CN-XiaoxiaoNeural",
-    scene_count: int = 3,
+    scene_count: int = 0,
+    target_duration_sec: int = 0,
     synthesize_tts: bool = False,
     style_name: str = "",
     style_meta: dict[str, Any] | None = None,
@@ -1466,7 +1650,8 @@ def run_storyboard_pipeline(
             "bgm_bpm": int(bgm_bpm or bgm["bpm"]),
             "bgm_beat_offset_ms": int(bgm_beat_offset_ms if bgm_beat_offset_ms is not None else bgm["beatOffsetMs"]),
             "voice_id": voice_id,
-            "scene_count": scene_count,
+            "scene_count": max(0, min(MAX_SCENES, int(scene_count or 0))),
+            "target_duration_sec": _normalize_target_duration(target_duration_sec),
             "synthesize_tts": synthesize_tts,
             "style_name": style_name,
             "style_meta": style_meta or {},

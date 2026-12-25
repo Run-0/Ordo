@@ -51,7 +51,7 @@
           :disabled="s.busy"
           @click="s.openVlmRefineModal"
         >
-          AI 看图精修
+          {{ s.selectedCueItems.length ? `AI 看图精修（已选 ${s.selectedCueItems.length} 句）` : 'AI 看图精修' }}
         </n-button>
         <div class="vp-seg-tabs" role="tablist" aria-label="预览模式切换">
           <button
