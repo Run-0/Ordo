@@ -28,7 +28,7 @@ public class SsrfGuard {
         }
         String trimmed = rawUrl.trim()
                 .replaceAll("/+$", "")
-                .replaceAll("(?i)/chat/completions$", "");
+                .replaceAll("(?i)/(?:chat/completions|responses)$", "");
         if (trimmed.isEmpty()) {
             throw new ApiException(HttpStatus.BAD_REQUEST, "请填写有效的接口地址（Base URL）。");
         }

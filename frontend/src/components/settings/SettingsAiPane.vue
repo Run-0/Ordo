@@ -48,7 +48,135 @@
               </div>
             </div>
 
-            <form id="ai-key-form" style="display:flex;flex-direction:column;gap:14px;" @submit.prevent="submitProvider(true, false, 'save')">
+            <form id="ai-key-form" style="display:flex;flex-direction:column;gap:14px;" @submit.prevent="onAiFormSubmit">
+              <div v-if="addingCustom" id="new-custom-provider-panel" style="display:flex;flex-direction:column;gap:14px;">
+                <div class="ios-header-row">
+                  <strong style="font-size:14.5px;">{{ wb.l('添加渠道', 'Add Provider') }}</strong>
+                  <button
+                    id="cancel-add-custom-provider-btn"
+                    type="button"
+                    class="inline-text-btn"
+                    :disabled="wb.busy.value"
+                    @click="closeAddingCustom"
+                  >
+                    {{ wb.l('← 返回渠道列表', '← Back to Providers') }}
+                  </button>
+                </div>
+
+                <div v-if="deletedPresets.length" class="ios-inset-panel" style="gap:8px;">
+                  <strong style="font-size:13px;">{{ wb.l('重新添加预设渠道', 'Re-add Built-in Provider') }}</strong>
+                  <div style="display:flex;flex-wrap:wrap;gap:6px;">
+                    <n-button
+                      v-for="preset in deletedPresets"
+                      :key="preset.id"
+                      :data-restore-provider="preset.id"
+                      size="tiny"
+                      secondary
+                      :disabled="wb.busy.value"
+                      @click="restorePresetProvider(preset)"
+                    >
+                      + {{ preset.name }}
+                    </n-button>
+                  </div>
+                </div>
+
+                <div class="ios-inset-panel" style="gap:12px;">
+                  <strong style="font-size:13.5px;">{{ wb.l('新建自定义渠道', 'New Custom Provider') }}</strong>
+
+                  <div>
+                    <label for="custom-provider-name" style="display:block;font-size:13px;font-weight:500;margin-bottom:5px;">
+                      {{ wb.l('渠道名称', 'Provider Name') }}
+                    </label>
+                    <n-input
+                      v-model:value="customForm.name"
+                      :placeholder="wb.l('渠道名称', 'Provider name')"
+                      :input-props="{ id: 'custom-provider-name', maxlength: 40 }"
+                      :disabled="wb.busy.value"
+                    />
+                  </div>
+
+                  <div>
+                    <label for="custom-provider-url" style="display:block;font-size:13px;font-weight:500;margin-bottom:5px;">
+                      {{ wb.l('接口地址（Base URL）', 'Base URL') }}
+                    </label>
+                    <n-input
+                      v-model:value="customForm.baseUrl"
+                      placeholder="https://api.example.com/v1"
+                      :input-props="{ id: 'custom-provider-url', maxlength: 250 }"
+                      :disabled="wb.busy.value"
+                      @update:value="onCustomBaseUrlInput"
+                    />
+                  </div>
+
+                  <div>
+                    <label for="custom-provider-protocol" style="display:block;font-size:13px;font-weight:500;margin-bottom:5px;">
+                      {{ wb.l('接口协议', 'API Protocol') }}
+                    </label>
+                    <n-select
+                      id="custom-provider-protocol"
+                      v-model:value="customForm.apiProtocol"
+                      :options="apiProtocolOptions"
+                      :disabled="wb.busy.value"
+                      @update:value="onCustomApiProtocolChange"
+                    />
+                  </div>
+
+                  <div>
+                    <label for="custom-provider-key" style="display:block;font-size:13px;font-weight:500;margin-bottom:5px;">
+                      {{ wb.l('API Key（可选）', 'API Key (Optional)') }}
+                    </label>
+                    <n-input
+                      v-model:value="customForm.apiKey"
+                      :type="showCustomApiKey ? 'text' : 'password'"
+                      :placeholder="wb.l('输入 API Key', 'Enter API Key')"
+                      :input-props="{ id: 'custom-provider-key', maxlength: 250, autocomplete: 'new-password' }"
+                      :disabled="wb.busy.value"
+                    >
+                      <template #suffix>
+                        <button
+                          id="toggle-custom-key-visibility"
+                          class="icon-btn"
+                          type="button"
+                          style="width:26px;height:26px;"
+                          aria-label="显示或隐藏 API Key"
+                          @click="showCustomApiKey = !showCustomApiKey"
+                        >
+                          <AppIcon :name="showCustomApiKey ? 'eye-off' : 'eye'" />
+                        </button>
+                      </template>
+                    </n-input>
+                  </div>
+                </div>
+
+                <div class="ios-header-row" style="justify-content:flex-end;gap:8px;flex-wrap:wrap;">
+                  <n-button size="small" quaternary :disabled="wb.busy.value" @click="closeAddingCustom">
+                    {{ wb.l('取消', 'Cancel') }}
+                  </n-button>
+                  <n-button
+                    v-if="customForm.apiKey.trim()"
+                    id="confirm-custom-provider-test-btn"
+                    size="small"
+                    secondary
+                    :loading="wb.busy.value && aiPendingAction === 'custom-test'"
+                    :disabled="wb.busy.value"
+                    @click="createCustomProvider(true)"
+                  >
+                    {{ wb.l('创建并测试连通', 'Create & Test') }}
+                  </n-button>
+                  <n-button
+                    id="confirm-custom-provider-btn"
+                    attr-type="submit"
+                    size="small"
+                    type="primary"
+                    :loading="wb.busy.value && aiPendingAction === 'custom-save'"
+                    :disabled="wb.busy.value"
+                  >
+                    {{ customForm.apiKey.trim() ? wb.l('创建并保存', 'Create & Save') : wb.l('创建并选中', 'Create & Select') }}
+                  </n-button>
+                </div>
+              </div>
+
+              <template v-else>
               <div>
                 <div class="ios-header-row" style="margin-bottom:6px;">
                   <label for="ai-provider-select" style="font-size:13.5px;font-weight:500;">{{ wb.l('供应商渠道', 'Provider') }}</label>
@@ -57,9 +185,9 @@
                     type="button"
                     class="inline-text-btn"
                     :disabled="wb.busy.value"
-                    @click="addingCustom = !addingCustom"
+                    @click="openAddingCustom"
                   >
-                    {{ addingCustom ? wb.l('取消', 'Cancel') : wb.l('+ 添加渠道', '+ Add Provider') }}
+                    {{ wb.l('+ 添加渠道', '+ Add Provider') }}
                   </button>
                 </div>
                 <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
@@ -85,46 +213,6 @@
                 </div>
               </div>
 
-              <div v-if="addingCustom" id="new-custom-provider-panel" class="ios-inset-panel" style="gap:10px;">
-                <div v-if="deletedPresets.length" style="display:flex;flex-direction:column;gap:8px;">
-                  <strong style="font-size:13px;">{{ wb.l('重新添加预设渠道', 'Re-add Built-in Provider') }}</strong>
-                  <div style="display:flex;flex-wrap:wrap;gap:6px;">
-                    <n-button
-                      v-for="preset in deletedPresets"
-                      :key="preset.id"
-                      :data-restore-provider="preset.id"
-                      size="tiny"
-                      secondary
-                      :disabled="wb.busy.value"
-                      @click="restorePresetProvider(preset)"
-                    >
-                      + {{ preset.name }}
-                    </n-button>
-                  </div>
-                </div>
-                <strong style="font-size:13px;">{{ wb.l('添加自定义渠道', 'Add Custom Provider') }}</strong>
-                <div class="form-two-col">
-                  <n-input
-                    v-model:value="customForm.name"
-                    :placeholder="wb.l('渠道名称', 'Provider name')"
-                    :input-props="{ id: 'custom-provider-name', maxlength: 40 }"
-                    :disabled="wb.busy.value"
-                  />
-                  <n-input
-                    v-model:value="customForm.baseUrl"
-                    placeholder="https://api.example.com/v1"
-                    :input-props="{ id: 'custom-provider-url', maxlength: 250 }"
-                    :disabled="wb.busy.value"
-                  />
-                </div>
-                <div style="display:flex;justify-content:flex-end;gap:8px;">
-                  <n-button size="small" quaternary @click="addingCustom = false">{{ wb.l('取消', 'Cancel') }}</n-button>
-                  <n-button id="confirm-custom-provider-btn" size="small" type="primary" :disabled="wb.busy.value" @click="createCustomProvider">
-                    {{ wb.l('创建并选中', 'Create & Select') }}
-                  </n-button>
-                </div>
-              </div>
-
               <div>
                 <label for="ai-baseurl-input" style="display:block;font-size:13.5px;font-weight:500;margin-bottom:6px;">{{ wb.l('接口地址（Base URL）', 'Base URL') }}</label>
                 <n-input
@@ -132,6 +220,18 @@
                   placeholder="https://api.deepseek.com"
                   :input-props="{ id: 'ai-baseurl-input', maxlength: 250 }"
                   :disabled="wb.busy.value"
+                  @update:value="onBaseUrlInput"
+                />
+              </div>
+
+              <div>
+                <label for="ai-protocol-select" style="display:block;font-size:13.5px;font-weight:500;margin-bottom:6px;">{{ wb.l('接口协议', 'API Protocol') }}</label>
+                <n-select
+                  id="ai-protocol-select"
+                  v-model:value="aiForm.apiProtocol"
+                  :options="apiProtocolOptions"
+                  :disabled="wb.busy.value"
+                  @update:value="onApiProtocolChange"
                 />
               </div>
 
@@ -195,9 +295,9 @@
                   :disabled="wb.busy.value"
                   @update:value="onThinkingModeChange"
                 />
-                <div v-if="aiForm.thinkingMode !== 'default'" style="margin-top:8px;">
+                <div v-if="aiForm.thinkingMode !== 'default' && aiForm.apiProtocol !== 'openai_responses'" style="margin-top:8px;">
                   <label for="ai-thinking-dialect-select" class="muted-label" style="display:block;font-size:12px;margin-bottom:4px;">
-                    {{ wb.l('协议方言（预设与官方域名已自动匹配）', 'Protocol Dialect (auto-matched for presets & official hosts)') }}
+                    {{ wb.l('协议方言', 'Protocol Dialect') }}
                   </label>
                   <n-select
                     id="ai-thinking-dialect-select"
@@ -211,18 +311,9 @@
                     id="ai-thinking-dialect-warning"
                     style="margin:6px 0 0;font-size:12px;line-height:1.5;color:#d97706;font-weight:500;"
                   >
-                    {{ wb.l(
-                      '当前协议方言为「不发送参数」，开启/关闭思考不会生效；请根据服务商协议选择对应方言。',
-                      'Protocol dialect is set to "Send nothing", so toggling thinking has no effect. Please select your provider dialect.'
-                    ) }}
+                    {{ wb.l('未选择协议方言，开启/关闭思考不会生效。', 'Select a dialect for thinking control to take effect.') }}
                   </p>
                 </div>
-                <p class="muted-label" style="margin-top:4px;font-size:12px;line-height:1.5;">
-                  {{ wb.l(
-                    '默认「跟随模型默认」不发送额外参数，同一渠道切换不同模型最稳妥。纯推理模型（reasoner / r1 / qwq / -thinking 等）在关闭模式下会自动跳过。',
-                    'Default sends no extra param so switching models under one provider stays safe. Pure reasoning models (reasoner / r1 / qwq / -thinking) are always skipped in off mode.'
-                  ) }}
-                </p>
               </div>
 
               <div>
@@ -362,6 +453,7 @@
                   {{ wb.l('保存渠道设置', 'Save Provider') }}
                 </n-button>
               </div>
+              </template>
             </form>
           </div>
 </template>
@@ -445,28 +537,66 @@ function onThinkingModeChange(nextMode) {
 const aiForm = reactive({
   baseUrl: 'https://api.deepseek.com',
   apiKey: '',
+  apiProtocol: 'openai_chat',
   thinkingMode: 'default',
   thinkingDialect: 'deepseek_object',
 });
 
+const apiProtocolOptions = computed(() => ([
+  {
+    label: 'Chat Completions (/chat/completions)',
+    value: 'openai_chat',
+  },
+  {
+    label: 'Responses API (/responses)',
+    value: 'openai_responses',
+  },
+]));
+
+const RESPONSES_SUFFIX_RE = /\/responses\/?$/i;
+
+function onBaseUrlInput(nextVal) {
+  const raw = String(nextVal || '');
+  if (RESPONSES_SUFFIX_RE.test(raw.trim())) {
+    aiForm.baseUrl = raw.trim().replace(RESPONSES_SUFFIX_RE, '');
+    aiForm.apiProtocol = 'openai_responses';
+  }
+}
+
+function onCustomBaseUrlInput(nextVal) {
+  const raw = String(nextVal || '').trim();
+  if (RESPONSES_SUFFIX_RE.test(raw)) {
+    customForm.baseUrl = raw.replace(RESPONSES_SUFFIX_RE, '');
+    customForm.apiProtocol = 'openai_responses';
+  }
+}
+
+function onCustomApiProtocolChange(nextProtocol) {
+  customForm.apiProtocol = nextProtocol || 'openai_chat';
+}
+
+function onApiProtocolChange(nextProtocol) {
+  aiForm.apiProtocol = nextProtocol || 'openai_chat';
+}
+
 const thinkingModeOptions = computed(() => ([
   {
-    label: props.wb.l('跟随模型默认（不传参数 · 最稳妥，推荐）', 'Model default (omit param · recommended)'),
+    label: props.wb.l('跟随模型默认', 'Model default'),
     value: 'default',
   },
   {
-    label: props.wb.l('显式关闭思考（提速省额度，适合 JSON 分镜与快速问答）', 'Explicitly disable thinking (faster & cheaper)'),
+    label: props.wb.l('关闭思考', 'Disable thinking'),
     value: 'off',
   },
   {
-    label: props.wb.l('显式开启思考（深度推理，适合复杂代码生成，耗时更长）', 'Explicitly enable thinking (deeper reasoning, slower)'),
+    label: props.wb.l('开启思考', 'Enable thinking'),
     value: 'on',
   },
 ]));
 
 const thinkingDialectOptions = computed(() => ([
   {
-    label: props.wb.l('阿里云百炼 / Qwen（enable_thinking）', 'Alibaba Bailian / Qwen (enable_thinking)'),
+    label: props.wb.l('百炼 / Qwen（enable_thinking）', 'Bailian / Qwen (enable_thinking)'),
     value: 'dashscope',
   },
   {
@@ -474,16 +604,17 @@ const thinkingDialectOptions = computed(() => ([
     value: 'deepseek_object',
   },
   {
-    label: props.wb.l('OpenAI 兼容（reasoning_effort）', 'OpenAI-compatible (reasoning_effort)'),
+    label: props.wb.l('OpenAI（reasoning_effort）', 'OpenAI (reasoning_effort)'),
     value: 'openai_effort',
   },
   {
-    label: props.wb.l('不发送参数（兼容未知中转站）', 'Send nothing (unknown relays)'),
+    label: props.wb.l('不发送参数', 'None'),
     value: 'none',
   },
 ]));
 const addingCustom = ref(false);
-const customForm = reactive({ name: '', baseUrl: '' });
+const customForm = reactive({ name: '', baseUrl: '', apiProtocol: 'openai_chat', apiKey: '' });
+const showCustomApiKey = ref(false);
 const showApiKey = ref(false);
 const aiError = ref('');
 const aiFeedback = ref(null);
@@ -515,6 +646,7 @@ const fallbackProviders = Object.entries(PROVIDER_METAS).map(([id, meta]) => ({
   baseUrl: meta.baseUrl,
   keyLink: meta.keyLink || '',
   models: [],
+  apiProtocol: 'openai_chat',
   thinkingMode: 'default',
   thinkingDialect: defaultThinkingDialectForPreset(id),
 }));
@@ -667,6 +799,7 @@ function syncAiFromStatus() {
   if (match) {
     selectedProviderId.value = match.id;
     aiForm.baseUrl = match.baseUrl || '';
+    aiForm.apiProtocol = match.apiProtocol || 'openai_chat';
     aiForm.thinkingMode = match.thinkingMode || 'default';
     aiForm.thinkingDialect = resolveInitialThinkingDialect(match);
     syncModelsDraftFromProvider(match);
@@ -694,7 +827,7 @@ watch(() => props.wb.settingsOpen.value, open => {
     modelPopoverOpen.value = false;
     modelSearchQuery.value = '';
     customModelInput.value = '';
-    addingCustom.value = false;
+    closeAddingCustom();
   } else {
     if (blurGuardTimer) {
       window.clearTimeout(blurGuardTimer);
@@ -737,6 +870,7 @@ function onProviderChange(nextId) {
   const found = providerList.value.find(p => p.id === nextId);
   aiForm.baseUrl = found?.baseUrl || '';
   aiForm.apiKey = '';
+  aiForm.apiProtocol = found?.apiProtocol || 'openai_chat';
   aiForm.thinkingMode = found?.thinkingMode || 'default';
   aiForm.thinkingDialect = resolveInitialThinkingDialect(found || { id: nextId, baseUrl: '' });
   modelPopoverOpen.value = false;
@@ -985,6 +1119,7 @@ function submitProvider(syncModels = true, activate = false, mode = syncModels ?
         noKeyNeeded: cur.noKeyNeeded,
         syncModels,
         activate,
+        apiProtocol: aiForm.apiProtocol || 'openai_chat',
         thinkingMode: aiForm.thinkingMode || 'default',
         thinkingDialect: aiForm.thinkingDialect || inferThinkingDialect(cur.id, aiForm.baseUrl),
       };
@@ -1004,6 +1139,8 @@ function submitProvider(syncModels = true, activate = false, mode = syncModels ?
       props.wb.loadRemoteBalance();
       const updatedProvider = res?.providers?.find(p => p.id === (res.savedProviderId || cur.id));
       if (updatedProvider) {
+        aiForm.baseUrl = updatedProvider.baseUrl || aiForm.baseUrl;
+        aiForm.apiProtocol = updatedProvider.apiProtocol || aiForm.apiProtocol || 'openai_chat';
         aiForm.thinkingMode = updatedProvider.thinkingMode || aiForm.thinkingMode || 'default';
         aiForm.thinkingDialect = updatedProvider.thinkingDialect || aiForm.thinkingDialect || inferThinkingDialect(cur.id, aiForm.baseUrl);
         syncModelsDraftFromProvider(updatedProvider, { force: true });
@@ -1046,28 +1183,102 @@ function submitProvider(syncModels = true, activate = false, mode = syncModels ?
   });
 }
 
+function resetCustomForm() {
+  customForm.name = '';
+  customForm.baseUrl = '';
+  customForm.apiProtocol = 'openai_chat';
+  customForm.apiKey = '';
+  showCustomApiKey.value = false;
+}
+
+function openAddingCustom() {
+  resetCustomForm();
+  modelPopoverOpen.value = false;
+  clearAiFeedback();
+  addingCustom.value = true;
+}
+
+function closeAddingCustom() {
+  addingCustom.value = false;
+  resetCustomForm();
+}
+
+function onAiFormSubmit() {
+  if (addingCustom.value) {
+    createCustomProvider(false);
+    return;
+  }
+  submitProvider(true, false, 'save');
+}
+
 function testAndSyncProvider() {
   submitProvider(true, false, 'test');
 }
 
-function createCustomProvider() {
+function createCustomProvider(syncModels = false) {
+  const withKey = Boolean(customForm.apiKey.trim());
+  const effectiveSync = Boolean(syncModels && withKey);
+  aiPendingAction.value = effectiveSync ? 'custom-test' : 'custom-save';
+  clearAiFeedback();
   props.wb.runAction(aiError, async () => {
-    const name = customForm.name.trim();
-    const baseUrl = customForm.baseUrl.trim();
-    if (!name || !baseUrl) throw new Error('请填写自定义渠道名称和接口地址。');
-    const res = await props.wb.request('/api/connection/provider', {
-      method: 'POST',
-      body: { name, baseUrl, custom: true, noKeyNeeded: false, syncModels: false },
-    }).catch(async err => {
-      // 首次新建自定义渠道时如无密钥先提示创建后再在下方填 Key
-      throw err;
-    });
-    addingCustom.value = false;
-    customForm.name = '';
-    customForm.baseUrl = '';
-    await props.wb.loadConnectionStatus();
-    if (res?.savedProviderId) onProviderChange(res.savedProviderId);
-    props.wb.showToast(`已新建渠道「${name}」`);
+    const startedAt = performance.now();
+    try {
+      const name = customForm.name.trim();
+      const baseUrl = customForm.baseUrl.trim();
+      const apiKey = customForm.apiKey.trim();
+      if (!name || !baseUrl) throw new Error('请填写自定义渠道名称和接口地址。');
+      const payload = {
+        name,
+        baseUrl,
+        apiProtocol: customForm.apiProtocol || 'openai_chat',
+        custom: true,
+        noKeyNeeded: false,
+        syncModels: effectiveSync,
+      };
+      if (apiKey) {
+        payload.apiKey = apiKey;
+      }
+      const res = await props.wb.request('/api/connection/provider', {
+        method: 'POST',
+        body: payload,
+      });
+      const elapsedMs = Math.max(1, Math.round(performance.now() - startedAt));
+      closeAddingCustom();
+      await props.wb.loadConnectionStatus();
+      props.wb.loadRemoteBalance();
+      if (res?.savedProviderId) onProviderChange(res.savedProviderId);
+
+      const count = Array.isArray(res?.observedModelIds) ? res.observedModelIds.length : 0;
+      if (res?.syncWarning) {
+        props.wb.notify({
+          type: 'warning',
+          title: `渠道「${name}」已创建并保存（${elapsedMs}ms），但未拉取到模型列表`,
+          content: res.syncWarning,
+        });
+      } else if (effectiveSync && count > 0) {
+        props.wb.notify({
+          type: 'success',
+          title: `渠道「${name}」创建并连通成功（${elapsedMs}ms）`,
+          content: `已从接口同步 ${count} 个模型，可在下方工作区模型选择器中筛选使用。`,
+        });
+      } else if (apiKey) {
+        props.wb.notify({
+          type: 'success',
+          title: `渠道「${name}」已创建并保存密钥（${elapsedMs}ms）`,
+          content: '可点击「测试连通并同步模型」拉取模型，或在下方模型选择器手动添加模型 ID。',
+        });
+      } else {
+        props.wb.showToast(`已新建渠道「${name}」，请继续填写 API Key`);
+      }
+    } catch (error) {
+      props.wb.notify({
+        type: 'error',
+        title: effectiveSync ? '创建并连通测试失败' : '新建自定义渠道失败',
+        content: error?.message || '请检查渠道名称、接口地址与 API Key 后重试。',
+      });
+    } finally {
+      aiPendingAction.value = '';
+    }
   });
 }
 

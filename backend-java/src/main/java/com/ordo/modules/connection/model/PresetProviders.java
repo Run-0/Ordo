@@ -41,6 +41,13 @@ public final class PresetProviders {
             DIALECT_OPENAI_EFFORT
     );
 
+    public static final String PROTOCOL_OPENAI_CHAT = "openai_chat";
+    public static final String PROTOCOL_OPENAI_RESPONSES = "openai_responses";
+    public static final Set<String> VALID_API_PROTOCOLS = Set.of(
+            PROTOCOL_OPENAI_CHAT,
+            PROTOCOL_OPENAI_RESPONSES
+    );
+
     private static final Pattern NON_CHAT_MODEL_RE = Pattern.compile(
             "(?:^|[-_.:/])(asr|tts|voiceclone|voicedesign|embedding|rerank|whisper|dall-e|moderation|realtime|audio|speech|video|image)(?:$|[-_.:/])",
             Pattern.CASE_INSENSITIVE
@@ -257,6 +264,21 @@ public final class PresetProviders {
         }
         String trimmed = raw.trim();
         return VALID_THINKING_DIALECTS.contains(trimmed) ? trimmed : safeFallback;
+    }
+
+    public static String defaultApiProtocolForPreset(String _providerId) {
+        return PROTOCOL_OPENAI_CHAT;
+    }
+
+    public static String normalizeApiProtocol(String raw, String fallback) {
+        String safeFallback = (fallback != null && VALID_API_PROTOCOLS.contains(fallback))
+                ? fallback
+                : PROTOCOL_OPENAI_CHAT;
+        if (raw == null || raw.isBlank()) {
+            return safeFallback;
+        }
+        String trimmed = raw.trim().toLowerCase(Locale.ROOT);
+        return VALID_API_PROTOCOLS.contains(trimmed) ? trimmed : safeFallback;
     }
 
     public static void validateKeyFormat(String providerId, String apiKey) {

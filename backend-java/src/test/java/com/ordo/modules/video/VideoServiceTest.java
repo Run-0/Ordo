@@ -729,14 +729,13 @@ class VideoServiceTest {
         service.generateConcepts(1L, "vproj_c", Map.of(
                 "knowledgeMode", "NONE",
                 "worldPreset", "nocturne",
-                "directionHint", "不要磁针，换成声学共振道具",
                 "lockedMetaphors", List.of(Map.of("concept", "高频交替", "everydayMetaphor", "双摆节拍器")),
                 "useLlm", false
         ));
 
         assertThat(sent).hasSize(1);
         assertThat(sent.get(0).get("worldPreset")).isEqualTo("nocturne");
-        assertThat(sent.get(0).get("directionHint")).isEqualTo("不要磁针，换成声学共振道具");
+        assertThat(sent.get(0).get("currentPlan")).isNull();
         assertThat(sent.get(0).get("regenerateAttempt")).isEqualTo(1);
         List<String> avoid = (List<String>) sent.get(0).get("avoidMetaphors");
         assertThat(avoid).anyMatch(s -> s.contains("白瓷碗与双色磁针"));
@@ -763,6 +762,92 @@ class VideoServiceTest {
         List<Map<String, Object>> swappedHist = (List<Map<String, Object>>) restoredFbCaptor.getValue().get("conceptHistory");
         assertThat(swappedHist).hasSize(1);
         assertThat(swappedHist.get(0).get("version")).isEqualTo(2);
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void regenerateConceptsWithDirectionHintRefinesCurrentPlanAndPropagatesToStoryboard() {
+        Map<String, Object> proj = new LinkedHashMap<>();
+        proj.put("id", "vproj_emo");
+        proj.put("topic", "前面明明没有出车祸为什么还会堵车");
+        proj.put("knowledgeMode", "NONE");
+        proj.put("worldPreset", "nocturne");
+        proj.put("aspectRatio", "16:9");
+        proj.put("audioMode", "cinema_sfx");
+        proj.put("styleId", "");
+        proj.put("conceptMetaphors", List.of(
+                Map.of("concept", "开场悬念", "everydayMetaphor", "全屏反色巨字", "visualAnchor", "前方无事故"),
+                Map.of("concept", "幽灵堵车", "everydayMetaphor", "俯视公路刹车波", "visualAnchor", "15辆小车亮红灯")
+        ));
+        proj.put("factBundle", new LinkedHashMap<>(Map.of(
+                "visualBible", "深色高对比公路舞台",
+                "oneLineThesis", "堵车不一定需要事故",
+                "ahaMoment", "微刹会逐辆放大",
+                "conceptVersion", 1
+        )));
+
+        when(repository.findProject(1L, "vproj_emo")).thenReturn(Optional.of(proj));
+
+        List<Map<String, Object>> sentConcepts = new ArrayList<>();
+        when(pythonVideoClient.generateConcepts(anyMap(), anyString())).thenAnswer(inv -> {
+            sentConcepts.add(new LinkedHashMap<>(inv.getArgument(0)));
+            return Map.of(
+                    "worldPreset", "nocturne",
+                    "oneLineThesis", "从幽灵堵车看人与人之间的情绪传导",
+                    "ahaMoment", "公路上的微刹和关系里的冷处理一样会逐级放大",
+                    "visualBible", "从公路红尾灯过渡到人际信号波",
+                    "conceptMetaphors", List.of(
+                            Map.of("concept", "幽灵堵车", "everydayMetaphor", "俯视公路刹车波", "locked", false),
+                            Map.of("concept", "情感升华", "everydayMetaphor", "两颗脉冲心跳波失步", "locked", false)
+                    ),
+                    "factBundle", Map.of()
+            );
+        });
+
+        String hint = "最后通过没有车祸为什么能堵车这个观点上升到人与人之间的情感问题上进行升华";
+        service.generateConcepts(1L, "vproj_emo", Map.of(
+                "knowledgeMode", "NONE",
+                "directionHint", hint,
+                "currentPlan", Map.of(
+                        "oneLineThesis", "手动微调后的论点",
+                        "visualBible", "手动微调后的基调",
+                        "conceptMetaphors", List.of(
+                                Map.of("concept", "开场悬念（手改）", "everydayMetaphor", "全屏反色巨字", "visualAnchor", "前方无事故")
+                        )
+                ),
+                "useLlm", false
+        ));
+
+        assertThat(sentConcepts).hasSize(1);
+        assertThat(sentConcepts.get(0).get("directionHint")).isEqualTo(hint);
+        assertThat(sentConcepts.get(0).get("avoidMetaphors")).isNull();
+        Map<String, Object> sentPlan = (Map<String, Object>) sentConcepts.get(0).get("currentPlan");
+        assertThat(sentPlan).isNotNull();
+        assertThat(sentPlan.get("oneLineThesis")).isEqualTo("手动微调后的论点");
+        List<Map<String, Object>> sentCards = (List<Map<String, Object>>) sentPlan.get("conceptMetaphors");
+        assertThat(sentCards).hasSize(1);
+        assertThat(sentCards.get(0).get("concept")).isEqualTo("开场悬念（手改）");
+
+        ArgumentCaptor<Map<String, Object>> fbCaptor = ArgumentCaptor.forClass(Map.class);
+        verify(repository).updateProjectConcepts(eq(1L), eq("vproj_emo"), eq("nocturne"), any(), fbCaptor.capture(), eq("CONCEPTS_READY"));
+        Map<String, Object> savedFb = fbCaptor.getValue();
+        assertThat(savedFb.get("lastDirectionHint")).isEqualTo(hint);
+
+        // Next step: generateStoryboard must propagate lastDirectionHint automatically
+        proj.put("factBundle", savedFb);
+        proj.put("conceptMetaphors", List.of(
+                Map.of("concept", "幽灵堵车", "everydayMetaphor", "俯视公路刹车波"),
+                Map.of("concept", "情感升华", "everydayMetaphor", "两颗脉冲心跳波失步")
+        ));
+        List<Map<String, Object>> sentSb = new ArrayList<>();
+        when(pythonVideoClient.generateStoryboard(anyMap(), anyString())).thenAnswer(inv -> {
+            sentSb.add(new LinkedHashMap<>(inv.getArgument(0)));
+            return Map.of("scenes", List.of(), "factBundle", Map.of());
+        });
+
+        service.generateStoryboard(1L, "vproj_emo", Map.of("knowledgeMode", "NONE", "useLlm", false));
+        assertThat(sentSb).hasSize(1);
+        assertThat(sentSb.get(0).get("directionHint")).isEqualTo(hint);
     }
 
     @Test

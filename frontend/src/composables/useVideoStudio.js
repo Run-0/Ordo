@@ -1178,11 +1178,35 @@ export function useVideoStudio(wb) {
           visualAnchor: String(m.visualAnchor || '').trim(),
           whyItClicks: String(m.whyItClicks || '').trim(),
         }));
+      const currentCards = conceptMetaphorsDraft.value
+        .filter((m) => String(m?.concept || '').trim() || String(m?.everydayMetaphor || '').trim())
+        .slice(0, 10)
+        .map((m) => ({
+          concept: String(m.concept || '').trim(),
+          visualMode: String(m.visualMode || 'simulation_stage').trim(),
+          everydayMetaphor: String(m.everydayMetaphor || '').trim(),
+          visualAnchor: String(m.visualAnchor || '').trim(),
+          whyItClicks: String(m.whyItClicks || '').trim(),
+          locked: Boolean(m.locked),
+        }));
       const hint = conceptsDirectionHint.value.trim();
+      const currentPlan = hint && currentCards.length > 0
+        ? {
+            oneLineThesis: String(conceptsMeta.oneLineThesis || '').trim(),
+            ahaMoment: String(conceptsMeta.ahaMoment || '').trim(),
+            visualBible: String(conceptsVisualBible.value || '').trim(),
+            conceptMetaphors: currentCards,
+          }
+        : null;
+      const progressText = hint
+        ? (lockedCards.length > 0
+            ? `保留 ${lockedCards.length} 项，按新方向调整其余段落…`
+            : '正在按新方向调整主线与段落…')
+        : (lockedCards.length > 0
+            ? `保留 ${lockedCards.length} 项，重新规划其余段落…`
+            : '正在重新规划分镜结构…');
       const signal = beginSyncVideoProgress(
-        lockedCards.length > 0
-          ? `保留 ${lockedCards.length} 项，重新规划其余段落…`
-          : '正在重新规划分镜结构…',
+        progressText,
         {
           label: '视频结构规划',
           projectId: activeProject.value.id,
@@ -1195,6 +1219,7 @@ export function useVideoStudio(wb) {
           directionHint: hint,
           targetDurationSec: conceptsTargetDurationSec.value,
           lockedMetaphors: lockedCards,
+          ...(currentPlan ? { currentPlan } : {}),
         },
         signal,
       });
@@ -1286,6 +1311,7 @@ export function useVideoStudio(wb) {
           projectId: activeProject.value.id,
         },
       );
+      const pendingHint = conceptsDirectionHint.value.trim();
       const sb = await wb.request(`/api/video/projects/${activeProject.value.id}/storyboard`, {
         method: 'POST',
         body: {
@@ -1293,10 +1319,14 @@ export function useVideoStudio(wb) {
           worldPreset: conceptsWorldPreset.value,
           conceptMetaphors: conceptMetaphorsDraft.value,
           targetDurationSec: conceptsTargetDurationSec.value,
+          ...(pendingHint ? { directionHint: pendingHint } : {}),
           ...(plannedCount > 0 ? { sceneCount: plannedCount } : {}),
         },
         signal,
       });
+      if (pendingHint) {
+        conceptsDirectionHint.value = '';
+      }
       if (sb.project) {
         activeProject.value = sb.project;
         syncConceptsFromProject(sb.project);

@@ -46,6 +46,7 @@ def _parse_llm_config(raw: dict[str, Any] | None) -> LlmConfig | None:
         check_balance=bool(raw.get("checkBalance", True)),
         thinking_mode=str(raw.get("thinkingMode") or "default").strip(),
         thinking_dialect=str(raw.get("thinkingDialect") or "none").strip(),
+        api_protocol=str(raw.get("apiProtocol") or "openai_chat").strip(),
     )
 
 
@@ -74,6 +75,7 @@ class ConceptsRequest(BaseModel):
     styleName: str = ""
     worldPreset: str = ""
     directionHint: str = ""
+    currentPlan: dict[str, Any] | None = None
     avoidMetaphors: list[str] = Field(default_factory=list)
     lockedMetaphors: list[dict[str, Any]] = Field(default_factory=list)
     regenerateAttempt: int = 0
@@ -360,6 +362,7 @@ def generate_concepts(req: ConceptsRequest):
         style_name=req.styleName,
         world_preset=req.worldPreset,
         direction_hint=req.directionHint,
+        current_plan=req.currentPlan,
         avoid_metaphors=req.avoidMetaphors,
         locked_metaphors=req.lockedMetaphors,
         regenerate_attempt=req.regenerateAttempt,

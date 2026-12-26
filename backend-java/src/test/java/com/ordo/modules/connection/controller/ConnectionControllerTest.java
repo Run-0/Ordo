@@ -107,4 +107,17 @@ class ConnectionControllerTest {
                 .andExpect(status().isConflict())
                 .andExpect(jsonPath("$.code").value("REQUEST_LOCKED"));
     }
+
+    @Test
+    void saveProviderAllowsApiProtocolField() throws Exception {
+        when(connectionService.saveProvider(eq(1L), org.mockito.ArgumentMatchers.anyMap()))
+                .thenReturn(Map.of("savedProviderId", "OpenAI"));
+
+        mockMvc.perform(post("/api/connection/provider")
+                        .with(authentication(authUser(1L)))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"id\":\"OpenAI\",\"baseUrl\":\"https://relay.example.com/v1\",\"apiProtocol\":\"openai_responses\",\"syncModels\":false}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.savedProviderId").value("OpenAI"));
+    }
 }

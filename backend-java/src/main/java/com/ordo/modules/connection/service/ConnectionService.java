@@ -257,6 +257,15 @@ public class ConnectionService {
             }
             explicitThinkingDialect = rawDialect;
         }
+        boolean hasApiProtocol = input.containsKey("apiProtocol");
+        String explicitApiProtocol = null;
+        if (hasApiProtocol && input.get("apiProtocol") != null) {
+            String rawProtocol = String.valueOf(input.get("apiProtocol")).trim().toLowerCase(java.util.Locale.ROOT);
+            if (!PresetProviders.VALID_API_PROTOCOLS.contains(rawProtocol)) {
+                throw new ApiException(HttpStatus.BAD_REQUEST, "接口协议参数无效。");
+            }
+            explicitApiProtocol = rawProtocol;
+        }
 
         UserBundle bundle = loadUserBundle(userId);
         String rawId = input.get("id") instanceof String s ? s.trim() : "";
@@ -276,7 +285,8 @@ public class ConnectionService {
                     name, true, noKeyNeeded, "", "",
                     new ArrayList<>(), null, null, "", null,
                     explicitThinkingMode != null ? explicitThinkingMode : PresetProviders.THINKING_DEFAULT,
-                    explicitThinkingDialect != null ? explicitThinkingDialect : PresetProviders.DIALECT_NONE
+                    explicitThinkingDialect != null ? explicitThinkingDialect : PresetProviders.DIALECT_NONE,
+                    explicitApiProtocol != null ? explicitApiProtocol : PresetProviders.PROTOCOL_OPENAI_CHAT
             );
         } else {
             entry = bundle.providers().get(rawId);
@@ -293,6 +303,8 @@ public class ConnectionService {
         }
 
         String rawUrl = input.get("baseUrl") instanceof String s ? s : entry.baseUrl;
+        boolean pastedResponsesEndpoint = rawUrl != null
+                && rawUrl.trim().replaceAll("/+$", "").toLowerCase(java.util.Locale.ROOT).endsWith("/responses");
         String cleanUrl = ssrfGuard.normalizeAndValidateBaseUrl(rawUrl, allowLocal);
 
         String incomingKey = input.get("apiKey") instanceof String s ? s.trim() : "";
@@ -341,6 +353,11 @@ public class ConnectionService {
         }
         if (hasThinkingDialect) {
             entry.thinkingDialect = explicitThinkingDialect != null ? explicitThinkingDialect : PresetProviders.DIALECT_NONE;
+        }
+        if (hasApiProtocol) {
+            entry.apiProtocol = explicitApiProtocol != null ? explicitApiProtocol : PresetProviders.PROTOCOL_OPENAI_CHAT;
+        } else if (pastedResponsesEndpoint) {
+            entry.apiProtocol = PresetProviders.PROTOCOL_OPENAI_RESPONSES;
         }
         if ((isNewCustom && !hasThinkingDialect)
                 || (PresetProviders.DIALECT_NONE.equals(entry.thinkingDialect)
@@ -582,7 +599,8 @@ public class ConnectionService {
                 model,
                 apiKey,
                 PresetProviders.normalizeThinkingMode(entry.thinkingMode, PresetProviders.THINKING_DEFAULT),
-                PresetProviders.normalizeThinkingDialect(entry.thinkingDialect, PresetProviders.DIALECT_NONE)
+                PresetProviders.normalizeThinkingDialect(entry.thinkingDialect, PresetProviders.DIALECT_NONE),
+                PresetProviders.normalizeApiProtocol(entry.apiProtocol, PresetProviders.PROTOCOL_OPENAI_CHAT)
         );
     }
 
@@ -610,7 +628,8 @@ public class ConnectionService {
                 entry.noKeyNeeded,
                 new ArrayList<>(entry.models),
                 PresetProviders.normalizeThinkingMode(entry.thinkingMode, PresetProviders.THINKING_DEFAULT),
-                PresetProviders.normalizeThinkingDialect(entry.thinkingDialect, PresetProviders.DIALECT_NONE)
+                PresetProviders.normalizeThinkingDialect(entry.thinkingDialect, PresetProviders.DIALECT_NONE),
+                PresetProviders.normalizeApiProtocol(entry.apiProtocol, PresetProviders.PROTOCOL_OPENAI_CHAT)
         );
     }
 
@@ -643,7 +662,8 @@ public class ConnectionService {
                     p.id(), p.name(), false, p.noKeyNeeded(), p.baseUrl(), p.keyLink(),
                     new ArrayList<>(p.seedModels()), null, null, "", null,
                     PresetProviders.defaultThinkingModeForPreset(p.id()),
-                    PresetProviders.defaultThinkingDialectForPreset(p.id())
+                    PresetProviders.defaultThinkingDialectForPreset(p.id()),
+                    PresetProviders.defaultApiProtocolForPreset(p.id())
             ));
         }
 
@@ -673,6 +693,10 @@ public class ConnectionService {
                     PresetProviders.normalizeThinkingDialect(
                             row.thinkingDialect(),
                             existing != null ? existing.thinkingDialect : PresetProviders.defaultThinkingDialectForPreset(row.id())
+                    ),
+                    PresetProviders.normalizeApiProtocol(
+                            row.apiProtocol(),
+                            existing != null ? existing.apiProtocol : PresetProviders.defaultApiProtocolForPreset(row.id())
                     )
             ));
         }
@@ -748,6 +772,7 @@ public class ConnectionService {
             item.put("visibleModels", resolveVisibleModels(p));
             item.put("thinkingMode", PresetProviders.normalizeThinkingMode(p.thinkingMode, PresetProviders.THINKING_DEFAULT));
             item.put("thinkingDialect", PresetProviders.normalizeThinkingDialect(p.thinkingDialect, PresetProviders.DIALECT_NONE));
+            item.put("apiProtocol", PresetProviders.normalizeApiProtocol(p.apiProtocol, PresetProviders.PROTOCOL_OPENAI_CHAT));
             out.add(item);
         }
         return out;
@@ -894,10 +919,11 @@ public class ConnectionService {
         String verifiedAt;
         String thinkingMode;
         String thinkingDialect;
+        String apiProtocol;
 
         ProviderState(String id, String name, boolean custom, boolean noKeyNeeded, String baseUrl, String keyLink,
                       List<String> models, List<String> selectedModels, String encryptedApiKey, String keyHint,
-                      String verifiedAt, String thinkingMode, String thinkingDialect) {
+                      String verifiedAt, String thinkingMode, String thinkingDialect, String apiProtocol) {
             this.id = id;
             this.name = name;
             this.custom = custom;
@@ -911,12 +937,13 @@ public class ConnectionService {
             this.verifiedAt = verifiedAt;
             this.thinkingMode = PresetProviders.normalizeThinkingMode(thinkingMode, PresetProviders.THINKING_DEFAULT);
             this.thinkingDialect = PresetProviders.normalizeThinkingDialect(thinkingDialect, PresetProviders.DIALECT_NONE);
+            this.apiProtocol = PresetProviders.normalizeApiProtocol(apiProtocol, PresetProviders.PROTOCOL_OPENAI_CHAT);
         }
 
         ConnectionRepository.ProviderRow toRow() {
             return new ConnectionRepository.ProviderRow(
                     id, name, custom, noKeyNeeded, baseUrl, keyLink,
-                    models, selectedModels, encryptedApiKey, keyHint, verifiedAt, thinkingMode, thinkingDialect
+                    models, selectedModels, encryptedApiKey, keyHint, verifiedAt, thinkingMode, thinkingDialect, apiProtocol
             );
         }
     }
@@ -928,14 +955,19 @@ public class ConnectionService {
             String model,
             String apiKey,
             String thinkingMode,
-            String thinkingDialect
+            String thinkingDialect,
+            String apiProtocol
     ) {
         public ResolvedLlmConfig(String providerId, String providerName, String baseUrl, String model, String apiKey) {
-            this(providerId, providerName, baseUrl, model, apiKey, PresetProviders.THINKING_DEFAULT, PresetProviders.DIALECT_NONE);
+            this(providerId, providerName, baseUrl, model, apiKey, PresetProviders.THINKING_DEFAULT, PresetProviders.DIALECT_NONE, PresetProviders.PROTOCOL_OPENAI_CHAT);
         }
 
         public ResolvedLlmConfig(String providerId, String providerName, String baseUrl, String model, String apiKey, String thinkingMode) {
-            this(providerId, providerName, baseUrl, model, apiKey, thinkingMode, PresetProviders.DIALECT_NONE);
+            this(providerId, providerName, baseUrl, model, apiKey, thinkingMode, PresetProviders.DIALECT_NONE, PresetProviders.PROTOCOL_OPENAI_CHAT);
+        }
+
+        public ResolvedLlmConfig(String providerId, String providerName, String baseUrl, String model, String apiKey, String thinkingMode, String thinkingDialect) {
+            this(providerId, providerName, baseUrl, model, apiKey, thinkingMode, thinkingDialect, PresetProviders.PROTOCOL_OPENAI_CHAT);
         }
     }
 
@@ -947,7 +979,8 @@ public class ConnectionService {
             boolean noKeyNeeded,
             List<String> models,
             String thinkingMode,
-            String thinkingDialect
+            String thinkingDialect,
+            String apiProtocol
     ) {
         public ResolvedProviderCredential(
                 String providerId,
@@ -957,7 +990,7 @@ public class ConnectionService {
                 boolean noKeyNeeded,
                 List<String> models
         ) {
-            this(providerId, providerName, baseUrl, apiKey, noKeyNeeded, models, PresetProviders.THINKING_DEFAULT, PresetProviders.DIALECT_NONE);
+            this(providerId, providerName, baseUrl, apiKey, noKeyNeeded, models, PresetProviders.THINKING_DEFAULT, PresetProviders.DIALECT_NONE, PresetProviders.PROTOCOL_OPENAI_CHAT);
         }
 
         public ResolvedProviderCredential(
@@ -969,7 +1002,20 @@ public class ConnectionService {
                 List<String> models,
                 String thinkingMode
         ) {
-            this(providerId, providerName, baseUrl, apiKey, noKeyNeeded, models, thinkingMode, PresetProviders.DIALECT_NONE);
+            this(providerId, providerName, baseUrl, apiKey, noKeyNeeded, models, thinkingMode, PresetProviders.DIALECT_NONE, PresetProviders.PROTOCOL_OPENAI_CHAT);
+        }
+
+        public ResolvedProviderCredential(
+                String providerId,
+                String providerName,
+                String baseUrl,
+                String apiKey,
+                boolean noKeyNeeded,
+                List<String> models,
+                String thinkingMode,
+                String thinkingDialect
+        ) {
+            this(providerId, providerName, baseUrl, apiKey, noKeyNeeded, models, thinkingMode, thinkingDialect, PresetProviders.PROTOCOL_OPENAI_CHAT);
         }
     }
 

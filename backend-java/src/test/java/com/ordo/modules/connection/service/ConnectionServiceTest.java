@@ -25,13 +25,15 @@ import static org.mockito.Mockito.when;
 class ConnectionServiceTest {
 
     private ConnectionRepository repository;
+    private CryptoService cryptoService;
+    private SsrfGuard ssrfGuard;
     private ConnectionService service;
 
     @BeforeEach
     void setUp() {
         repository = mock(ConnectionRepository.class);
-        CryptoService cryptoService = mock(CryptoService.class);
-        SsrfGuard ssrfGuard = mock(SsrfGuard.class);
+        cryptoService = mock(CryptoService.class);
+        ssrfGuard = mock(SsrfGuard.class);
         ProviderHttpClient providerHttpClient = mock(ProviderHttpClient.class);
         AiConcurrencyLockService lockService = mock(AiConcurrencyLockService.class);
         AiDailyBudgetService budgetService = mock(AiDailyBudgetService.class);
@@ -211,5 +213,75 @@ class ConnectionServiceTest {
         ));
         verify(repository, org.mockito.Mockito.times(2)).upsertProvider(eq(1L), captor.capture());
         assertThat(captor.getValue().thinkingDialect()).isEqualTo(PresetProviders.DIALECT_DASHSCOPE);
+    }
+
+    @Test
+    void saveProviderValidatesPersistsAndInfersApiProtocol() {
+        ConnectionRepository.ProviderRow existingCustom = new ConnectionRepository.ProviderRow(
+                "custom-codex", "Codex Relay", true, false,
+                "https://relay.example.com/v1", "",
+                List.of("gpt-5-codex"), null,
+                "enc-key", "sk-12...34", "2026-04-01T00:00:00Z",
+                PresetProviders.THINKING_DEFAULT,
+                PresetProviders.DIALECT_NONE,
+                PresetProviders.PROTOCOL_OPENAI_CHAT
+        );
+        when(repository.getUserMeta(1L)).thenReturn(Map.of(
+                "active_provider_id", "custom-codex",
+                "active_model", "gpt-5-codex"
+        ));
+        when(repository.listUserProviders(1L)).thenReturn(List.of(existingCustom));
+
+        // Invalid apiProtocol rejected with 400
+        org.assertj.core.api.Assertions.assertThatThrownBy(() ->
+                service.saveProvider(1L, Map.of(
+                        "id", "custom-codex",
+                        "baseUrl", "https://relay.example.com/v1",
+                        "syncModels", false,
+                        "apiProtocol", "invalid_protocol"
+                ))
+        ).isInstanceOf(com.ordo.common.ApiException.class);
+
+        // Explicit openai_responses persisted cleanly
+        service.saveProvider(1L, Map.of(
+                "id", "custom-codex",
+                "baseUrl", "https://relay.example.com/v1",
+                "syncModels", false,
+                "apiProtocol", PresetProviders.PROTOCOL_OPENAI_RESPONSES
+        ));
+        ArgumentCaptor<ConnectionRepository.ProviderRow> captor = ArgumentCaptor.forClass(ConnectionRepository.ProviderRow.class);
+        verify(repository).upsertProvider(eq(1L), captor.capture());
+        assertThat(captor.getValue().apiProtocol()).isEqualTo(PresetProviders.PROTOCOL_OPENAI_RESPONSES);
+
+        // Pasting /responses URL without explicit apiProtocol strips suffix and auto-infers openai_responses
+        when(ssrfGuard.normalizeAndValidateBaseUrl("https://relay.example.com/v1/responses/", true))
+                .thenReturn("https://relay.example.com/v1");
+        service.saveProvider(1L, Map.of(
+                "id", "custom-codex",
+                "baseUrl", "https://relay.example.com/v1/responses/",
+                "syncModels", false
+        ));
+        verify(repository, org.mockito.Mockito.times(2)).upsertProvider(eq(1L), captor.capture());
+        assertThat(captor.getValue().baseUrl()).isEqualTo("https://relay.example.com/v1");
+        assertThat(captor.getValue().apiProtocol()).isEqualTo(PresetProviders.PROTOCOL_OPENAI_RESPONSES);
+
+        // Active LLM config and provider credential carry apiProtocol
+        ConnectionRepository.ProviderRow savedResponses = new ConnectionRepository.ProviderRow(
+                "custom-codex", "Codex Relay", true, false,
+                "https://relay.example.com/v1", "",
+                List.of("gpt-5-codex"), null,
+                "enc-key", "sk-12...34", "2026-04-01T00:00:00Z",
+                PresetProviders.THINKING_DEFAULT,
+                PresetProviders.DIALECT_NONE,
+                PresetProviders.PROTOCOL_OPENAI_RESPONSES
+        );
+        when(repository.listUserProviders(1L)).thenReturn(List.of(savedResponses));
+        when(cryptoService.decryptSecret("enc-key", 1L, "custom-codex")).thenReturn("sk-plain");
+
+        ConnectionService.ResolvedLlmConfig resolved = service.resolveActiveLlmConfig(1L);
+        assertThat(resolved.apiProtocol()).isEqualTo(PresetProviders.PROTOCOL_OPENAI_RESPONSES);
+        ConnectionService.ResolvedProviderCredential cred = service.resolveProviderCredential(1L, "custom-codex");
+        assertThat(cred).isNotNull();
+        assertThat(cred.apiProtocol()).isEqualTo(PresetProviders.PROTOCOL_OPENAI_RESPONSES);
     }
 }

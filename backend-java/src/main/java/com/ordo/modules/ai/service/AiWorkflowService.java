@@ -392,6 +392,7 @@ public class AiWorkflowService {
             llmConfig.put("checkBalance", "DeepSeek".equals(active.providerId()));
             llmConfig.put("thinkingMode", active.thinkingMode() != null ? active.thinkingMode() : "default");
             llmConfig.put("thinkingDialect", active.thinkingDialect() != null ? active.thinkingDialect() : "none");
+            llmConfig.put("apiProtocol", active.apiProtocol() != null ? active.apiProtocol() : "openai_chat");
 
             Map<String, Object> response = runner.apply(llmConfig, traceId);
             List<Map<String, Object>> usageRecords = extractUsageRecords(response);

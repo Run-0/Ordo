@@ -15,6 +15,8 @@ class SsrfGuardTest {
     void allowsAndNormalizesValidPublicHttpsUrls() {
         assertThat(guard.normalizeAndValidateBaseUrl("https://api.deepseek.com/chat/completions/", false))
                 .isEqualTo("https://api.deepseek.com");
+        assertThat(guard.normalizeAndValidateBaseUrl("https://relay.example.com/v1/responses/", false))
+                .isEqualTo("https://relay.example.com/v1");
         assertThat(guard.normalizeAndValidateBaseUrl("https://dashscope.aliyuncs.com/compatible-mode/v1/", false))
                 .isEqualTo("https://dashscope.aliyuncs.com/compatible-mode/v1");
     }

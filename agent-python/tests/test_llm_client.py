@@ -512,3 +512,284 @@ async def test_video_scene_code_request_byte_cap_is_32kb_only_for_scene_code():
         await client.chat_stream([{"role": "user", "content": huge_payload}], task_label="video_scene_code_try1")
     assert str(MAX_VIDEO_CODE_REQUEST_BYTES) in exc_huge.value.message
     assert calls == 3
+
+
+@pytest.mark.asyncio
+async def test_responses_api_sse_payload_usage_vlm_and_json_fallback():
+    assert (
+        normalize_and_validate_base_url("https://relay.example.com/v1/responses/", allow_local_http=False)
+        == "https://relay.example.com/v1"
+    )
+
+    seen_requests: list[tuple[str, dict]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content.decode("utf-8"))
+        seen_requests.append((request.url.path, body))
+
+        if body.get("model") == "json-fallback-model":
+            return httpx.Response(
+                200,
+                json={
+                    "status": "completed",
+                    "output": [
+                        {
+                            "type": "message",
+                            "role": "assistant",
+                            "content": [{"type": "output_text", "text": '{"ok":true}'}],
+                        }
+                    ],
+                    "usage": {"input_tokens": 120, "output_tokens": 30, "total_tokens": 150},
+                },
+            )
+
+        if body.get("model") == "trunc-responses":
+            sse = (
+                'event: response.output_text.delta\n'
+                'data: {"type":"response.output_text.delta","delta":"partial"}\n\n'
+                'event: response.incomplete\n'
+                'data: {"type":"response.incomplete","response":{"status":"incomplete",'
+                '"incomplete_details":{"reason":"max_output_tokens"},'
+                '"usage":{"input_tokens":200,"output_tokens":1600,"total_tokens":1800,'
+                '"output_tokens_details":{"reasoning_tokens":1550}}}}\n\n'
+            )
+            return httpx.Response(200, text=sse, headers={"content-type": "text/event-stream"})
+
+        if body.get("model") == "fail-responses":
+            sse = (
+                'event: response.failed\n'
+                'data: {"type":"response.failed","response":{"status":"failed",'
+                '"error":{"message":"upstream quota exceeded"}}}\n\n'
+            )
+            return httpx.Response(200, text=sse, headers={"content-type": "text/event-stream"})
+
+        sse = (
+            'event: response.output_text.delta\n'
+            'data: {"type":"response.output_text.delta","delta":"{\\"answer\\":"}\n\n'
+            'event: response.output_text.delta\n'
+            'data: {"type":"response.output_text.delta","delta":"42}"}\n\n'
+            'event: response.completed\n'
+            'data: {"type":"response.completed","response":{"status":"completed",'
+            '"usage":{"input_tokens":300,"output_tokens":80,"total_tokens":380,'
+            '"input_tokens_details":{"cached_tokens":100},'
+            '"output_tokens_details":{"reasoning_tokens":20}}}}\n\n'
+        )
+        return httpx.Response(200, text=sse, headers={"content-type": "text/event-stream"})
+
+    # 1) Codex / GPT-5 video task: SSE transport, store=False, instructions extracted, no max_output_tokens, no temperature
+    codex_client = AsyncLlmClient(
+        LlmConfig(
+            provider_id="custom-codex",
+            provider_name="Codex Relay",
+            base_url="https://relay.example.com/v1/responses",
+            model="gpt-5-codex",
+            api_key="sk-test",
+            check_balance=False,
+            api_protocol="openai_responses",
+            thinking_mode="off",
+        ),
+        transport=httpx.MockTransport(handler),
+    )
+    res_video = await codex_client.chat(
+        [
+            {"role": "system", "content": "You are a storyboard director."},
+            {"role": "user", "content": "Plan 3 shots."},
+        ],
+        task_label="video_concepts",
+        temperature=0.9,
+    )
+    assert res_video.content == '{"answer":42}'
+    assert res_video.usage == {"prompt_tokens": 300, "completion_tokens": 80, "total_tokens": 380}
+    path0, body0 = seen_requests[-1]
+    assert path0 == "/v1/responses"
+    assert body0["stream"] is True
+    assert body0["store"] is False
+    assert body0["instructions"] == "You are a storyboard director."
+    assert body0["input"] == [{"role": "user", "content": [{"type": "input_text", "text": "Plan 3 shots."}]}]
+    assert "max_output_tokens" not in body0
+    assert "temperature" not in body0
+    assert body0["reasoning"] == {"effort": "low"}
+
+    # 2) Non-video JSON workflow via chat_stream: enforces max_output_tokens <= 1600, maps response_format -> text.format, emits deltas
+    streamed: list[str] = []
+    text_client = AsyncLlmClient(
+        LlmConfig(
+            provider_id="OpenAI",
+            provider_name="OpenAI",
+            base_url="https://relay.example.com/v1",
+            model="gpt-4o-mini",
+            api_key="sk-test",
+            check_balance=False,
+            api_protocol="openai_responses",
+            thinking_mode="default",
+        ),
+        transport=httpx.MockTransport(handler),
+    )
+    res_stream = await text_client.chat_stream(
+        [{"role": "user", "content": "Return JSON"}],
+        response_format={"type": "json_object"},
+        task_label="draft",
+        on_delta=lambda piece, _full: streamed.append(piece),
+    )
+    assert streamed == ['{"answer":', "42}"]
+    assert res_stream.content == '{"answer":42}'
+    assert res_stream.ttft_ms is not None and res_stream.ttft_ms >= 1
+    _, body1 = seen_requests[-1]
+    assert body1["max_output_tokens"] == MAX_OUTPUT_TOKENS
+    assert body1["text"] == {"format": {"type": "json_object"}}
+    assert "reasoning" not in body1
+
+    # 3) Non-video temperature passed on standard non-reasoning model + VLM image_url converted to input_image
+    vlm_client = AsyncLlmClient(
+        LlmConfig(
+            provider_id="OpenAI",
+            provider_name="OpenAI",
+            base_url="https://relay.example.com/v1",
+            model="gpt-4o",
+            api_key="sk-test",
+            check_balance=False,
+            api_protocol="openai_responses",
+        ),
+        transport=httpx.MockTransport(handler),
+    )
+    fake_img = "data:image/jpeg;base64," + ("A" * 20_000)  # > 12_000 total bytes, text < 12_000
+    await vlm_client.chat(
+        [
+            {
+                "role": "user",
+                "content": [
+                    {"type": "text", "text": "Audit this frame"},
+                    {"type": "image_url", "image_url": {"url": fake_img, "detail": "high"}},
+                ],
+            }
+        ],
+        task_label="video_vlm_qc",
+        temperature=0.2,
+    )
+    _, body2 = seen_requests[-1]
+    assert body2["temperature"] == 0.2
+    assert body2["input"][0]["content"][1] == {"type": "input_image", "image_url": fake_img, "detail": "high"}
+
+    # 4) Plain application/json fallback when relay ignores stream=true
+    json_client = AsyncLlmClient(
+        LlmConfig(
+            provider_id="OpenAI",
+            provider_name="OpenAI",
+            base_url="https://relay.example.com/v1",
+            model="json-fallback-model",
+            api_key="sk-test",
+            check_balance=False,
+            api_protocol="openai_responses",
+        ),
+        transport=httpx.MockTransport(handler),
+    )
+    res_json = await json_client.chat([{"role": "user", "content": "hi"}], task_label="review")
+    assert res_json.content == '{"ok":true}'
+    assert res_json.usage == {"prompt_tokens": 120, "completion_tokens": 30, "total_tokens": 150}
+
+    # 5) Incomplete truncation surfaces reasoning exhaustion hint & records failure
+    trunc_client = AsyncLlmClient(
+        LlmConfig(
+            provider_id="OpenAI",
+            provider_name="OpenAI",
+            base_url="https://relay.example.com/v1",
+            model="trunc-responses",
+            api_key="sk-test",
+            check_balance=False,
+            api_protocol="openai_responses",
+        ),
+        transport=httpx.MockTransport(handler),
+    )
+    with pytest.raises(LlmError) as exc_trunc:
+        await trunc_client.chat([{"role": "user", "content": "hi"}], task_label="draft")
+    assert "finish_reason=length" in exc_trunc.value.message
+    assert "reasoning_tokens=1550" in exc_trunc.value.message
+    assert "深度思考耗尽了输出上限" in exc_trunc.value.message
+
+    # 6) response.failed raises LlmError with 0 auto-retry
+    fail_client = AsyncLlmClient(
+        LlmConfig(
+            provider_id="OpenAI",
+            provider_name="OpenAI",
+            base_url="https://relay.example.com/v1",
+            model="fail-responses",
+            api_key="sk-test",
+            check_balance=False,
+            api_protocol="openai_responses",
+        ),
+        transport=httpx.MockTransport(handler),
+    )
+    before_calls = len(seen_requests)
+    with pytest.raises(LlmError) as exc_fail:
+        await fail_client.chat([{"role": "user", "content": "hi"}], task_label="draft")
+    assert len(seen_requests) == before_calls + 1
+    assert "upstream quota exceeded" in exc_fail.value.message
+    assert "没有自动重试" in exc_fail.value.message
+
+
+@pytest.mark.asyncio
+async def test_chat_completions_400_mentions_responses_surfaces_protocol_hint():
+    attempts = 0
+
+    def relay_400(_request: httpx.Request) -> httpx.Response:
+        nonlocal attempts
+        attempts += 1
+        return httpx.Response(
+            400,
+            json={
+                "error": {
+                    "message": "本站已停用 /v1/chat/completions 接口，请改用 /v1/responses （Responses API）。"
+                }
+            },
+        )
+
+    client = AsyncLlmClient(
+        LlmConfig(
+            provider_id="custom-codex",
+            provider_name="Codex Relay",
+            base_url="https://relay.example.com/v1",
+            model="gpt-5-codex",
+            api_key="sk-test",
+            check_balance=False,
+            api_protocol="openai_chat",
+        ),
+        transport=httpx.MockTransport(relay_400),
+    )
+    with pytest.raises(LlmError) as exc:
+        await client.chat([{"role": "user", "content": "hello"}], task_label="video_concepts")
+    assert attempts == 1
+    assert "OpenAI Responses API" in exc.value.message
+    assert "设置 → AI 供应商" in exc.value.message
+    assert "没有自动重试" in exc.value.message
+
+
+@pytest.mark.asyncio
+async def test_unbounded_length_truncation_without_reasoning_surfaces_provider_cap_hint():
+    sse_body = (
+        'data: {"id":"cmpl-cap","choices":[{"index":0,"delta":{"content":"<!doctype html>"},"finish_reason":null}]}\n\n'
+        'data: {"id":"cmpl-cap","choices":[{"index":0,"delta":{},"finish_reason":"length"}],'
+        '"usage":{"prompt_tokens":1800,"completion_tokens":8192,"total_tokens":9992}}\n\n'
+        "data: [DONE]\n\n"
+    )
+
+    def stream_handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, content=sse_body.encode("utf-8"), headers={"content-type": "text/event-stream"})
+
+    client = AsyncLlmClient(
+        LlmConfig(
+            provider_id="custom-bailian",
+            provider_name="Bailian",
+            base_url="https://maas.aliyuncs.com/compatible-mode/v1",
+            model="deepseek-v4.1-flash-1017",
+            api_key="sk-test",
+            check_balance=False,
+        ),
+        transport=httpx.MockTransport(stream_handler),
+    )
+    with pytest.raises(LlmError) as exc:
+        await client.chat_stream([{"role": "user", "content": "hi"}], task_label="video_scene_code_try1")
+    assert "finish_reason=length" in exc.value.message
+    assert "completion_tokens=8192" in exc.value.message
+    assert "max_tokens=unbounded" in exc.value.message
+    assert "已触达当前模型或中转站自身的单次输出上限" in exc.value.message
+    assert "深度思考耗尽" not in exc.value.message

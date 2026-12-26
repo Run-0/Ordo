@@ -197,6 +197,52 @@ public class VideoPlanningService {
     }
 
     @SuppressWarnings("unchecked")
+    private Map<String, Object> buildCurrentConceptPlan(
+            Object rawCurrentPlan,
+            Map<String, Object> existingFactBundle,
+            List<Map<String, Object>> existingMetaphors
+    ) {
+        Map<String, Object> rawMap = rawCurrentPlan instanceof Map<?, ?> m
+                ? (Map<String, Object>) m
+                : Map.of();
+        List<Map<String, Object>> sourceCards = extractMapList(rawMap.get("conceptMetaphors"));
+        if (sourceCards.isEmpty()) {
+            sourceCards = existingMetaphors;
+        }
+        List<Map<String, Object>> cleanedCards = new ArrayList<>();
+        for (Map<String, Object> item : sourceCards) {
+            if (cleanedCards.size() >= MAX_SCENE_COUNT) break;
+            String concept = truncateText(stringVal(item.get("concept")), 40);
+            String everyday = truncateText(stringVal(item.get("everydayMetaphor")), 60);
+            if (concept.isBlank() && everyday.isBlank()) continue;
+            Map<String, Object> card = new LinkedHashMap<>();
+            card.put("concept", concept);
+            String vm = stringVal(item.get("visualMode")).trim();
+            if (!vm.isBlank()) card.put("visualMode", vm);
+            card.put("everydayMetaphor", everyday);
+            card.put("visualAnchor", truncateText(stringVal(item.get("visualAnchor")), 100));
+            card.put("whyItClicks", truncateText(stringVal(item.get("whyItClicks")), 120));
+            card.put("locked", Boolean.TRUE.equals(item.get("locked")));
+            cleanedCards.add(card);
+        }
+        if (cleanedCards.isEmpty()) return Map.of();
+
+        String thesis = truncateText(stringVal(rawMap.get("oneLineThesis")).trim(), 60);
+        if (thesis.isBlank()) thesis = truncateText(stringVal(existingFactBundle.get("oneLineThesis")).trim(), 60);
+        String aha = truncateText(stringVal(rawMap.get("ahaMoment")).trim(), 140);
+        if (aha.isBlank()) aha = truncateText(stringVal(existingFactBundle.get("ahaMoment")).trim(), 140);
+        String bible = truncateText(stringVal(rawMap.get("visualBible")).trim(), 300);
+        if (bible.isBlank()) bible = truncateText(stringVal(existingFactBundle.get("visualBible")).trim(), 300);
+
+        Map<String, Object> plan = new LinkedHashMap<>();
+        if (!thesis.isBlank()) plan.put("oneLineThesis", thesis);
+        if (!aha.isBlank()) plan.put("ahaMoment", aha);
+        if (!bible.isBlank()) plan.put("visualBible", bible);
+        plan.put("conceptMetaphors", cleanedCards);
+        return plan;
+    }
+
+    @SuppressWarnings("unchecked")
     public Map<String, Object> generateConcepts(long userId, String projectId, Map<String, Object> body) {
         Map<String, Object> project = repository.findProject(userId, projectId)
                 .orElseThrow(() -> ApiException.notFound("视频项目不存在。"));
@@ -219,10 +265,12 @@ public class VideoPlanningService {
         List<Map<String, Object>> existingMetaphors = extractMapList(project.get("conceptMetaphors"));
         List<Map<String, Object>> existingHistory = extractMapList(existingFactBundle.get("conceptHistory"));
 
-        String directionHint = body != null ? truncateText(stringVal(body.get("directionHint")).trim(), 300) : "";
-        if (directionHint.isBlank()) {
-            directionHint = truncateText(stringVal(existingFactBundle.get("directionHint")).trim(), 300);
-        }
+        String reqDirectionHint = body != null ? truncateText(stringVal(body.get("directionHint")).trim(), 300) : "";
+        boolean hasExistingPlan = !existingMetaphors.isEmpty();
+        boolean refineCurrentPlan = hasExistingPlan && !reqDirectionHint.isBlank();
+        String directionHint = !reqDirectionHint.isBlank()
+                ? reqDirectionHint
+                : truncateText(stringVal(existingFactBundle.get("directionHint")).trim(), 300);
         List<Map<String, Object>> lockedMetaphors = body != null ? extractMapList(body.get("lockedMetaphors")) : List.of();
         Set<String> lockedKeys = new LinkedHashSet<>();
         for (Map<String, Object> lm : lockedMetaphors) {
@@ -231,11 +279,16 @@ public class VideoPlanningService {
         }
 
         List<String> avoidMetaphors = new ArrayList<>();
-        appendAvoidMetaphors(avoidMetaphors, existingMetaphors, stringVal(existingFactBundle.get("visualBible")), lockedKeys);
-        for (int i = 0; i < existingHistory.size() && i < 3; i++) {
-            Map<String, Object> h = existingHistory.get(i);
-            appendAvoidMetaphors(avoidMetaphors, extractMapList(h.get("conceptMetaphors")), stringVal(h.get("visualBible")), lockedKeys);
+        if (!refineCurrentPlan) {
+            appendAvoidMetaphors(avoidMetaphors, existingMetaphors, stringVal(existingFactBundle.get("visualBible")), lockedKeys);
+            for (int i = 0; i < existingHistory.size() && i < 3; i++) {
+                Map<String, Object> h = existingHistory.get(i);
+                appendAvoidMetaphors(avoidMetaphors, extractMapList(h.get("conceptMetaphors")), stringVal(h.get("visualBible")), lockedKeys);
+            }
         }
+        Map<String, Object> currentPlan = refineCurrentPlan
+                ? buildCurrentConceptPlan(body != null ? body.get("currentPlan") : null, existingFactBundle, existingMetaphors)
+                : null;
         int currentConceptVer = existingFactBundle.get("conceptVersion") instanceof Number n
                 ? n.intValue()
                 : (existingMetaphors.isEmpty() ? 0 : 1);
@@ -262,6 +315,9 @@ public class VideoPlanningService {
         payload.put("worldPreset", effectiveConceptPreset);
         if (!directionHint.isBlank()) {
             payload.put("directionHint", directionHint);
+        }
+        if (currentPlan != null && !currentPlan.isEmpty()) {
+            payload.put("currentPlan", currentPlan);
         }
         if (!avoidMetaphors.isEmpty()) {
             payload.put("avoidMetaphors", avoidMetaphors.size() > 16 ? avoidMetaphors.subList(0, 16) : avoidMetaphors);
@@ -319,8 +375,8 @@ public class VideoPlanningService {
             }
         }
         factBundle.put("conceptVersion", maxHistVer + 1);
-        if (!directionHint.isBlank()) {
-            factBundle.put("lastDirectionHint", directionHint);
+        if (!reqDirectionHint.isBlank()) {
+            factBundle.put("lastDirectionHint", reqDirectionHint);
         }
         if (!nextConceptHistory.isEmpty()) {
             factBundle.put("conceptHistory", nextConceptHistory);
@@ -463,9 +519,12 @@ public class VideoPlanningService {
                 ? new LinkedHashMap<>((Map<String, Object>) fb)
                 : new LinkedHashMap<>();
         String existingBible = stringVal(existingFactBundle.get("visualBible"));
-        String existingHint = truncateText(stringVal(existingFactBundle.get("directionHint")).trim(), 300);
+        String initialHint = truncateText(stringVal(existingFactBundle.get("directionHint")).trim(), 300);
+        String lastAppliedHint = truncateText(stringVal(existingFactBundle.get("lastDirectionHint")).trim(), 300);
         String reqHint = body != null ? truncateText(stringVal(body.get("directionHint")).trim(), 300) : "";
-        String effectiveHint = !reqHint.isBlank() ? reqHint : existingHint;
+        String effectiveHint = !reqHint.isBlank()
+                ? reqHint
+                : (!lastAppliedHint.isBlank() ? lastAppliedHint : initialHint);
 
         String contentTrack = resolveContentTrack(body, project);
         String visualMode = resolveVisualMode(body, project);
@@ -532,8 +591,13 @@ public class VideoPlanningService {
         factBundle.put("contentTrack", contentTrack);
         factBundle.put("visualMode", visualMode);
         factBundle.put("targetDurationSec", targetDurationSec);
-        if (!effectiveHint.isBlank()) {
+        if (!initialHint.isBlank()) {
+            factBundle.put("directionHint", initialHint);
+        } else if (!effectiveHint.isBlank()) {
             factBundle.put("directionHint", effectiveHint);
+        }
+        if (!reqHint.isBlank()) {
+            factBundle.put("lastDirectionHint", reqHint);
         }
         String visualBible = stringVal(res.get("visualBible"));
         if (!visualBible.isBlank()) {

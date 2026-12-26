@@ -32,6 +32,7 @@ class StoryboardState(TypedDict, total=False):
     concept_metaphors: list[dict[str, Any]]
     skip_concepts: bool
     direction_hint: str
+    current_plan: dict[str, Any] | None
     avoid_metaphors: list[str]
     locked_metaphors: list[dict[str, Any]]
     regenerate_attempt: int
@@ -489,11 +490,50 @@ def validate_cinema_storyboard(segments: list[dict[str, Any]]) -> list[str]:
 
 
 _CONCEPT_CREATIVE_LENSES: tuple[tuple[str, str], ...] = (
-    ("单笔经济账与瀑布拆解流", "优先拆解单价构成、固定/变动成本、盈亏平衡点与净利留存，用大数字滚动和横向成本拆解条把账算明白"),
-    ("双模型对照与效率差流", "把传统方案与新模式并排摆上双栏 KPI 对比卡，突出面积、人效、毛利或延迟的数量级差异"),
-    ("趋势拐点与规模复利流", "用双折线趋势图或柱状排行揭示临界点、复购率、规模效应与边际成本曲线拐点"),
-    ("结构化结论与极简清单流", "提炼 3–4 条可记忆的核心判断，用 Apple 发布会级大字动效与编号要点卡片利落收束"),
+    ("反常识实验推演流", "从违背直觉的现场异象切入，通过动态物理模拟或对照实验层层剥开底层机制"),
+    ("微观因果放大流", "把看不见的微小触发点放大成连锁反应，让观众亲眼看见细微变化如何跨过临界点"),
+    ("时空对比与演进流", "拉开时间或空间尺度做前后对照，用运动轨迹、波形或状态迁移揭示变化本质"),
+    ("视角翻转与本质收束流", "先呈现大众习以为常的表象，再切换高维视角完成认知反转与克制而有余韵的收尾"),
 )
+
+
+def _normalize_current_plan(raw_plan: dict[str, Any] | None) -> dict[str, Any] | None:
+    if not isinstance(raw_plan, dict):
+        return None
+    raw_cards = raw_plan.get("conceptMetaphors")
+    cards: list[dict[str, Any]] = []
+    if isinstance(raw_cards, list):
+        for item in raw_cards[:MAX_SCENES]:
+            if not isinstance(item, dict):
+                continue
+            concept = str(item.get("concept") or "").strip()[:40]
+            everyday = str(item.get("everydayMetaphor") or "").strip()[:60]
+            if not concept and not everyday:
+                continue
+            entry: dict[str, Any] = {
+                "concept": concept,
+                "everydayMetaphor": everyday,
+                "visualAnchor": str(item.get("visualAnchor") or "").strip()[:100],
+                "whyItClicks": str(item.get("whyItClicks") or "").strip()[:120],
+                "locked": bool(item.get("locked")),
+            }
+            vmode = str(item.get("visualMode") or "").strip().lower()
+            if vmode in CONCRETE_VISUAL_MODES:
+                entry["visualMode"] = vmode
+            cards.append(entry)
+    if not cards:
+        return None
+    out: dict[str, Any] = {"conceptMetaphors": cards}
+    thesis = str(raw_plan.get("oneLineThesis") or "").strip()[:60]
+    aha = str(raw_plan.get("ahaMoment") or "").strip()[:140]
+    bible = str(raw_plan.get("visualBible") or "").strip()[:300]
+    if thesis:
+        out["oneLineThesis"] = thesis
+    if aha:
+        out["ahaMoment"] = aha
+    if bible:
+        out["visualBible"] = bible
+    return out
 
 
 def _normalize_locked_metaphors(raw_locked: list[dict[str, Any]] | None) -> list[dict[str, Any]]:
@@ -892,10 +932,12 @@ def _run_layer1a_concepts(state: StoryboardState) -> StoryboardState:
     style_name = str(state.get("style_name") or "").strip()
     explicit_preset = str(state.get("world_preset") or "").strip().lower()
     direction_hint = str(state.get("direction_hint") or "").strip()[:300]
+    current_plan = _normalize_current_plan(state.get("current_plan"))
     avoid_metaphors = [str(x).strip()[:160] for x in (state.get("avoid_metaphors") or []) if str(x or "").strip()][:16]
     locked_metaphors = _normalize_locked_metaphors(state.get("locked_metaphors"))
     regenerate_attempt = max(0, int(state.get("regenerate_attempt") or 0))
-    is_regenerate = regenerate_attempt >= 1 or bool(avoid_metaphors) or bool(direction_hint) or bool(locked_metaphors)
+    is_refining_current = bool(current_plan and direction_hint)
+    is_regenerate = regenerate_attempt >= 1 or bool(avoid_metaphors) or bool(direction_hint) or bool(locked_metaphors) or is_refining_current
     llm_config = state.get("llm_config")
     usage_records = list(state.get("usage_records") or [])
 
@@ -936,12 +978,21 @@ def _run_layer1a_concepts(state: StoryboardState) -> StoryboardState:
 
     regen_rules = ""
     creative_lens_block = ""
-    if is_regenerate:
-        lens_name, lens_desc = _CONCEPT_CREATIVE_LENSES[(max(1, regenerate_attempt) - 1) % len(_CONCEPT_CREATIVE_LENSES)]
-        creative_lens_block = f"本轮强制策划视角（第 {max(1, regenerate_attempt)} 次重规划）：【{lens_name}】——{lens_desc}。"
+    if is_refining_current:
+        regen_rules = (
+            "\n\n【按用户想法改写主线规则】\n"
+            "- 用户希望在当前方案（`currentPlan`）的基础上，按照 `directionHint` 调整整条视频的主线走向与段落拆解。\n"
+            "- `directionHint` 是最高优先级指令：请保留或顺势微调与新方向契合的前半段/核心机制，并按新方向自然重排转折、铺垫与结尾升华（允许在目标时长范围内增减段数）。\n"
+            "- 同步更新 `oneLineThesis`、`ahaMoment` 与 `visualBible`，确保全片基调与新结局衔接顺畅、不割裂。\n"
+            "- 若提供了 `lockedMetaphors`，必须原样保留这些已锁定卡片，并围绕它们衔接和重写未锁定段落。"
+        )
+    elif is_regenerate:
+        if not direction_hint:
+            lens_name, lens_desc = _CONCEPT_CREATIVE_LENSES[(max(1, regenerate_attempt) - 1) % len(_CONCEPT_CREATIVE_LENSES)]
+            creative_lens_block = f"本轮策划视角（第 {max(1, regenerate_attempt)} 次换切角）：【{lens_name}】——{lens_desc}。"
         regen_rules = (
             "\n\n【重新规划防重复铁律】\n"
-            "- 用户正在点击「重新规划」寻找全新的论点拆解与图表组合。\n"
+            "- 用户正在点击「重新规划」寻找全新的论点拆解与视觉结构。\n"
             "- 严禁复述 `avoidMetaphors` 里已否决的结构或文案，请换一个更锐利的分析切角。\n"
             "- 若提供了 `directionHint`，必须将其视为最高优先级规划方向。\n"
             "- 若提供了 `lockedMetaphors`，必须原样保留这些已锁定卡片，并围绕它们补全其余未锁定模块。"
@@ -1021,6 +1072,8 @@ def _run_layer1a_concepts(state: StoryboardState) -> StoryboardState:
         user_payload["creativeLens"] = creative_lens_block
     if direction_hint:
         user_payload["directionHint"] = direction_hint
+    if current_plan:
+        user_payload["currentPlan"] = current_plan
     if avoid_metaphors:
         user_payload["avoidMetaphors"] = avoid_metaphors
     if locked_metaphors:
@@ -1035,7 +1088,7 @@ def _run_layer1a_concepts(state: StoryboardState) -> StoryboardState:
             client.chat(
                 concepts_msgs,
                 task_label="video_concepts",
-                temperature=0.9 if is_regenerate else None,
+                temperature=0.75 if is_refining_current else (0.9 if is_regenerate else None),
             )
         )
     except WorkflowError as exc:
@@ -1344,8 +1397,9 @@ def _build_storyboard_graph(rag_retriever: RagRetrieverFn | None = None):
             "- evidenceIds (字符串数组), citation (出处或『行业测算示意』)\n\n"
             "硬性自查：\n"
             "1. 每段只突出 1 个核心图表/对比模块，保留大留白呼吸感，绝不堆满小字。\n"
-            "2. 禁止规划手绘人物、人脸、手掌或复杂写实物体。\n"
-            "3. 仅输出合法 JSON，不要任何解释文字；JSON 字符串值内部严禁使用英文双引号 \"，如需引用请统一用中文「」，严禁尾逗号。"
+            "2. 若输入中提供了 directionHint，全片旁白立意、转折铺垫与结尾升华必须严格呼应该方向。\n"
+            "3. 禁止规划手绘人物、人脸、手掌或复杂写实物体。\n"
+            "4. 仅输出合法 JSON，不要任何解释文字；JSON 字符串值内部严禁使用英文双引号 \"，如需引用请统一用中文「」，严禁尾逗号。"
         )
         user_payload = {
             "topic": state.get("topic"),
@@ -1551,6 +1605,7 @@ def run_concepts_pipeline(
     style_name: str = "",
     world_preset: str = "",
     direction_hint: str = "",
+    current_plan: dict[str, Any] | None = None,
     avoid_metaphors: list[str] | None = None,
     locked_metaphors: list[dict[str, Any]] | None = None,
     regenerate_attempt: int = 0,
@@ -1570,6 +1625,7 @@ def run_concepts_pipeline(
         "style_name": style_name,
         "world_preset": world_preset,
         "direction_hint": direction_hint,
+        "current_plan": current_plan,
         "avoid_metaphors": list(avoid_metaphors or []),
         "locked_metaphors": list(locked_metaphors or []),
         "regenerate_attempt": max(0, int(regenerate_attempt or 0)),

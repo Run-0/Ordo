@@ -32,6 +32,7 @@ class LlmConfigPayload(BaseModel):
     checkBalance: bool = True
     thinkingMode: str = "default"
     thinkingDialect: str = "none"
+    apiProtocol: str = "openai_chat"
 
 
 class PlanWorkflowRequest(BaseModel):
@@ -112,6 +113,7 @@ def _make_client(cfg: LlmConfigPayload, request: Request) -> AsyncLlmClient:
             check_balance=cfg.checkBalance,
             thinking_mode=(cfg.thinkingMode or "default").strip(),
             thinking_dialect=(cfg.thinkingDialect or "none").strip(),
+            api_protocol=(cfg.apiProtocol or "openai_chat").strip(),
         ),
         trace_id=trace_id,
     )

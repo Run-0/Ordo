@@ -530,6 +530,7 @@ public class VideoExecutionSupport {
         cfg.put("checkBalance", "DeepSeek".equals(cred.providerId()));
         cfg.put("thinkingMode", cred.thinkingMode() != null ? cred.thinkingMode() : "default");
         cfg.put("thinkingDialect", cred.thinkingDialect() != null ? cred.thinkingDialect() : "none");
+        cfg.put("apiProtocol", cred.apiProtocol() != null ? cred.apiProtocol() : "openai_chat");
         return cfg;
     }
 
@@ -544,6 +545,7 @@ public class VideoExecutionSupport {
         cfg.put("checkBalance", "DeepSeek".equals(active.providerId()));
         cfg.put("thinkingMode", active.thinkingMode() != null ? active.thinkingMode() : "default");
         cfg.put("thinkingDialect", active.thinkingDialect() != null ? active.thinkingDialect() : "none");
+        cfg.put("apiProtocol", active.apiProtocol() != null ? active.apiProtocol() : "openai_chat");
         return cfg;
     }
 

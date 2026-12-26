@@ -1587,6 +1587,170 @@ def test_concepts_regenerate_avoids_previous_honors_preset_and_preserves_locked_
     assert any(m["everydayMetaphor"] == "黄铜共振音叉" for m in res["conceptMetaphors"])
 
 
+def test_concepts_refine_current_plan_skips_creative_lens_and_storyboard_honors_direction_hint(monkeypatch):
+    import json
+    from app.llm.client import LlmChatResult, LlmConfig
+    from app.video.workflows.storyboard_graph import run_concepts_pipeline, run_storyboard_pipeline
+
+    captured: list[dict] = []
+
+    async def fake_chat(self, messages, *, response_format=None, task_label="AI", max_output_tokens=None, temperature=None):
+        captured.append({"task": task_label, "sys": messages[0]["content"], "user": messages[1]["content"], "temperature": temperature})
+        if task_label.startswith("video_storyboard"):
+            return LlmChatResult(
+                content=(
+                    '{"segments":[{"segmentOrder":1,"title":"幽灵刹车波","visualMode":"simulation_stage","durationSec":16.0,'
+                    '"visualStage":"俯视公路十几辆小车依次亮红灯形成逆向刹车波",'
+                    '"subtitles":[{"startSec":0.2,"endSec":4.5,"text":"前方没有事故却突然堵死","mode":"bottom","drawMode":"metric_hero","subject":"车流波","verb":"红灯扩散","camera":"推近","sfxHint":"riser"},'
+                    '{"startSec":5.0,"endSec":9.5,"text":"一脚微刹被后车不断放大","mode":"bottom","drawMode":"metric_hero","subject":"刹车波","verb":"波峰放大","camera":"定格","sfxHint":"reveal"},'
+                    '{"startSec":10.2,"endSec":14.2,"text":"人与人的情绪隔阂同样如此","mode":"center_blank","drawMode":"key_points","subject":"心跳波","verb":"共振收束","camera":"定格","sfxHint":"whoosh"}],'
+                    '"evidenceIds":[],"citation":"公开通识"}]}'
+                ),
+                finish_reason="stop",
+                usage={"prompt_tokens": 90, "completion_tokens": 90, "total_tokens": 180},
+                estimated_cny=0.001,
+                request_id="req-sb-dir",
+                provider="OpenAI",
+                model="gpt-4o-mini",
+                latency_ms=10,
+            )
+        return LlmChatResult(
+            content=(
+                '{"worldPreset":"nocturne","oneLineThesis":"幽灵堵车映射人际情绪放大",'
+                '"ahaMoment":"沉默和微刹一样会在链条里不断放大","visualBible":"深色公路过渡到双向情绪波",'
+                '"conceptMetaphors":[{"concept":"幽灵堵车","visualMode":"simulation_stage","everydayMetaphor":"俯视公路刹车波","visualAnchor":"15辆小车红尾灯","whyItClicks":"直观看到无事故堵车"},'
+                '{"concept":"情感升华","visualMode":"kinetic_typo","everydayMetaphor":"情绪延迟与隔阂放大","visualAnchor":"两道逐渐错拍的波形","whyItClicks":"把交通机制映射到亲密关系"}]}'
+            ),
+            finish_reason="stop",
+            usage={"prompt_tokens": 80, "completion_tokens": 70, "total_tokens": 150},
+            estimated_cny=0.001,
+            request_id="req-c-refine",
+            provider="OpenAI",
+            model="gpt-4o-mini",
+            latency_ms=10,
+        )
+
+    monkeypatch.setattr("app.llm.client.AsyncLlmClient.chat", fake_chat)
+    cfg = LlmConfig(
+        provider_id="OpenAI",
+        provider_name="Mock",
+        base_url="https://api.example.com/v1",
+        model="gpt-4o-mini",
+        api_key="sk-test",
+        check_balance=False,
+    )
+
+    # 1. Refining current plan with direction_hint: includes currentPlan, skips creativeLens & avoidMetaphors
+    hint = "最后通过没有车祸为什么能堵车这个观点上升到人与人之间的情感问题上进行升华"
+    run_concepts_pipeline(
+        topic="前面明明没有出车祸为什么还会堵车",
+        knowledge_mode="NONE",
+        direction_hint=hint,
+        current_plan={
+            "oneLineThesis": "堵车不一定需要事故",
+            "visualBible": "深色高对比公路舞台",
+            "conceptMetaphors": [
+                {"concept": "幽灵堵车", "visualMode": "simulation_stage", "everydayMetaphor": "俯视公路刹车波", "visualAnchor": "15辆小车"}
+            ],
+        },
+        regenerate_attempt=1,
+        llm_config=cfg,
+    )
+    user1 = json.loads(captured[0]["user"])
+    assert "按用户想法改写主线规则" in captured[0]["sys"]
+    assert user1["directionHint"] == hint
+    assert "currentPlan" in user1
+    assert "creativeLens" not in user1
+    assert "avoidMetaphors" not in user1
+    assert captured[0]["temperature"] == 0.75
+
+    # 2. Fresh replan with empty direction_hint: injects topic-agnostic non-business creativeLens
+    run_concepts_pipeline(
+        topic="前面明明没有出车祸为什么还会堵车",
+        knowledge_mode="NONE",
+        avoid_metaphors=["俯视公路刹车波"],
+        regenerate_attempt=1,
+        llm_config=cfg,
+    )
+    user2 = json.loads(captured[1]["user"])
+    assert "creativeLens" in user2
+    assert "单笔经济账" not in user2["creativeLens"]
+    assert "盈亏平衡" not in user2["creativeLens"]
+    assert "KPI" not in user2["creativeLens"]
+    assert captured[1]["temperature"] == 0.9
+
+    # 3. Storyboard generation receives directionHint and instructs honoring it
+    run_storyboard_pipeline(
+        topic="前面明明没有出车祸为什么还会堵车",
+        knowledge_mode="NONE",
+        direction_hint=hint,
+        concept_metaphors=[
+            {"concept": "情感升华", "visualMode": "simulation_stage", "everydayMetaphor": "情绪延迟放大", "visualAnchor": "双向脉冲波"}
+        ],
+        scene_count=1,
+        llm_config=cfg,
+    )
+    user3 = json.loads(captured[2]["user"])
+    assert user3["directionHint"] == hint
+    assert "directionHint" in captured[2]["sys"]
+
+
+def test_geometry_proof_scene_code_prompt_enforces_shared_backdrop_and_concise_budget(monkeypatch):
+    from app.llm.client import LlmChatResult, LlmConfig
+    from app.video.workflows.scene_code_graph import generate_scene_code_with_qc
+
+    captured_sys: list[str] = []
+
+    async def fake_chat_stream(self, messages, *, on_delta=None, task_label="AI", max_output_tokens=None, temperature=None):
+        captured_sys.append(messages[0]["content"])
+        return LlmChatResult(
+            content=(
+                "```html\n<!doctype html><html lang='zh-CN'><head><meta charset='UTF-8'/></head><body>"
+                "<!-- @ordo-backdrop-start --><div id='ordo-backdrop'><svg viewBox='0 0 1920 920'><path id='c' d='M100 700 L1600 200'/></svg></div>"
+                "<script>(() => { OrdoMotion.registerBackdrop((t,d,el) => {}); })();</script><!-- @ordo-backdrop-end -->"
+                "<!-- @ordo-cue-start:0 --><section data-ordo-cue='0' class='ordo-cue'><div>x</div></section>"
+                "<script>(() => { OrdoMotion.registerCue(0, (lt,cd,el) => {}); })();</script><!-- @ordo-cue-end:0 -->"
+                "</body></html>\n```"
+            ),
+            finish_reason="stop",
+            usage={"prompt_tokens": 120, "completion_tokens": 120, "total_tokens": 240},
+            estimated_cny=0.001,
+            request_id="req-geo-concise",
+            provider="OpenAI",
+            model="deepseek-v4.1-flash-1017",
+            latency_ms=10,
+        )
+
+    monkeypatch.setattr("app.llm.client.AsyncLlmClient.chat_stream", fake_chat_stream)
+    generate_scene_code_with_qc(
+        scene={
+            "sceneOrder": 2,
+            "keyword": "指数累积吞噬",
+            "visualMode": "geometry_proof",
+            "durationSec": 18.0,
+            "visualIntent": "深空网格坐标系与指数曲线",
+            "subtitles": [{"startSec": 0.3, "endSec": 4.0, "text": "理想中延迟停在零点七秒"}],
+        },
+        style_meta={"tone": "dark"},
+        visual_mode="geometry_proof",
+        max_retries=0,
+        llm_config=LlmConfig(
+            provider_id="custom-bailian",
+            provider_name="Bailian",
+            base_url="https://maas.aliyuncs.com/compatible-mode/v1",
+            model="deepseek-v4.1-flash-1017",
+            api_key="sk-test",
+            check_balance=False,
+        ),
+    )
+    assert len(captured_sys) == 1
+    sys_prompt = captured_sys[0]
+    assert "共享主舞台唯一化" in sys_prompt
+    assert "≤12KB" in sys_prompt
+    assert "复制粘贴 N 遍" in sys_prompt
+    assert "严禁把整张坐标系 SVG 在各分句里复制多遍" in sys_prompt
+
+
 def test_vlm_warn_severity_auto_passes_and_caps_top3_defects(monkeypatch, tmp_path):
     from app.llm.client import LlmChatResult, LlmConfig
     from app.video.workflows.scene_code_graph import _default_vlm_review

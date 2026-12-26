@@ -51,10 +51,11 @@ SHOT_RECIPES: tuple[dict[str, Any], ...] = (
             "或可拆分平移的几何面积块，配简洁数学符号/变量标签与动态参数读数。"
         ),
         "motion": (
-            "随 `t` / `localT` 用 `OrdoMotion.drawStroke` 绘制曲线，平滑插值斜率、拐点、切线或面积填充变化，"
-            "关键交点/拐点以弹簧缩放（`OrdoMotion.spring`）和引线标注定格。"
+            "坐标系网格、坐标轴、渐变 defs 与连续演进的函数曲线/面积填充统一只写 1 份放进 `OrdoMotion.registerBackdrop`（网格与刻度用 JS 循环生成），"
+            "随全局时间 `t` 用 `OrdoMotion.drawStroke` 与插值平滑推进斜率、拐点、切线或面积变化；"
+            "各分句块只放本句的轻量高亮引线、节点徽章或关键读数（`OrdoMotion.spring` 弹出），严禁把整张坐标系 SVG 在各分句里复制多遍。"
         ),
-        "anti_patterns": "严禁只放静态公式文字或大段文字框；每一个概念转折必须由坐标/图形的几何形变直接呈现。",
+        "anti_patterns": "严禁只放静态公式文字或大段文字框；严禁在多个 `@ordo-cue` 里重复复制整张坐标系 SVG 或手写几十行静态网格 `<line>`；每一个概念转折必须由坐标/图形的几何形变直接呈现。",
     },
     {
         "id": "editorial_infographic",
@@ -68,8 +69,8 @@ SHOT_RECIPES: tuple[dict[str, Any], ...] = (
             "用极细引线和 `var(--font-mono)` 大号数字直接指向图形节点或拐点。"
         ),
         "motion": (
-            "数字用 `OrdoMotion.countTo` 滚动落定，柱体/瀑布段按 `localT` 分阶段错峰伸展，"
-            "关键拐点或最大成本项用高亮色和脉冲光环突出，绝不一开始剧透全部数据。"
+            "主图表画布与坐标骨架放进 `OrdoMotion.registerBackdrop`（重复刻度/柱条用 JS 循环生成），数字用 `OrdoMotion.countTo` 滚动落定，柱体/瀑布段按时间分阶段错峰伸展；"
+            "各分句块只叠加当前讲解项的轻量高亮脉冲与极简结论引线，严禁把整张图表 SVG 在每个分句里复制多遍。"
         ),
         "anti_patterns": "严禁画 3–4 个高度占满屏、顶部两行字中间一大片空白的「空心文字大卡片」。",
     },
@@ -102,8 +103,8 @@ SHOT_RECIPES: tuple[dict[str, Any], ...] = (
             "每个关键节点带图标/徽章、年份大号等宽数字与极简事件标签，重要转折点向上下展开视觉呼出线。"
         ),
         "motion": (
-            "时间游标沿主轨平滑前进并点亮已过路径（`drawStroke`），配合 `OrdoMotion.camera` 沿时间轴横向轻缓跟拍，"
-            "每句字幕解锁对应里程碑节点并强调前后因果跳变。"
+            "横向主时间轴与节点轨道只写 1 份放进 `OrdoMotion.registerBackdrop`，时间游标沿主轨平滑前进并点亮已过路径（`drawStroke`），配合 `OrdoMotion.camera` 沿时间轴横向轻缓跟拍；"
+            "各分句块只叠放当前里程碑的轻量放大标牌或因果提示，严禁把整条时间轴 SVG 复制到每个分句。"
         ),
         "anti_patterns": "严禁把时间轴硬塞成 4 列竖长文字卡片；必须体现连续流动的时间方向感与节点递进。",
     },
@@ -119,8 +120,8 @@ SHOT_RECIPES: tuple[dict[str, Any], ...] = (
             "生成有机手绘抖动线条，围绕核心概念绘制连线关系、圈注与手写感精简关键词。"
         ),
         "motion": (
-            "随每句 `localT` 用 `OrdoMotion.drawStroke(pathEl, p)` 一笔一笔把图形与箭头画出来，"
-            "核心结论用 `OrdoMotion.highlightSweep(el, p)` 做出半透明荧光笔横向扫过效果。"
+            "整页白板共享画布放进 `OrdoMotion.registerBackdrop` 承载逐笔累积的板书线条（`OrdoMotion.drawStroke`），"
+            "各分句块只放本句新增的轻量荧光笔高亮（`OrdoMotion.highlightSweep`）或重点圈注，严禁在每个分句里重画整页白板。"
         ),
         "anti_patterns": "严禁画圆角毛玻璃卡片或后台仪表盘；所有图形必须具备真实逐笔绘制过程而非静态贴图。",
     },
