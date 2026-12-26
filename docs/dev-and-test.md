@@ -11,7 +11,7 @@
   - `gateway/` & `modules/ai/`、`modules/tts/`：通过 `X-Internal-Token` + `X-Trace-Id` 调用内网 Python 服务，完成锁获取、预算预扣与结算、SSE 零缓冲透传、落库前防脏写校验（`revision`/资料指纹）与异常时可靠释放锁。
 - **`agent-python/`（FastAPI / LangGraph / Python 3.12 · 智能体与检索引擎）**
   - `app/rag/`：Small-to-Big 父子块切分、可插拔 Embedding（默认本地 `fastembed` ONNX `bge-small-zh-v1.5` 512d）、`jieba` 预分词 + PG GIN/HNSW 双路召回与 RRF 融合、`evidence_gate.py` 证据门禁（强/弱/无分级与 422 早停）及读时补建索引。
-  - `app/llm/client.py`：统一 OpenAI 兼容模型客户端，强制执行 12000 字节（`video_vlm_qc` 仅允许额外携带单张拼图图像载荷，文本仍守 12000 字节；仅 `video_scene_code*` 为保留完整旧代码支持局部微调放宽至 `32_000` 字节）/ 非视频接口 `MAX_OUTPUT_TOKENS = 1_600`（`video_*` 视频引擎任务不传 `max_tokens` 上限，由每日预算、单用户并发锁与 0 自动重试保障费用安全）/ SSRF / 超时不自动重试护栏与用量上报。
+  - `app/llm/`：统一 OpenAI 兼容模型客户端包（`client.py` 薄门面 + `adapters/chat_completions.py` & `adapters/responses_api.py` 协议适配器 + `dialects.py` 思考方言 + `security.py` SSRF/余额校验 + `types.py` 契约），强制执行 12000 字节（`video_vlm_qc` 仅允许额外携带单张拼图图像载荷，文本仍守 12000 字节；视频规划/分镜放宽至 `24_000` 字节；仅 `video_scene_code*` 放宽至 `64_000` 字节）/ 非视频接口 `MAX_OUTPUT_TOKENS = 1_600`（`video_*` 视频引擎任务不传 `max_tokens` 上限，由每日预算、单用户并发锁与 0 自动重试保障费用安全）/ SSRF / 超时不自动重试护栏与用量上报。
   - `app/workflows/`：显式 LangGraph 状态图（`plan` / `review` / `diagnose` / 流式 `draft` / 流式 `refine`）与未闭合 JSON 增量提取；**不直接修改业务主表发布状态**。
   - `app/tts/`：`edge-tts` 语音列表与合成。
 - **`frontend/`（Vue 3 + Vite + Naive UI）**
@@ -23,6 +23,10 @@
 
 - **代码风格**：Java 遵循 Spring Boot 分层与标准 4 空格缩进；Python 遵循 PEP 8 与 Pydantic 类型校验；前端遵循 Vue 3 Composition API 与 2 空格缩进；清晰英文标识符、中文面向用户提示；注释写清原因与约束，不逐句翻译代码。
 - **修复与变更纪律**：修 Bug 先补可复现测试，不靠删测试、跳过断言或吞异常造全绿；修改接口字段或错误码时同步更新 Java/Python/前端消费方与测试。
+- **反“打补丁”与模块化棘轮红线**：
+  - **单文件行数上限（600 行棘轮）**：新建业务源码文件须控制在 `≤600` 行；既有超过 `600` 行的老文件执行只减不增原则，向其追加新能力前须先抽离独立子模块。
+  - **同类 Bug 二次重构红线**：同一模块或同类问题（如模型协议兼容、Prompt 输出跑偏、前端多状态串味）第二次出现时，禁止继续追加 `if/else` 分支或往长提示词里堆砌“严禁…”禁令，必须先定位结构根因（拆适配器、抽状态机/校验器或补离线回归集）。
+  - **提交前架构体检**：改动源码后运行 `node scripts/arch-check.mjs`（零费用、毫秒级），核查棘轮行数、前端 XSS 红线（`v-html`/`innerHTML`）与敏感文件误暂存。
 - **服务端白名单校验**：所有请求体、模型结构化输出 JSON、外部 URL 与文件上传均在服务端严格校验；绝不将用户输入或模型输出直接拼入 SQL、文件路径、Shell 命令或未校验的外网请求。
 - **报错必须可解释**：面向用户的错误提示须尽量说清「是否已保存、原稿是否安全保留、是否产生模型费用、下一步怎么处理」；服务端日志带 `traceId` 但绝不打印 API Key、密码、Cookie、邮箱验证码或大段私有正文。
 - **跨服务并发与防脏写**：
