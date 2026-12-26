@@ -1,0 +1,286 @@
+export const audioModeOptions = [
+  { label: '仅画面音效', value: 'cinema_sfx' },
+  { label: '节奏配乐', value: 'beat_sync' },
+  { label: '纯静音', value: 'silent' },
+];
+
+export const segmentVisualModeOptions = [
+  {
+    type: 'group',
+    label: '动态演示',
+    key: 'grp-dynamic',
+    children: [
+      { label: '动态物理仿真', value: 'simulation_stage' },
+      { label: '系统拓扑与数据流', value: 'architecture_flow' },
+      { label: '几何与坐标推演', value: 'geometry_proof' },
+    ],
+  },
+  {
+    type: 'group',
+    label: '信息与对照',
+    key: 'grp-info',
+    children: [
+      { label: '数据图表信息图', value: 'editorial_infographic' },
+      { label: '左右对照 / AB 实验', value: 'split_comparison' },
+      { label: '时间长河与路线演进', value: 'timeline_journey' },
+    ],
+  },
+  {
+    type: 'group',
+    label: '板书与排版',
+    key: 'grp-typo',
+    children: [
+      { label: '手绘白板草图', value: 'whiteboard_sketch' },
+      { label: '全屏大字快剪', value: 'kinetic_typo' },
+    ],
+  },
+  {
+    type: 'group',
+    label: '软件与实操',
+    key: 'grp-software',
+    children: [
+      { label: '代码与终端演示', value: 'code_terminal' },
+      { label: '产品界面微演示', value: 'ui_mockup' },
+    ],
+  },
+];
+
+const concreteVisualModeSet = new Set(
+  segmentVisualModeOptions.flatMap((grp) => (Array.isArray(grp.children) ? grp.children.map((c) => c.value) : [])),
+);
+
+export function normalizeSegmentVisualMode(val, fallback = 'simulation_stage') {
+  const clean = String(val || '').trim().toLowerCase();
+  return concreteVisualModeSet.has(clean) ? clean : fallback;
+}
+
+export const visualModeOptions = [
+  { label: 'AI 自动混搭', value: 'auto' },
+  { label: '动态仿真', value: 'simulation_stage' },
+  { label: '手绘白板', value: 'whiteboard_sketch' },
+  { label: '大字快剪', value: 'kinetic_typo' },
+  { label: '无框信息图', value: 'editorial_infographic' },
+];
+
+export const targetDurationOptions = [
+  { label: '自动', value: 0 },
+  { label: '约 30 秒', value: 30 },
+  { label: '约 1 分钟', value: 60 },
+  { label: '约 2 分钟', value: 120 },
+  { label: '约 3 分钟', value: 180 },
+];
+
+export function getStyleSwatchBg(st) {
+  const stops = Array.isArray(st?.meta?.bgStops) && st.meta.bgStops.length >= 2
+    ? st.meta.bgStops
+    : ['#0B1221', '#162238'];
+  return {
+    background: `linear-gradient(135deg, ${stops[0]} 0%, ${stops[1]} 100%)`,
+  };
+}
+
+export function getStyleSwatchCard(st) {
+  return {
+    background: st?.meta?.surface || 'rgba(30, 41, 59, 0.85)',
+    borderColor: st?.meta?.surfaceBorder || 'rgba(148, 163, 184, 0.25)',
+    borderRadius: st?.meta?.cardRadius === '8px' ? '3px' : '5px',
+  };
+}
+
+export function getStyleSwatchInk(st) {
+  return { background: st?.meta?.textPrimary || '#F8FAFC' };
+}
+
+export function getStyleSwatchAccent(st) {
+  return { background: st?.meta?.accent || '#F59E0B' };
+}
+
+export function formatShortTime(iso) {
+  if (!iso) return '';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '';
+  const hh = String(d.getHours()).padStart(2, '0');
+  const mm = String(d.getMinutes()).padStart(2, '0');
+  return `${hh}:${mm}`;
+}
+
+export function isCancelledError(err) {
+  return Boolean(err?.cancelled || err?.code === 'USER_CANCELLED');
+}
+
+export function formatPlainQcText(issueOrMsg) {
+  if (issueOrMsg && typeof issueOrMsg === 'object' && String(issueOrMsg.userMessage || '').trim()) {
+    return String(issueOrMsg.userMessage).trim();
+  }
+  const raw = typeof issueOrMsg === 'string' ? issueOrMsg : String(issueOrMsg?.message || '');
+  if (!raw.trim()) return '';
+  let text = raw.trim();
+  let timePrefix = '';
+  const tm = text.match(/^t=(\d+(?:\.\d+)?)s\s*/i);
+  if (tm) {
+    timePrefix = `第 ${Number(tm[1]).toFixed(1)} 秒：`;
+    text = text.slice(tm[0].length);
+  }
+  text = text
+    .replace(/\s*\((?:bottom|box|top|left|right)=[^)]*\)/gi, '')
+    .replace(/；检测到[\s\S]*$/g, '')
+    .replace(/文字「([^」]+)」侵入底部字幕带/, '文字「$1」位置偏低，可能会被底部字幕挡住')
+    .replace(/文字「([^」]+)」超出画面安全区/, '文字「$1」贴近或超出画面边缘，建议往里收一点')
+    .replace(/文字「([^」]+)」与「([^」]+)」发生重叠/, '「$1」与「$2」两段文字有重叠')
+    .replace(/\s*\b(SUBTITLE_BAND_POLLUTION|SAFE_AREA_OVERFLOW|TEXT_OVERLAP|CSS_SYNTAX_ERROR|SUBTITLE_MISSING|FREEZE_FRAME)\b\s*/g, ' ')
+    .trim();
+  return `${timePrefix}${text}`;
+}
+
+export function buildActiveQcDiagItems(scene) {
+  const qc = scene?.qcReport;
+  if (!qc || typeof qc !== 'object') return [];
+  const items = [];
+  const seen = new Set();
+  const pushUnique = (id, badge, kind, text, fixInstruction = '') => {
+    const clean = String(text || '').trim();
+    if (!clean || seen.has(clean)) return;
+    seen.add(clean);
+    items.push({ id, badge, kind, text: clean, fixInstruction: String(fixInstruction || '').trim() });
+  };
+  const l1 = qc.level1 || qc;
+  if (Array.isArray(l1?.issues)) {
+    const groupedSubBand = new Map();
+    const pendingOrder = [];
+    l1.issues.forEach((it, idx) => {
+      const rawMsg = String(it?.message || '').trim();
+      const fixMsg = String(it?.fixHint || rawMsg).trim();
+      if (!rawMsg && !it?.userMessage) return;
+      const isSubBand = it?.code === 'SUBTITLE_BAND_POLLUTION' || rawMsg.includes('侵入底部字幕带');
+      const box0 = Array.isArray(it?.boxes) && it.boxes[0] ? it.boxes[0] : null;
+      const tMatch = rawMsg.match(/^t=(\d+(?:\.\d+)?)s/i);
+      const fragMatch = rawMsg.match(/文字「([^」]+)」/);
+      if (isSubBand && !it?.userMessage && box0 && tMatch && fragMatch) {
+        const yBucket = Math.round(Number(box0.y || 0) / 14);
+        const gKey = `${tMatch[1]}::${yBucket}`;
+        if (!groupedSubBand.has(gKey)) {
+          const entry = {
+            kind: 'sub_group',
+            id: `l1-sub-${idx}`,
+            timeSec: Number(tMatch[1]),
+            fragments: [],
+            fixes: [],
+          };
+          groupedSubBand.set(gKey, entry);
+          pendingOrder.push(entry);
+        }
+        const entry = groupedSubBand.get(gKey);
+        entry.fragments.push({ x: Number(box0.x || 0), text: fragMatch[1] });
+        if (fixMsg) entry.fixes.push(fixMsg);
+      } else {
+        pendingOrder.push({ kind: 'single', id: `l1-${idx}`, text: formatPlainQcText(it), fix: fixMsg });
+      }
+    });
+    pendingOrder.forEach((entry) => {
+      if (entry.kind === 'sub_group') {
+        entry.fragments.sort((a, b) => a.x - b.x);
+        const merged = entry.fragments.map((f) => f.text).join('').slice(0, 48);
+        pushUnique(
+          entry.id,
+          '画面质检',
+          'l1',
+          `第 ${entry.timeSec.toFixed(1)} 秒：文字「${merged}」位置偏低，可能会被底部字幕挡住`,
+          entry.fixes.join('\n'),
+        );
+      } else {
+        pushUnique(entry.id, '画面质检', 'l1', entry.text, entry.fix);
+      }
+    });
+  }
+  if (Array.isArray(l1?.warnings)) {
+    l1.warnings.forEach((w, idx) => {
+      const rawMsg = String(w?.message || '').trim();
+      const fixMsg = String(w?.fixHint || rawMsg).trim();
+      if (!rawMsg && !w?.userMessage) return;
+      pushUnique(`l1-warn-${idx}`, '构图建议', 'l1', formatPlainQcText(w), fixMsg);
+    });
+  }
+  const vlm = qc.level2Vlm;
+  if (vlm && typeof vlm === 'object' && !vlm.skipped && vlm.passed === false) {
+    const defects = Array.isArray(vlm.defects) ? vlm.defects.filter((d) => d && (d.issue || d.fixInstruction)) : [];
+    if (defects.length > 0) {
+      defects.slice(0, 5).forEach((d, idx) => {
+        const frameTag = d.frame ? `帧${String(d.frame).replace(/^帧/, '')}` : `建议${idx + 1}`;
+        const summary = formatPlainQcText(String(d.issue || d.fixInstruction || '').trim());
+        const fix = String(d.fixInstruction || d.issue || '').trim();
+        pushUnique(`vlm-${idx}`, frameTag, 'vlm', summary, `[${frameTag}] ${summary}${fix && fix !== summary ? ` -> ${fix}` : ''}`);
+      });
+    } else if (vlm.feedback) {
+      pushUnique('vlm-fb', '视觉审片', 'vlm', formatPlainQcText(vlm.feedback), vlm.feedback);
+    }
+  }
+  return items;
+}
+
+export function formatShotType(st) {
+  const map = {
+    hook_title: '开场引入',
+    hero_demo: '核心演示',
+    split_compare: '对照实验',
+    data_reveal: '规律揭示',
+    finale_punch: '定格收尾',
+  };
+  return map[st] || '';
+}
+
+export function formatDrawMode(sub) {
+  if (!sub) return '动作';
+  if (sub.drawMode === 'blank' || sub.mode === 'center_blank') return '留白';
+  const map = {
+    concrete_action: '动作',
+    camera_zoom: '运镜',
+    mass_simulation: '群聚',
+    diagram: '示意',
+    schematic: '示意',
+    transition: '转场',
+    hero_reveal: '揭示',
+    compare: '对照',
+  };
+  return map[sub.drawMode] || '动作';
+}
+
+export function formatCueRange(sub) {
+  const s = Number(sub?.startSec || 0).toFixed(1);
+  const e = Number(sub?.endSec || 0).toFixed(1);
+  return `${s}s–${e}s`;
+}
+
+export function formatCueTag(sub) {
+  const s = Number(sub?.startSec || 0).toFixed(1);
+  const e = Number(sub?.endSec || 0).toFixed(1);
+  return `[${s}s-${e}s]`;
+}
+
+export function formatSceneStatus(st) {
+  const map = {
+    DRAFT: '草稿',
+    TIMING_READY: '待预览',
+    CODE_READY: '预览就绪',
+    QC_WARN: '质检告警',
+    QC_FAILED: '失败',
+    RENDERED: '已渲染',
+  };
+  return map[st] || st || '草稿';
+}
+
+export function extractStartSecFromInstruction(text) {
+  const m = String(text || '').match(/(\d+(?:\.\d+)?)\s*(?:s|秒)?\s*[-–~至到]\s*(\d+(?:\.\d+)?)\s*(?:s|秒)?/i);
+  if (!m) return null;
+  const start = Number(m[1]);
+  return Number.isFinite(start) && start >= 0 ? start : null;
+}
+
+export function triggerFileDownload(url, filename) {
+  if (!url) return;
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+}
