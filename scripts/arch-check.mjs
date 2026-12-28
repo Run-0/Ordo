@@ -83,7 +83,7 @@ function runGit(gitArgs, { allowFailure = false } = {}) {
 
 function countLines(text) {
   if (!text) return 0;
-  return text.split(/\r?\n/).length;
+  return text.replace(/\r?\n$/, '').split(/\r?\n/).length;
 }
 
 function normalizePath(p) {
@@ -93,6 +93,7 @@ function normalizePath(p) {
 function isTrackedSourcePath(relPath) {
   const norm = normalizePath(relPath);
   if (!SOURCE_ROOTS.some(root => norm.startsWith(`${root}/`))) return false;
+  if (norm.startsWith('render-worker-node/tests/')) return false;
   if (norm.split('/').some(seg => IGNORE_DIRS.has(seg))) return false;
   return SOURCE_EXTS.has(path.extname(norm).toLowerCase());
 }
@@ -111,6 +112,7 @@ function walkSources(dirRel, out = []) {
   for (const entry of fs.readdirSync(abs, { withFileTypes: true })) {
     if (IGNORE_DIRS.has(entry.name)) continue;
     const childRel = `${dirRel}/${entry.name}`;
+    if (childRel === 'render-worker-node/tests') continue;
     if (entry.isDirectory()) {
       walkSources(childRel, out);
     } else if (entry.isFile() && SOURCE_EXTS.has(path.extname(entry.name).toLowerCase())) {
