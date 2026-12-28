@@ -128,7 +128,7 @@ public class VideoRepository {
                 """
                 UPDATE video_styles
                 SET meta_json = ?::jsonb, updated_at = NOW()
-                WHERE id = ? AND (user_id = ? OR user_id IS NULL)
+                WHERE id = ? AND user_id = ?
                 """,
                 toJson(meta != null ? meta : Map.of()),
                 styleId,
@@ -714,7 +714,7 @@ public class VideoRepository {
                 """
                 UPDATE video_render_jobs
                 SET status = ?, progress = ?, error_message = ?, result_json = ?::jsonb, updated_at = NOW()
-                WHERE id = ?
+                WHERE id = ? AND status NOT IN ('CANCELLED', 'DONE', 'FAILED')
                 """,
                 status,
                 Math.max(0, Math.min(100, progress)),

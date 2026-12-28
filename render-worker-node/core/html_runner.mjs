@@ -194,7 +194,7 @@ export async function runHtmlSceneJob(job) {
     const qcReport = evaluateDomQcSamples(samples, {
       width,
       height,
-      hasSubtitles: subtitles.length > 0,
+      hasSubtitles: subtitles.some((s) => s && String(s.text || '').trim().length > 0),
       hideSubtitles,
       cssSyntaxErrors,
       isLandscape,

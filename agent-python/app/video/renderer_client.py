@@ -32,14 +32,18 @@ def _looks_like_infra_message(msg: str) -> bool:
         for tok in (
             "单幕渲染超时",
             "渲染子进程启动失败",
+            "渲染子进程异常退出",
             "渲染子进程输出解析失败",
+            "渲染排队期间客户端已取消",
             "渲染请求已取消",
             "输出路径超出",
             "headless chromium",
             "cdp 端口连接超时",
             "cdp websocket",
             "cdp 指令超时",
+            "cdp 连接已关闭",
             "等待浏览器事件超时",
+            "websocket is not defined",
             "无头浏览器启动失败",
             "无头浏览器提前退出",
             "ffmpeg 编码失败",
@@ -192,7 +196,12 @@ class SkiaRenderClient:
                 ) from exc
             if resp.status_code >= 400 or data.get("ok") is False:
                 msg = str(data.get("error") or f"render-worker HTTP {resp.status_code}")
-                is_infra = resp.status_code >= 500 or resp.status_code in (401, 403, 404) or _looks_like_infra_message(msg)
+                is_infra = (
+                    bool(data.get("isInfraError"))
+                    or resp.status_code >= 500
+                    or resp.status_code in (401, 403, 404)
+                    or _looks_like_infra_message(msg)
+                )
                 raise RenderWorkerError(msg, is_infra_error=is_infra)
             return data
         except RenderWorkerError:

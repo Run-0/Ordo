@@ -42,7 +42,7 @@ export function useVideoSceneEditor(ctx) {
   const vlmRefineFocusInput = ref('');
 
   async function saveActiveScene() {
-    if (!activeScene.value) return;
+    if (!activeScene.value || busy.value) return;
     errorMsg.value = '';
     busyAction.value = 'save_scene';
     try {
@@ -78,7 +78,7 @@ export function useVideoSceneEditor(ctx) {
   }
 
   async function runRegenerateSceneCode(preserveExistingCode = true, instructionOverride = null) {
-    if (!activeScene.value || !activeProject.value) return;
+    if (!activeScene.value || !activeProject.value || busy.value) return;
     const projectId = activeProject.value.id;
     const sceneId = activeScene.value.id;
     clearErrorState();
@@ -177,12 +177,13 @@ export function useVideoSceneEditor(ctx) {
   }
 
   async function runPreviewSceneOnly(previewFps = 30) {
-    if (!activeScene.value) return;
+    if (!activeScene.value || busy.value) return;
     const sceneId = activeScene.value.id;
     clearErrorState();
     busyAction.value = 'preview_only';
+    let signal = null;
     try {
-      const signal = beginSyncVideoProgress(`正在重新渲染 ${previewFps}fps 预览…`, {
+      signal = beginSyncVideoProgress(`正在重新渲染 ${previewFps}fps 预览…`, {
         label: '视频预览重渲染',
         projectId: activeProject.value?.id || '',
         sceneId,
@@ -196,6 +197,9 @@ export function useVideoSceneEditor(ctx) {
         const idx = scenes.value.findIndex((s) => s.id === sceneId);
         if (idx >= 0) scenes.value[idx] = res.scene;
       }
+      if (res.previewVideoUrl && activeProject.value) {
+        activeProject.value = { ...activeProject.value, previewVideoUrl: res.previewVideoUrl };
+      }
       previewingHistoryIndex.value = null;
       previewTab.value = 'scene';
       wb.notify?.({ type: 'success', title: `已更新 ${previewFps}fps 预览` });
@@ -207,7 +211,7 @@ export function useVideoSceneEditor(ctx) {
         errorMsg.value = err.message;
       }
     } finally {
-      endVideoProgress();
+      endVideoProgress(signal);
       busyAction.value = '';
     }
   }
@@ -235,7 +239,7 @@ export function useVideoSceneEditor(ctx) {
   }
 
   async function runVlmRefineScene(focusOverride = null) {
-    if (!activeScene.value || !activeProject.value) return;
+    if (!activeScene.value || !activeProject.value || busy.value) return;
     if (!selectedVlmKey.value) {
       vlmRefineModalOpen.value = true;
       wb.notify?.({ type: 'warning', title: '请先选择一个多模态视觉模型（VLM），再点击「开始 VLM 看图精修」' });
@@ -301,7 +305,7 @@ export function useVideoSceneEditor(ctx) {
   }
 
   async function runRollbackSceneCode(historyIndex = 0) {
-    if (!activeScene.value) return;
+    if (!activeScene.value || busy.value) return;
     const idxArg = typeof historyIndex === 'number' && Number.isFinite(historyIndex) ? historyIndex : 0;
     clearErrorState();
     busyAction.value = 'rollback';
@@ -312,6 +316,9 @@ export function useVideoSceneEditor(ctx) {
       });
       const idx = scenes.value.findIndex((s) => s.id === activeScene.value.id);
       if (idx >= 0) scenes.value[idx] = res.scene;
+      if (res.previewVideoUrl && activeProject.value) {
+        activeProject.value = { ...activeProject.value, previewVideoUrl: res.previewVideoUrl };
+      }
       previewingHistoryIndex.value = null;
       previewTab.value = 'scene';
       wb.notify?.({ type: 'success', title: '已无损切换为当前生效版（原版本已归档到版本线）' });
@@ -323,7 +330,7 @@ export function useVideoSceneEditor(ctx) {
   }
 
   async function runDeleteSceneVersion(target = 'history', historyIndex = 0) {
-    if (!activeScene.value) return;
+    if (!activeScene.value || busy.value) return;
     if (target === 'current') {
       const ok = wb.confirmAction
         ? await wb.confirmAction({
@@ -344,6 +351,9 @@ export function useVideoSceneEditor(ctx) {
       });
       const idx = scenes.value.findIndex((s) => s.id === activeScene.value.id);
       if (idx >= 0) scenes.value[idx] = res.scene;
+      if (res.previewVideoUrl && activeProject.value) {
+        activeProject.value = { ...activeProject.value, previewVideoUrl: res.previewVideoUrl };
+      }
       if (target === 'current' || previewingHistoryIndex.value === historyIndex) {
         previewingHistoryIndex.value = null;
       } else if (previewingHistoryIndex.value != null && historyIndex < previewingHistoryIndex.value) {

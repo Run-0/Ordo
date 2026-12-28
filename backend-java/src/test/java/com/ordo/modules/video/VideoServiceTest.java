@@ -1686,4 +1686,152 @@ class VideoServiceTest {
         assertThat(timingReqs.get(0).get("durationSec")).isEqualTo(15.0);
         verify(repository).updateSceneTiming(eq(1L), eq("vsc_kw"), eq(30), anyList(), anyString(), eq(15000), anyList(), anyList());
     }
+
+    @Test
+    void p1GuardsBadge32SyncRuntimeFailureAndPreviewVideoUrlPropagation() {
+        // 1. BUG-01: badge > 32 chars is truncated to 32 (matching video_scenes.badge VARCHAR(32))
+        String longBadge = "徽章标签".repeat(12); // 48 chars
+        Map<String, Object> scene = new LinkedHashMap<>();
+        scene.put("id", "vsc_b32");
+        scene.put("projectId", "vproj_p1");
+        scene.put("badge", "PART 01");
+        scene.put("keyword", "标题");
+        scene.put("narration", "旁白");
+        scene.put("visualIntent", "意图");
+        scene.put("drawMode", "simulation_stage");
+        scene.put("beatCount", 24);
+        scene.put("durationSec", 12.0);
+        scene.put("subtitles", List.of());
+        scene.put("codeContent", "<div>ok</div>");
+        scene.put("status", "CODE_READY");
+        scene.put("previewClipUrl", "/api/video/media/u_1/projects/vproj_p1/scenes/vsc_b32/preview_30fps.mp4");
+        when(repository.findScene(1L, "vsc_b32")).thenReturn(Optional.of(scene));
+        service.updateScene(1L, "vsc_b32", Map.of("badge", longBadge));
+        verify(repository).updateSceneEditableFields(
+                eq(1L), eq("vsc_b32"), eq(longBadge.substring(0, 32)), eq("标题"), anyString(), anyString(), anyString(), anyInt(), anyList(), anyList()
+        );
+
+        // 2. BUG-09: previewSceneOnly returns signed previewVideoUrl after auto-stitch
+        Map<String, Object> proj = new LinkedHashMap<>();
+        proj.put("id", "vproj_p1");
+        proj.put("aspectRatio", "16:9");
+        proj.put("worldPreset", "nocturne");
+        proj.put("styleId", "");
+        proj.put("audioMode", "cinema_sfx");
+        proj.put("targetFps", 30);
+        when(repository.findProject(1L, "vproj_p1")).thenReturn(Optional.of(proj));
+        when(repository.listScenes(1L, "vproj_p1")).thenReturn(List.of(scene));
+        when(pythonVideoClient.previewSceneOnly(anyMap(), anyString())).thenReturn(Map.of(
+                "ok", true,
+                "previewFrames", List.of(),
+                "contactSheetUrl", "/api/video/media/u_1/projects/vproj_p1/scenes/vsc_b32/contact_sheet.png",
+                "blindContactSheetUrl", "",
+                "previewClipUrl", "/api/video/media/u_1/projects/vproj_p1/scenes/vsc_b32/preview_30fps.mp4",
+                "qcReport", Map.of("level1", Map.of("passed", true))
+        ));
+        when(pythonVideoClient.previewMuxProject(anyMap(), anyString())).thenReturn(Map.of(
+                "ok", true,
+                "previewVideoUrl", "/api/video/media/u_1/projects/vproj_p1/preview_full_30fps.mp4"
+        ));
+        Map<String, Object> prevOut = service.previewSceneOnly(1L, "vsc_b32", Map.of("previewFps", 30));
+        assertThat(String.valueOf(prevOut.get("previewVideoUrl"))).contains("preview_full_30fps.mp4");
+
+        // 3. BUG-05: sync renderProject marks job FAILED when an unexpected RuntimeException occurs
+        when(pythonVideoClient.renderScene(anyMap(), anyString())).thenThrow(new IllegalStateException("unexpected runtime crash"));
+        org.assertj.core.api.Assertions.assertThatThrownBy(() ->
+                service.renderProject(1L, "vproj_p1", Map.of("fps", 30, "async", false))
+        ).isInstanceOf(IllegalStateException.class);
+        verify(repository).updateJobStatus(anyString(), eq("FAILED"), eq(100), eq("unexpected runtime crash"), anyMap());
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void p2p3GuardsStyleUrlSigningPrevSummaryVlmFastFailCleanupAndCacheBuster() throws Exception {
+        // 1. BUG-21: updateStyle returns signed preview URLs
+        Map<String, Object> existingStyle = new LinkedHashMap<>();
+        existingStyle.put("id", "style_u1");
+        existingStyle.put("userId", 1L);
+        existingStyle.put("name", "旧风格");
+        existingStyle.put("compiledStyleMarkdown", "# 旧");
+        existingStyle.put("meta", Map.of(
+                "previewFrameUrl", "/api/video/media/u_1/styles/style_u1/preview.png",
+                "previewClipUrl", "/api/video/media/u_1/styles/style_u1/preview.mp4"
+        ));
+        when(repository.findStyleAccessible(1L, "style_u1")).thenReturn(Optional.of(existingStyle));
+        when(repository.updateUserStyle(eq(1L), eq("style_u1"), anyString(), anyString(), anyMap())).thenReturn(1);
+        Map<String, Object> updOut = service.updateStyle(1L, "style_u1", Map.of("name", "新风格"));
+        Map<String, Object> updMeta = (Map<String, Object>) ((Map<String, Object>) updOut.get("style")).get("meta");
+        assertThat(String.valueOf(updMeta.get("previewFrameUrl"))).contains("?exp=").contains("&sig=").contains("&v=");
+
+        // 2. BUG-22.1: vlmRefineScene forwards prevSceneSummary from scene 1
+        Map<String, Object> proj = new LinkedHashMap<>();
+        proj.put("id", "vproj_p2");
+        proj.put("aspectRatio", "16:9");
+        proj.put("worldPreset", "nocturne");
+        proj.put("styleId", "");
+        proj.put("audioMode", "cinema_sfx");
+        proj.put("targetFps", 30);
+        proj.put("sampleApproved", true);
+        Map<String, Object> sc1 = new LinkedHashMap<>();
+        sc1.put("id", "vsc_1");
+        sc1.put("projectId", "vproj_p2");
+        sc1.put("sceneOrder", 1);
+        sc1.put("keyword", "第一段前情");
+        sc1.put("visualIntent", "蓝色脉冲舞台");
+        sc1.put("codeContent", "<div>s1</div>");
+        Map<String, Object> sc2 = new LinkedHashMap<>();
+        sc2.put("id", "vsc_2");
+        sc2.put("projectId", "vproj_p2");
+        sc2.put("sceneOrder", 2);
+        sc2.put("keyword", "第二段");
+        sc2.put("visualIntent", "指数曲线");
+        sc2.put("codeContent", "<div>s2</div>");
+        when(repository.findProject(1L, "vproj_p2")).thenReturn(Optional.of(proj));
+        when(repository.findScene(1L, "vsc_2")).thenReturn(Optional.of(sc2));
+        when(repository.listScenes(1L, "vproj_p2")).thenReturn(List.of(sc1, sc2));
+        com.ordo.modules.connection.service.ConnectionService connSvc = mock(com.ordo.modules.connection.service.ConnectionService.class);
+        service.setConnectionService(connSvc);
+        when(connSvc.resolveProviderCredential(1L, "prov_vlm")).thenReturn(
+                new com.ordo.modules.connection.service.ConnectionService.ResolvedProviderCredential(
+                        "prov_vlm", "VLM", "https://vlm.example/v1", "sk-vlm", false, List.of("vlm-1"), "default", "none"
+                )
+        );
+        List<Map<String, Object>> vlmPayloads = new ArrayList<>();
+        when(pythonVideoClient.vlmRefineScene(anyMap(), anyString())).thenAnswer(inv -> {
+            vlmPayloads.add(new LinkedHashMap<>(inv.getArgument(0)));
+            return Map.of("ok", true, "refined", false, "vlmAudit", Map.of("passed", true));
+        });
+        service.vlmRefineScene(1L, "vsc_2", Map.of("vlmProviderId", "prov_vlm", "vlmModel", "vlm-1", "useLlm", false));
+        assertThat(vlmPayloads).hasSize(1);
+        assertThat(String.valueOf(vlmPayloads.get(0).get("prevSceneSummary"))).contains("第一段前情").contains("蓝色脉冲舞台");
+
+        // 3. BUG-22.2: generateAllScenes validates VLM config before insertJob (fail-fast 400)
+        when(connSvc.resolveProviderCredential(1L, "bad_vlm"))
+                .thenThrow(ApiException.badRequest("视觉模型不存在"));
+        assertThatThrownBy(() -> service.generateAllScenes(1L, "vproj_p2", Map.of(
+                "async", true, "vlmProviderId", "bad_vlm", "vlmModel", "missing-model"
+        ))).isInstanceOf(ApiException.class);
+        verify(repository, org.mockito.Mockito.never()).insertJob(anyString(), eq(1L), eq("vproj_p2"), any(), eq("GENERATE_ALL"), anyInt());
+        service.setConnectionService(null);
+
+        // 4. BUG-22.3 + BUG-24: boundary-checked media cleanup & mtime cache-buster
+        java.nio.file.Path tmpRoot = java.nio.file.Files.createTempDirectory("ordo-p2-media-");
+        try {
+            java.nio.file.Path projDir = tmpRoot.resolve("u_1").resolve("projects").resolve("vproj_del");
+            java.nio.file.Files.createDirectories(projDir);
+            java.nio.file.Path clip = projDir.resolve("output.mp4");
+            java.nio.file.Files.writeString(clip, "v1");
+            String v1 = VideoMediaFileHelper.resolveVersionParam(tmpRoot, "u_1/projects/vproj_del/output.mp4");
+            java.nio.file.Files.writeString(clip, "v2-longer-content");
+            String v2 = VideoMediaFileHelper.resolveVersionParam(tmpRoot, "u_1/projects/vproj_del/output.mp4");
+            assertThat(v1).startsWith("&v=").isNotEqualTo(v2);
+
+            VideoMediaFileHelper.deleteProjectMediaQuietly(tmpRoot, 1L, "vproj_del");
+            assertThat(java.nio.file.Files.exists(projDir)).isFalse();
+        } finally {
+            java.nio.file.Files.walk(tmpRoot).sorted(java.util.Comparator.reverseOrder()).forEach(p -> {
+                try { java.nio.file.Files.deleteIfExists(p); } catch (Exception ignored) {}
+            });
+        }
+    }
 }

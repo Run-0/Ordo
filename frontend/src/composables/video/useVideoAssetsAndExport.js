@@ -61,7 +61,7 @@ export function useVideoAssetsAndExport(ctx) {
   async function onBgmFileSelected(event) {
     const file = event.target?.files?.[0];
     if (event.target) event.target.value = '';
-    if (!file) return;
+    if (!file || busy.value) return;
     errorMsg.value = '';
     busyAction.value = 'upload_bgm';
     try {
@@ -98,7 +98,7 @@ export function useVideoAssetsAndExport(ctx) {
   }
 
   async function runGenerateFirstSample() {
-    if (!activeProject.value) return;
+    if (!activeProject.value || busy.value) return;
     const projectId = activeProject.value.id;
     errorMsg.value = '';
     busyAction.value = 'gen_sample';
@@ -135,8 +135,8 @@ export function useVideoAssetsAndExport(ctx) {
     }
   }
 
-  async function runGenerateAllScenes() {
-    if (!activeProject.value) return;
+  async function runGenerateAllScenes({ bypassBusy = false } = {}) {
+    if (!activeProject.value || (!bypassBusy && busy.value)) return;
     const projectId = activeProject.value.id;
     errorMsg.value = '';
     busyAction.value = 'gen_all';
@@ -185,7 +185,7 @@ export function useVideoAssetsAndExport(ctx) {
         body: {},
       });
       if (appRes.project) activeProject.value = appRes.project;
-      await runGenerateAllScenes();
+      await runGenerateAllScenes({ bypassBusy: true });
     } catch (err) {
       errorMsg.value = err.message;
       busyAction.value = '';
@@ -193,7 +193,7 @@ export function useVideoAssetsAndExport(ctx) {
   }
 
   async function runBuildFullPreview() {
-    if (!activeProject.value) return;
+    if (!activeProject.value || busy.value) return;
     errorMsg.value = '';
     busyAction.value = 'preview_full';
     try {
@@ -217,7 +217,8 @@ export function useVideoAssetsAndExport(ctx) {
   }
 
   async function runRenderProject(fpsOverride, audioModeOverride = '', hideSubtitles = false) {
-    if (!activeProject.value) return;
+    if (!activeProject.value || busy.value) return;
+    const projectId = activeProject.value.id;
     const targetFps = (fpsOverride === 30 || fpsOverride === 60) ? fpsOverride : exportFps.value;
     const isSilent = audioModeOverride === 'silent';
     const isNoSubSilent = isSilent && Boolean(hideSubtitles);
@@ -228,7 +229,7 @@ export function useVideoAssetsAndExport(ctx) {
       const reqBody = { fps: targetFps, async: true, ...buildVlmBodyFields() };
       if (isSilent) reqBody.audioModeOverride = 'silent';
       if (hideSubtitles) reqBody.hideSubtitles = true;
-      const res = await wb.request(`/api/video/projects/${activeProject.value.id}/render`, {
+      const res = await wb.request(`/api/video/projects/${projectId}/render`, {
         method: 'POST',
         body: reqBody,
       });
@@ -241,19 +242,23 @@ export function useVideoAssetsAndExport(ctx) {
             : (isSilent ? '正在导出纯静音 MP4（剪映后期）…' : `正在导出 ${targetFps}fps MP4 成片…`),
           {
             label: isNoSubSilent ? '无字幕纯静音视频导出' : (isSilent ? '纯静音视频导出' : '视频成片导出'),
-            projectId: activeProject.value.id,
+            projectId,
           },
         )) || res;
       }
       const isSilentVariant = isSilent || Boolean(hideSubtitles) || Boolean(finalResult?.silentExport);
-      await ctx.loadProjectDetail(activeProject.value.id, {
+      await ctx.loadProjectDetail(projectId, {
         preserveError: false,
         targetSceneId: isSilentVariant ? activeSceneId.value : '',
       });
       if (!isSilentVariant) previewTab.value = 'full';
       const downloadUrl = isSilentVariant
-        ? (finalResult?.outputVideoUrl || activeProject.value?.outputVideoUrl)
-        : (activeProject.value?.outputVideoUrl || finalResult?.outputVideoUrl);
+        ? (finalResult?.outputVideoUrl || '')
+        : (activeProject.value?.outputVideoUrl || finalResult?.outputVideoUrl || '');
+      if (isSilentVariant && !downloadUrl) {
+        errorMsg.value = '纯静音导出未返回独立视频地址，已阻止误下载带声音主成片，请重试。';
+        return;
+      }
       if (downloadUrl) {
         triggerFileDownload(
           downloadUrl,
@@ -299,7 +304,7 @@ export function useVideoAssetsAndExport(ctx) {
   }
 
   async function runSwitchProjectStyle(newStyleId) {
-    if (!activeProject.value) return;
+    if (!activeProject.value || busy.value) return;
     errorMsg.value = '';
     busyAction.value = 'switch_style';
     try {
@@ -325,7 +330,7 @@ export function useVideoAssetsAndExport(ctx) {
   }
 
   async function runDeleteActiveProject() {
-    if (!activeProject.value) return;
+    if (!activeProject.value || busy.value) return;
     const ok = wb.confirmAction
       ? await wb.confirmAction({
           title: '删除视频项目',
@@ -351,7 +356,7 @@ export function useVideoAssetsAndExport(ctx) {
   }
 
   async function runDeleteBgm(bgmId) {
-    if (!bgmId) return;
+    if (!bgmId || busy.value) return;
     errorMsg.value = '';
     busyAction.value = 'delete_bgm';
     try {
@@ -371,7 +376,7 @@ export function useVideoAssetsAndExport(ctx) {
   }
 
   async function runDeleteStyle(styleId) {
-    if (!styleId) return;
+    if (!styleId || busy.value) return;
     errorMsg.value = '';
     busyAction.value = 'delete_style';
     try {
@@ -405,10 +410,12 @@ export function useVideoAssetsAndExport(ctx) {
   }
 
   async function runImportStyle() {
+    if (busy.value) return;
     errorMsg.value = '';
     busyAction.value = 'compile_style';
+    let signal = null;
     try {
-      const signal = beginSyncVideoProgress('正在调用模型编译自定义风格…', {
+      signal = beginSyncVideoProgress('正在调用模型编译自定义风格…', {
         label: '视频风格编译',
         projectId: activeProjectId.value || '',
       });
@@ -428,13 +435,14 @@ export function useVideoAssetsAndExport(ctx) {
         errorMsg.value = err.message;
       }
     } finally {
-      endVideoProgress();
+      endVideoProgress(signal);
       busyAction.value = '';
     }
   }
 
   async function saveEditedStyle() {
-    if (!importedStyle.value) return;
+    if (!importedStyle.value || busy.value) return;
+    errorMsg.value = '';
     busyAction.value = 'compile_style';
     try {
       const res = await wb.request(`/api/video/styles/${importedStyle.value.id}`, {
@@ -442,6 +450,12 @@ export function useVideoAssetsAndExport(ctx) {
         body: { name: importedStyle.value.name, compiledStyleMarkdown: importedStyle.value.compiledStyleMarkdown },
       });
       importedStyle.value = res.style;
+      if (res.style?.id) {
+        const exists = styles.value.some((s) => s.id === res.style.id);
+        styles.value = exists
+          ? styles.value.map((s) => (s.id === res.style.id ? res.style : s))
+          : [res.style, ...styles.value];
+      }
       wb.notify?.({ type: 'success', title: '风格已更新' });
     } catch (err) {
       errorMsg.value = err.message;
@@ -451,7 +465,8 @@ export function useVideoAssetsAndExport(ctx) {
   }
 
   async function runPreviewImportedStyle() {
-    if (!importedStyle.value) return;
+    if (!importedStyle.value || busy.value) return;
+    errorMsg.value = '';
     busyAction.value = 'preview_style';
     try {
       const res = await wb.request(`/api/video/styles/${importedStyle.value.id}/preview`, { method: 'POST', body: {} });

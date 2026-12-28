@@ -80,6 +80,8 @@ export function useVideoConcepts(ctx) {
     conceptMetaphorsDraft.value = [];
     conceptsMeta.oneLineThesis = '';
     conceptsMeta.ahaMoment = '';
+    conceptsMeta.version = 1;
+    conceptsMeta.history = [];
   }
 
   function addMetaphor() {
@@ -131,9 +133,10 @@ export function useVideoConcepts(ctx) {
   }
 
   async function createAndFindConcepts() {
-    if (!canCreateProject.value) return;
+    if (!canCreateProject.value || busy.value) return;
     errorMsg.value = '';
     busyAction.value = 'concepts';
+    let signal = null;
     try {
       const proj = await createBaseProject();
       projects.value = [proj, ...projects.value.filter((p) => p.id !== proj.id)];
@@ -143,7 +146,7 @@ export function useVideoConcepts(ctx) {
       scenes.value = [];
       studioStep.value = 'concepts';
 
-      const signal = beginSyncVideoProgress('正在规划分镜结构…', { label: '视频结构规划', projectId: proj.id });
+      signal = beginSyncVideoProgress('正在规划分镜结构…', { label: '视频结构规划', projectId: proj.id });
       const res = await wb.request(`/api/video/projects/${proj.id}/concepts`, {
         method: 'POST',
         body: { knowledgeMode: proj.knowledgeMode, targetDurationSec: createForm.targetDurationSec },
@@ -164,15 +167,16 @@ export function useVideoConcepts(ctx) {
         errorMsg.value = err.message;
       }
     } finally {
-      endVideoProgress();
+      endVideoProgress(signal);
       busyAction.value = '';
     }
   }
 
   async function runGenerateConcepts() {
-    if (!activeProject.value) return;
+    if (!activeProject.value || busy.value) return;
     errorMsg.value = '';
     busyAction.value = 'concepts';
+    let signal = null;
     try {
       const lockedCards = conceptMetaphorsDraft.value
         .filter((m) => Boolean(m?.locked) && (String(m.concept || '').trim() || String(m.everydayMetaphor || '').trim()))
@@ -206,7 +210,7 @@ export function useVideoConcepts(ctx) {
       const progressText = hint
         ? (lockedCards.length > 0 ? `保留 ${lockedCards.length} 项，按新方向调整其余段落…` : '正在按新方向调整主线与段落…')
         : (lockedCards.length > 0 ? `保留 ${lockedCards.length} 项，重新规划其余段落…` : '正在重新规划分镜结构…');
-      const signal = beginSyncVideoProgress(progressText, {
+      signal = beginSyncVideoProgress(progressText, {
         label: '视频结构规划',
         projectId: activeProject.value.id,
       });
@@ -234,7 +238,7 @@ export function useVideoConcepts(ctx) {
         errorMsg.value = err.message;
       }
     } finally {
-      endVideoProgress();
+      endVideoProgress(signal);
       busyAction.value = '';
     }
   }
@@ -261,7 +265,7 @@ export function useVideoConcepts(ctx) {
   }
 
   async function runSaveConcepts() {
-    if (!activeProject.value) return;
+    if (!activeProject.value || busy.value) return;
     errorMsg.value = '';
     busyAction.value = 'save_concepts';
     try {
@@ -287,7 +291,7 @@ export function useVideoConcepts(ctx) {
   }
 
   async function confirmConceptsAndStoryboard() {
-    if (!activeProject.value) return;
+    if (!activeProject.value || busy.value) return;
     errorMsg.value = '';
     busyAction.value = 'storyboard';
     try {
@@ -350,7 +354,7 @@ export function useVideoConcepts(ctx) {
   }
 
   async function createAndGenerateStoryboard() {
-    if (!canCreateProject.value) return;
+    if (!canCreateProject.value || busy.value) return;
     errorMsg.value = '';
     busyAction.value = 'storyboard';
     try {
@@ -397,6 +401,7 @@ export function useVideoConcepts(ctx) {
   }
 
   async function handleStoryboardAction() {
+    if (busy.value) return;
     if (!activeProject.value) {
       await createAndGenerateStoryboard();
       return;

@@ -143,7 +143,7 @@
   </n-modal>
 
   <!-- 自定义风格弹窗（n-modal 内层根元素不加 v-if） -->
-  <n-modal :show="s.styleModalOpen" :mask-closable="true" :close-on-esc="true" @update:show="v => { s.styleModalOpen = v; }">
+  <n-modal :show="s.styleModalOpen" :mask-closable="true" :close-on-esc="true" @update:show="v => { s.styleModalOpen = v; s.clearErrorState(); }">
     <div class="vp-modal-card">
       <div class="vp-modal-head">
         <h3>自定义风格</h3>
@@ -151,6 +151,11 @@
           <n-button size="tiny" secondary :disabled="s.busy" @click="s.triggerStyleFileUpload">导入文档</n-button>
           <button type="button" class="vp-icon-close" @click="s.styleModalOpen = false">×</button>
         </div>
+      </div>
+
+      <div v-if="s.errorMsg" class="vp-modal-inline-error" role="alert">
+        <span>{{ s.errorMsg }}</span>
+        <button type="button" class="vp-icon-close" aria-label="关闭错误提示" @click="s.clearErrorState">×</button>
       </div>
 
       <div class="vp-modal-body">

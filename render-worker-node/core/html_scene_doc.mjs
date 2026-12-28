@@ -33,16 +33,28 @@ export function buildBeats(duration, bpm = 120, offsetMs = 0) {
   return beats.length ? beats : [0];
 }
 
+function parseHexLuminance(hex) {
+  const s = String(hex || '').trim().replace('#', '');
+  if (s.length !== 6 && s.length !== 3) return 0.1;
+  const full = s.length === 3 ? s[0] + s[0] + s[1] + s[1] + s[2] + s[2] : s;
+  const r = parseInt(full.slice(0, 2), 16) / 255;
+  const g = parseInt(full.slice(2, 4), 16) / 255;
+  const b = parseInt(full.slice(4, 6), 16) / 255;
+  if (!Number.isFinite(r) || !Number.isFinite(g) || !Number.isFinite(b)) return 0.1;
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+}
+
 export function resolveStyleTokens(meta = {}) {
   const m = meta && typeof meta === 'object' ? meta : {};
   const bgStops = Array.isArray(m.bgStops) && m.bgStops.length >= 2
     ? m.bgStops
     : ['#FBF8F1', '#F5EFE3', '#EDE5D5'];
-  const firstBg = String(bgStops[0] || '#0B0F17').toLowerCase();
-  const isLight = m.isLight === true
-    || firstBg.startsWith('#f')
-    || firstBg.startsWith('#e')
-    || String(m.textPrimary || '').toLowerCase().startsWith('#1');
+  const tone = String(m.tone || '').trim().toLowerCase();
+  const isLight = tone === 'light'
+    ? true
+    : (tone === 'dark'
+      ? false
+      : (typeof m.isLight === 'boolean' ? m.isLight : parseHexLuminance(bgStops[0]) > 0.55));
   if (isLight) {
     return Object.freeze({
       isLight: true,

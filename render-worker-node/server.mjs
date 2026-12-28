@@ -20,7 +20,17 @@ const RUNNER_PATH = path.join(__dirname, 'core', 'sandbox_runner.mjs');
 
 const PORT = Number(process.env.RENDER_WORKER_PORT || 8002);
 const HOST = process.env.RENDER_WORKER_HOST || '0.0.0.0';
-const INTERNAL_TOKEN = process.env.INTERNAL_TOKEN || 'ordo-dev-internal-token-change-me';
+
+export function resolveInternalToken(env = process.env) {
+  const configured = String(env?.INTERNAL_TOKEN || '').trim();
+  if (configured) return configured;
+  if (String(env?.NODE_ENV || '').trim().toLowerCase() === 'production') {
+    throw new Error('生产环境必须显式配置 INTERNAL_TOKEN 环境变量，禁止回退到默认开发口令。');
+  }
+  return 'ordo-dev-internal-token-change-me';
+}
+
+const INTERNAL_TOKEN = resolveInternalToken(process.env);
 const VIDEO_TMP_DIR = path.resolve(process.env.VIDEO_TMP_DIR || path.join(__dirname, '..', '.local', 'video_tmp'));
 const BROWSER_TMP_DIR = path.resolve(process.env.RENDER_TMP_DIR || path.join(VIDEO_TMP_DIR, 'browser_tmp'));
 const ORPHAN_SWEEP_INTERVAL_MS = Number(process.env.RENDER_SWEEP_INTERVAL_MS || 5 * 60 * 1000);
@@ -109,9 +119,45 @@ function assertSafePath(targetPath) {
   return resolved;
 }
 
+export function isInfraRenderError(err) {
+  if (err && typeof err === 'object' && err.isInfraError === true) return true;
+  const lower = String(err?.message || err || '').toLowerCase();
+  return [
+    '单幕渲染超时',
+    '渲染子进程启动失败',
+    '渲染子进程异常退出',
+    '渲染子进程输出解析失败',
+    '渲染排队期间客户端已取消',
+    '渲染请求已取消',
+    '输出路径超出',
+    'headless chromium',
+    'cdp 端口连接超时',
+    'cdp websocket',
+    'cdp 指令超时',
+    'cdp 连接已关闭',
+    '等待浏览器事件超时',
+    'websocket is not defined',
+    '无头浏览器启动失败',
+    '无头浏览器提前退出',
+    'ffmpeg 编码失败',
+    'ffmpeg 启动失败',
+    'ffmpeg 编码提前中止',
+    'ffmpeg 管道已关闭',
+    'ffmpeg 写入期间退出',
+    '合成六帧拼图失败',
+    'timed out',
+    'econnrefused',
+    'socket hang up',
+    'enomem',
+    'enospc',
+  ].some((tok) => lower.includes(tok));
+}
+
 export async function sweepStaleRenderTempDirs({
   browserTmpDir = BROWSER_TMP_DIR,
   osTmpDir = os.tmpdir(),
+  posixTmpDir = '/tmp',
+  platform = process.platform,
   maxAgeMs = ORPHAN_MAX_AGE_MS,
   activeDirs = activeJobTmpDirs,
 } = {}) {
@@ -123,6 +169,9 @@ export async function sweepStaleRenderTempDirs({
   }
   if (osTmpDir && path.resolve(osTmpDir) !== path.resolve(browserTmpDir || '')) {
     targets.push({ root: path.resolve(osTmpDir), prefix: 'ordo-html-render-' });
+  }
+  if (platform !== 'win32' && posixTmpDir) {
+    targets.push({ root: path.resolve(posixTmpDir), prefix: 'ordo-s-' });
   }
 
   let scanned = 0;
@@ -418,7 +467,8 @@ export function createRenderServer({ enableAutoSweep = true } = {}) {
         const result = await runIsolatedChild(job, timeoutMs, { signal: ac.signal });
         if (!res.writableEnded) sendJson(res, 200, result);
       } catch (err) {
-        if (!res.writableEnded) sendJson(res, 422, { ok: false, error: err?.message || String(err) });
+        const infra = isInfraRenderError(err);
+        if (!res.writableEnded) sendJson(res, infra ? 503 : 422, { ok: false, error: err?.message || String(err), isInfraError: infra });
       } finally {
         if (release) release();
       }
@@ -461,7 +511,8 @@ export function createRenderServer({ enableAutoSweep = true } = {}) {
         const result = await runIsolatedChild(job, baseTimeoutMs, { signal: ac.signal });
         if (!res.writableEnded) sendJson(res, 200, result);
       } catch (err) {
-        if (!res.writableEnded) sendJson(res, 422, { ok: false, error: err?.message || String(err) });
+        const infra = isInfraRenderError(err);
+        if (!res.writableEnded) sendJson(res, infra ? 503 : 422, { ok: false, error: err?.message || String(err), isInfraError: infra });
       } finally {
         if (release) release();
       }

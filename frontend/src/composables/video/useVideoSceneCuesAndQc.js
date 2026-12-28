@@ -180,7 +180,7 @@ export function useVideoSceneCuesAndQc(ctx) {
 
   function toggleSelectAllCues() {
     if (selectedCueIndices.value.length === sceneEdit.subtitles.length) {
-      selectedCueIndices.value = [];
+      clearSelectedCues();
     } else {
       selectedCueIndices.value = sceneEdit.subtitles.map((_, idx) => idx);
     }

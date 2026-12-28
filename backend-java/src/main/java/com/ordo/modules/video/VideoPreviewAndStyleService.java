@@ -120,8 +120,13 @@ final class VideoPreviewAndStyleService {
             }
         }
         Map<String, Object> updatedScene = support.signSceneUrls(repository.findScene(userId, sceneId).orElseThrow());
-        tryAutoStitchFullPreview(userId, projectId);
-        return Map.of("ok", true, "scene", updatedScene, "previewFps", previewFps);
+        String previewVideoUrl = tryAutoStitchFullPreview(userId, projectId);
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("ok", true);
+        out.put("scene", updatedScene);
+        out.put("previewFps", previewFps);
+        if (!previewVideoUrl.isBlank()) out.put("previewVideoUrl", previewVideoUrl);
+        return out;
     }
 
     /**

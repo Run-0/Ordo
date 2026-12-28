@@ -166,6 +166,7 @@ export class CdpClient {
     this.nextId = 1;
     this.pending = new Map();
     this.listeners = new Map();
+    this.eventWaiters = new Set();
     this.pageExceptions = [];
     this.closed = false;
   }
@@ -174,6 +175,9 @@ export class CdpClient {
       clearTimeout(entry.timer);
       this.pending.delete(id);
       entry.reject(new Error(reason));
+    }
+    for (const waiter of [...this.eventWaiters]) {
+      waiter.cancel(new Error(reason));
     }
   }
   async open() {
@@ -237,14 +241,43 @@ export class CdpClient {
   }
   waitEvent(method, timeoutMs = 15000) {
     return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => reject(new Error(`等待浏览器事件超时: ${method}`)), timeoutMs);
-      if (typeof timer.unref === 'function') timer.unref();
-      const handler = (params) => {
+      if (this.closed) {
+        reject(new Error(`CDP 连接已关闭，无法等待事件 ${method}`));
+        return;
+      }
+      let settled = false;
+      const cleanup = () => {
         clearTimeout(timer);
-        const arr = this.listeners.get(method) || [];
-        this.listeners.set(method, arr.filter((fn) => fn !== handler));
+        this.eventWaiters.delete(waiter);
+        const arr = this.listeners.get(method);
+        if (arr) {
+          const next = arr.filter((fn) => fn !== handler);
+          if (next.length > 0) this.listeners.set(method, next);
+          else this.listeners.delete(method);
+        }
+      };
+      const handler = (params) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
         resolve(params);
       };
+      const timer = setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        reject(new Error(`等待浏览器事件超时: ${method}`));
+      }, timeoutMs);
+      if (typeof timer.unref === 'function') timer.unref();
+      const waiter = {
+        cancel: (err) => {
+          if (settled) return;
+          settled = true;
+          cleanup();
+          reject(err);
+        },
+      };
+      this.eventWaiters.add(waiter);
       this.on(method, handler);
     });
   }

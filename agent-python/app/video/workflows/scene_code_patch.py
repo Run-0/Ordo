@@ -9,7 +9,7 @@ from app.video.workflows.storyboard_graph import _safe_float
 _THINK_BLOCK_RE = re.compile(r"<think>[\s\S]*?</think>", re.IGNORECASE)
 _SR_MARKER_RE = re.compile(r"<<<<<<<\s*SEARCH\b")
 _SR_BLOCK_RE = re.compile(
-    r"<<<<<<<\s*SEARCH\s*\n([\s\S]*?)\n=======\s*\n([\s\S]*?)\n>>>>>>>\s*REPLACE",
+    r"<<<<<<<\s*SEARCH\s*\n([\s\S]*?)\n=======\s*\n([\s\S]*?)(?:\n)?>>>>>>>\s*REPLACE",
     re.MULTILINE,
 )
 _INTERVAL_RE = re.compile(r"(\d+(?:\.\d+)?)\s*(?:s|秒)?\s*[-–~至到]\s*(\d+(?:\.\d+)?)\s*(?:s|秒)?", re.IGNORECASE)
@@ -150,21 +150,29 @@ def _resolve_dimensions(aspect_ratio: str) -> tuple[int, int]:
 
 def _resolve_theme_tone(style_meta: dict[str, Any] | None, world_preset: str) -> tuple[bool, str]:
     meta = style_meta if isinstance(style_meta, dict) else {}
-    bg_stops = meta.get("bgStops")
+    tone = str(meta.get("tone") or "").strip().lower()
     is_light: bool | None = None
-    if isinstance(bg_stops, list) and bg_stops:
-        raw = str(bg_stops[0] or "").strip().lstrip("#")
-        if len(raw) == 3:
-            raw = "".join(ch * 2 for ch in raw)
-        if len(raw) == 6:
-            try:
-                r = int(raw[0:2], 16) / 255.0
-                g = int(raw[2:4], 16) / 255.0
-                b = int(raw[4:6], 16) / 255.0
-                lum = 0.2126 * r + 0.7152 * g + 0.0722 * b
-                is_light = lum > 0.55
-            except ValueError:
-                is_light = None
+    if tone == "light":
+        is_light = True
+    elif tone == "dark":
+        is_light = False
+    elif isinstance(meta.get("isLight"), bool):
+        is_light = bool(meta["isLight"])
+    else:
+        bg_stops = meta.get("bgStops")
+        if isinstance(bg_stops, list) and bg_stops:
+            raw = str(bg_stops[0] or "").strip().lstrip("#")
+            if len(raw) == 3:
+                raw = "".join(ch * 2 for ch in raw)
+            if len(raw) == 6:
+                try:
+                    r = int(raw[0:2], 16) / 255.0
+                    g = int(raw[2:4], 16) / 255.0
+                    b = int(raw[4:6], 16) / 255.0
+                    lum = 0.2126 * r + 0.7152 * g + 0.0722 * b
+                    is_light = lum > 0.55
+                except ValueError:
+                    is_light = None
     if is_light is None:
         is_light = str(world_preset or "").strip().lower() == "fable"
     return is_light, ("浅色暖纸主题 (Light Paper)" if is_light else "深色暗调主题 (Dark Mode)")

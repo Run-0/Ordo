@@ -298,14 +298,29 @@ final class VideoSceneCodeService {
             return out;
         } catch (ApiException ex) {
             if (ownJob) {
-                repository.updateJobStatus(jobId, "FAILED", 100, ex.getMessage(), Map.of());
-                support.emitProgress(jobId, "FAILED", 100, ex.getMessage(), Map.of("sceneId", sceneId));
+                if (support.isJobCancelled(jobId) || support.isCancelledException(ex)) {
+                    support.markJobCancelled(jobId, Map.of("sceneId", sceneId));
+                } else {
+                    repository.updateJobStatus(jobId, "FAILED", 100, ex.getMessage(), Map.of());
+                    support.emitProgress(jobId, "FAILED", 100, ex.getMessage(), Map.of("sceneId", sceneId));
+                }
+            }
+            throw ex;
+        } catch (RuntimeException ex) {
+            if (ownJob) {
+                if (support.isJobCancelled(jobId) || support.isCancelledException(ex)) {
+                    support.markJobCancelled(jobId, Map.of("sceneId", sceneId));
+                } else {
+                    String msg = ex.getMessage() != null && !ex.getMessage().isBlank() ? ex.getMessage() : "单段代码生成失败。";
+                    repository.updateJobStatus(jobId, "FAILED", 100, msg, Map.of());
+                    support.emitProgress(jobId, "FAILED", 100, msg, Map.of("sceneId", sceneId));
+                }
             }
             throw ex;
         }
     }
 
-    private static String buildPreviousSceneSummary(List<Map<String, Object>> allScenes, int sceneOrder) {
+    static String buildPreviousSceneSummary(List<Map<String, Object>> allScenes, int sceneOrder) {
         for (Map<String, Object> other : allScenes) {
             if (((Number) other.get("sceneOrder")).intValue() == sceneOrder - 1) {
                 StringBuilder prevSb = new StringBuilder();

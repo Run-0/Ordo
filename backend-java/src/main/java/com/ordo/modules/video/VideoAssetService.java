@@ -121,8 +121,16 @@ public class VideoAssetService {
     }
 
     public Map<String, Object> deleteBgm(long userId, String bgmId) {
+        Map<String, Object> existing = repository.findUserBgm(userId, bgmId).orElse(null);
         int deleted = repository.deleteUserBgm(userId, bgmId);
         if (deleted == 0) throw ApiException.notFound("配乐不存在或无权删除。");
+        if (existing != null) {
+            VideoMediaFileHelper.deleteBgmFileQuietly(
+                    support.resolveMediaRoot(),
+                    stringVal(existing.get("filePath")),
+                    stringVal(existing.get("mediaUrl"))
+            );
+        }
         return Map.of("ok", true, "deletedId", bgmId);
     }
 
@@ -166,7 +174,7 @@ public class VideoAssetService {
         repository.insertStyle(id, userId, slug, compiledName, "用户导入编译风格", "imported_md", rawInput, compiledMd, adaptNotes, meta);
         Map<String, Object> saved = repository.findStyleAccessible(userId, id)
                 .orElseThrow(() -> new ApiException(HttpStatus.INTERNAL_SERVER_ERROR, "风格保存失败。"));
-        return Map.of("ok", true, "style", saved, "adaptNotes", adaptNotes);
+        return Map.of("ok", true, "style", support.signStyleUrls(saved), "adaptNotes", adaptNotes);
     }
 
     @SuppressWarnings("unchecked")
@@ -188,7 +196,8 @@ public class VideoAssetService {
 
         int updated = repository.updateUserStyle(userId, styleId, name, md, meta);
         if (updated == 0) throw ApiException.notFound("风格不存在或无权修改。");
-        return Map.of("ok", true, "style", repository.findStyleAccessible(userId, styleId).orElseThrow());
+        Map<String, Object> saved = repository.findStyleAccessible(userId, styleId).orElseThrow();
+        return Map.of("ok", true, "style", support.signStyleUrls(saved));
     }
 
     @SuppressWarnings("unchecked")

@@ -128,6 +128,13 @@ def _run_layer1a_concepts(state: dict[str, Any]) -> dict[str, Any]:
             code="CONCEPTS_PARSE_ERROR",
             usage_records=usage_records,
         ) from exc
+    if not isinstance(parsed, dict):
+        raise WorkflowError(
+            "概念生成返回格式异常（顶层须为 JSON 对象），请重试。",
+            status_code=502,
+            code="CONCEPTS_PARSE_ERROR",
+            usage_records=usage_records,
+        )
 
     raw_rec_slug = str(parsed.get("recommendedStyleSlug") or "").strip()
     recommended_style_slug = (
@@ -141,7 +148,7 @@ def _run_layer1a_concepts(state: dict[str, Any]) -> dict[str, Any]:
     else:
         rec_tone = str((BUILTIN_STYLES_BY_SLUG.get(recommended_style_slug, {}).get("meta") or {}).get("tone") or "dark").lower()
         world_preset = "fable" if rec_tone == "light" else _infer_world_preset(topic, style_name, explicit_preset)
-    metaphors_raw = parsed.get("conceptMetaphors") if isinstance(parsed, dict) else []
+    metaphors_raw = parsed.get("conceptMetaphors")
     metaphors: list[dict[str, Any]] = []
     if isinstance(metaphors_raw, list):
         for idx_m, m in enumerate(metaphors_raw[:MAX_SCENES]):

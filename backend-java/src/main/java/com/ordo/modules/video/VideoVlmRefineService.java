@@ -146,6 +146,7 @@ final class VideoVlmRefineService {
         payload.put("worldPreset", worldPreset);
         payload.put("conceptMetaphors", project.getOrDefault("conceptMetaphors", List.of()));
         payload.put("visualBible", visualBible);
+        payload.put("prevSceneSummary", VideoSceneCodeService.buildPreviousSceneSummary(allScenes, sceneOrder));
         payload.put("scene", sceneBrief);
         payload.put("styleSlug", style.get("slug"));
         payload.put("styleMarkdown", style.get("compiledStyleMarkdown"));

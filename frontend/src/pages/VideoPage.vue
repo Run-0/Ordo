@@ -233,7 +233,7 @@
               id="video-approve-sample-btn"
               size="small"
               type="primary"
-              :loading="s.busyAction === 'gen_all'"
+              :loading="s.busyAction === 'approve_sample' || s.busyAction === 'gen_all'"
               :disabled="s.busy"
               @click="s.approveAndGenerateAll"
             >

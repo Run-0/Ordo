@@ -13,9 +13,38 @@ export function useVideoJobRunner(ctx) {
     cancelling: false,
   });
   let videoAbortController = null;
+  let runToken = 0;
+  let activeRunToken = 0;
+
+  function sleepWithAbort(ms, signal) {
+    if (!signal) return new Promise((r) => window.setTimeout(r, ms));
+    if (signal.aborted) return Promise.resolve();
+    return new Promise((resolve) => {
+      const timer = window.setTimeout(() => {
+        signal.removeEventListener('abort', onAbort);
+        resolve();
+      }, ms);
+      const onAbort = () => {
+        window.clearTimeout(timer);
+        resolve();
+      };
+      signal.addEventListener('abort', onAbort, { once: true });
+    });
+  }
+
+  function replaceAbortController(reason = 'SUPERSEDED') {
+    const prev = videoAbortController;
+    if (prev) {
+      try { prev.abort(reason); } catch { /* ignore */ }
+    }
+    const next = new AbortController();
+    videoAbortController = next;
+    activeRunToken = ++runToken;
+    return { controller: next, signal: next.signal, token: activeRunToken };
+  }
 
   function beginSyncVideoProgress(message, meta = {}) {
-    videoAbortController = new AbortController();
+    const { signal } = replaceAbortController();
     jobProgress.active = true;
     jobProgress.percent = 0;
     jobProgress.message = message || '正在调用大模型处理中…';
@@ -30,10 +59,13 @@ export function useVideoJobRunner(ctx) {
       startedAt: meta.startedAt || Date.now(),
       onCancel: stopActiveVideoTask,
     });
-    return videoAbortController.signal;
+    return signal;
   }
 
-  function endVideoProgress() {
+  function endVideoProgress(expectedSignal = null) {
+    if (expectedSignal && videoAbortController && videoAbortController.signal !== expectedSignal) {
+      return;
+    }
     jobProgress.active = false;
     jobProgress.percent = 0;
     jobProgress.message = '';
@@ -42,6 +74,17 @@ export function useVideoJobRunner(ctx) {
     jobProgress.cancelling = false;
     videoAbortController = null;
     wb.clearVideoTask?.();
+  }
+
+  function abortLocalTracking() {
+    activeRunToken = ++runToken;
+    const ctrl = videoAbortController;
+    videoAbortController = null;
+    if (ctrl) {
+      try { ctrl.abort('UNMOUNTED'); } catch { /* ignore */ }
+    }
+    jobProgress.active = false;
+    jobProgress.cancelling = false;
   }
 
   async function stopActiveVideoTask() {
@@ -73,8 +116,7 @@ export function useVideoJobRunner(ctx) {
   }
 
   async function awaitVideoJob(jobId, fallbackMsg = '任务执行中…', meta = {}) {
-    videoAbortController = new AbortController();
-    const signal = videoAbortController.signal;
+    const { signal, token } = replaceAbortController();
     jobProgress.active = true;
     jobProgress.percent = 5;
     jobProgress.message = fallbackMsg;
@@ -97,7 +139,7 @@ export function useVideoJobRunner(ctx) {
     try {
       if (typeof wb.streamSseGet === 'function') {
         await wb.streamSseGet(`/api/video/jobs/${jobId}/stream`, (_ev, data) => {
-          if (!data || typeof data !== 'object') return;
+          if (token !== activeRunToken || !data || typeof data !== 'object') return;
           if (typeof data.progress === 'number') {
             jobProgress.percent = Math.max(0, Math.min(100, data.progress));
           }
@@ -153,7 +195,7 @@ export function useVideoJobRunner(ctx) {
           throw pollErr;
         }
       }
-      await new Promise((r) => window.setTimeout(r, 2000));
+      await sleepWithAbort(2000, signal);
     }
 
     if (terminalStatus === 'CANCELLED') {
@@ -223,6 +265,7 @@ export function useVideoJobRunner(ctx) {
     jobProgress,
     beginSyncVideoProgress,
     endVideoProgress,
+    abortLocalTracking,
     stopActiveVideoTask,
     awaitVideoJob,
     resumeRecoveredVideoJob,

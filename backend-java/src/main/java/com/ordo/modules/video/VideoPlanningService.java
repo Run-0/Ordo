@@ -191,8 +191,8 @@ public class VideoPlanningService {
     }
 
     public Map<String, Object> deleteProject(long userId, String projectId) {
-        int deleted = repository.deleteProject(userId, projectId);
-        if (deleted == 0) throw ApiException.notFound("视频项目不存在。");
+        if (repository.deleteProject(userId, projectId) == 0) throw ApiException.notFound("视频项目不存在。");
+        VideoMediaFileHelper.deleteProjectMediaQuietly(support.resolveMediaRoot(), userId, projectId);
         return Map.of("ok", true, "deletedId", projectId);
     }
 
@@ -634,7 +634,7 @@ public class VideoPlanningService {
                 .orElseThrow(() -> ApiException.notFound("单段不存在。"));
         String rawBadge = body.containsKey("badge") ? stringVal(body.get("badge")).trim() : stringVal(existing.get("badge"));
         String rawKeyword = body.containsKey("keyword") ? stringVal(body.get("keyword")).trim() : stringVal(existing.get("keyword"));
-        String badge = rawBadge.length() > 64 ? rawBadge.substring(0, 64) : rawBadge;
+        String badge = rawBadge.length() > 32 ? rawBadge.substring(0, 32) : rawBadge;
         String keyword = rawKeyword.length() > 64 ? rawKeyword.substring(0, 64) : rawKeyword;
         String narration = body.containsKey("narration") ? stringVal(body.get("narration")).trim() : stringVal(existing.get("narration"));
         String visualIntent = body.containsKey("visualIntent") ? stringVal(body.get("visualIntent")).trim() : stringVal(existing.get("visualIntent"));

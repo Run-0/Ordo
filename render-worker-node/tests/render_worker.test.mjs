@@ -612,3 +612,92 @@ test('JS runtime exceptions fail QC loudly, .ordo-cue is exempted from absBottom
   assert.ok(subIssues.length > 0, JSON.stringify(cueBottomRes.qcReport.issues));
   assert.ok(!subIssues[0].fixHint.includes('section.ordo-cue'), subIssues[0].fixHint);
 });
+
+test('Production mode requires explicit INTERNAL_TOKEN (BUG-11)', async () => {
+  const { resolveInternalToken } = await import('../server.mjs');
+  assert.equal(resolveInternalToken({ NODE_ENV: 'production', INTERNAL_TOKEN: 'prod-secret-token' }), 'prod-secret-token');
+  assert.throws(
+    () => resolveInternalToken({ NODE_ENV: 'production', INTERNAL_TOKEN: '' }),
+    /INTERNAL_TOKEN/,
+  );
+  assert.equal(resolveInternalToken({ NODE_ENV: 'development' }), 'ordo-dev-internal-token-change-me');
+});
+
+test('Batch 2 P2/P3 guards: infra error classification, POSIX ordo-s sweep, CdpClient.waitEvent cleanup, unified theme tone, and blank subtitle QC', async () => {
+  const { isInfraRenderError, sweepStaleRenderTempDirs } = await import('../server.mjs');
+  const { CdpClient } = await import('../core/html_cdp_browser.mjs');
+  const { resolveStyleTokens } = await import('../core/html_scene_doc.mjs');
+
+  // BUG-12: infra errors vs scene code errors
+  assert.equal(isInfraRenderError(new Error('渲染子进程异常退出 (exit=137)')), true);
+  assert.equal(isInfraRenderError(new Error('渲染排队期间客户端已取消')), true);
+  assert.equal(isInfraRenderError(new Error('WebSocket is not defined')), true);
+  assert.equal(isInfraRenderError(new Error('安全沙箱拦截：禁止网络请求')), false);
+
+  // BUG-13: POSIX sweep cleans stale ordo-s-* directories
+  const fakeRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'ordo-p2-sweep-'));
+  try {
+    const stalePosixDir = path.join(fakeRoot, 'ordo-s-stale01');
+    fs.mkdirSync(stalePosixDir, { recursive: true });
+    const oldTime = new Date(Date.now() - 20 * 60 * 1000);
+    fs.utimesSync(stalePosixDir, oldTime, oldTime);
+    const res = await sweepStaleRenderTempDirs({
+      browserTmpDir: '',
+      osTmpDir: '',
+      posixTmpDir: fakeRoot,
+      platform: 'linux',
+      maxAgeMs: 5 * 60 * 1000,
+    });
+    assert.equal(res.removed, 1);
+    assert.equal(fs.existsSync(stalePosixDir), false);
+  } finally {
+    fs.rmSync(fakeRoot, { recursive: true, force: true });
+  }
+
+  // BUG-14: CdpClient.waitEvent removes listener on timeout & rejects immediately on _rejectAll
+  const fakeCdp = Object.create(CdpClient.prototype);
+  fakeCdp.pending = new Map();
+  fakeCdp.listeners = new Map();
+  fakeCdp.eventWaiters = new Set();
+  fakeCdp.closed = false;
+  const keepAlive = setTimeout(() => {}, 500);
+  try {
+    await assert.rejects(() => fakeCdp.waitEvent('Page.loadEventFired', 25), /等待浏览器事件超时/);
+  } finally {
+    clearTimeout(keepAlive);
+  }
+  assert.equal(fakeCdp.listeners.get('Page.loadEventFired'), undefined);
+  assert.equal(fakeCdp.eventWaiters.size, 0);
+
+  const pendingWait = fakeCdp.waitEvent('Page.frameStoppedLoading', 15000);
+  assert.equal(fakeCdp.eventWaiters.size, 1);
+  fakeCdp._rejectAll('CDP WebSocket 连接意外断开');
+  await assert.rejects(() => pendingWait, /意外断开/);
+  assert.equal(fakeCdp.eventWaiters.size, 0);
+  assert.equal(fakeCdp.listeners.get('Page.frameStoppedLoading'), undefined);
+
+  // BUG-17: unified tone -> isLight -> luminance > 0.55
+  assert.equal(resolveStyleTokens({ bgStops: ['#DCE8F2', '#CBD8E6'] }).isLight, true);
+  assert.equal(resolveStyleTokens({ tone: 'dark', bgStops: ['#FBF8F1', '#EDE5D5'] }).isLight, false);
+  assert.equal(resolveStyleTokens({ isLight: true, bgStops: ['#0B1221', '#070D1B'] }).isLight, true);
+
+  // BUG-26: whitespace-only subtitles do not trigger SUBTITLE_MISSING
+  const cleanHtml = `<!doctype html><html><body style="background:#0B1221;color:#F8FAFC;">
+    <div id="hero" style="padding:120px;font-size:64px;font-weight:700;">主舞台内容</div>
+    <script>
+      OrdoMotion.registerScene((t) => {
+        document.getElementById('hero').style.transform = 'translateX(' + (t * 25).toFixed(1) + 'px)';
+      });
+    </script>
+  </body></html>`;
+  const blankSubRes = await runSandboxJob({
+    mode: 'qc',
+    code: cleanHtml,
+    width: 1920,
+    height: 1080,
+    duration: 4.0,
+    subtitles: [{ startSec: 0, endSec: 4, text: '   ' }],
+  });
+  const missingSubIssues = (blankSubRes.qcReport.issues || []).filter((i) => i.code === 'SUBTITLE_MISSING');
+  assert.equal(missingSubIssues.length, 0, JSON.stringify(blankSubRes.qcReport.issues));
+});

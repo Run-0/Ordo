@@ -1,4 +1,4 @@
-import { computed, onMounted, reactive, ref, watch } from 'vue';
+import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue';
 import {
   audioModeOptions,
   extractStartSecFromInstruction,
@@ -277,11 +277,15 @@ export function useVideoStudio(wb) {
     previewTab.value = 'full';
   }
 
+  let detailReqSeq = 0;
+
   async function loadProjectDetail(projectId, { preserveError = false, targetSceneId = '' } = {}) {
     if (!projectId) return;
+    const reqSeq = ++detailReqSeq;
     if (!preserveError) errorMsg.value = '';
     try {
       const data = await wb.request(`/api/video/projects/${projectId}`);
+      if (reqSeq !== detailReqSeq) return;
       activeProjectId.value = projectId;
       activeProject.value = data.project;
       concepts.syncConceptsFromProject(data.project);
@@ -299,6 +303,7 @@ export function useVideoStudio(wb) {
       }
       previewTab.value = (matchedTarget || !hasFullVideo) ? 'scene' : 'full';
     } catch (err) {
+      if (reqSeq !== detailReqSeq) return;
       errorMsg.value = err.message;
     }
   }
@@ -371,6 +376,11 @@ export function useVideoStudio(wb) {
 
   onMounted(() => {
     bootstrapVideoStudio();
+  });
+
+  onUnmounted(() => {
+    detailReqSeq += 1;
+    jobRunner.abortLocalTracking();
   });
 
   return reactive({

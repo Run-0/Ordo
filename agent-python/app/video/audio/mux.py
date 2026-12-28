@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 import os
 from pathlib import Path
 import shutil
@@ -29,6 +30,16 @@ def resolve_ffmpeg_bin() -> str:
     return "ffmpeg"
 
 
+def _safe_finite_float(val: Any, default: float) -> float:
+    if val is None or isinstance(val, bool):
+        return default
+    try:
+        num = float(val)
+        return num if math.isfinite(num) else default
+    except (TypeError, ValueError):
+        return default
+
+
 def _fmt_srt_time(ms: int) -> str:
     safe_ms = max(0, int(round(ms)))
     hrs = safe_ms // 3_600_000
@@ -55,8 +66,10 @@ def generate_srt_content(scenes: Sequence[dict[str, Any]]) -> str:
                 text = str(sub.get("text") or "").strip()
                 if not text:
                     continue
-                s_ms = max(0, int(round(float(sub.get("startSec", sub.get("start", 0.0))) * 1000)))
-                e_ms = min(dur_ms, int(round(float(sub.get("endSec", sub.get("end", 0.0))) * 1000)))
+                s_ms = max(0, int(round(_safe_finite_float(sub.get("startSec", sub.get("start", 0.0)), 0.0) * 1000)))
+                if s_ms >= dur_ms:
+                    continue
+                e_ms = min(dur_ms, int(round(_safe_finite_float(sub.get("endSec", sub.get("end", 0.0)), 0.0) * 1000)))
                 if e_ms <= s_ms:
                     e_ms = min(dur_ms, s_ms + 1500)
                 blocks.append(
@@ -165,8 +178,10 @@ def mux_final_video(
     tmp = (work_dir or output_mp4_path.parent).resolve()
     tmp.mkdir(parents=True, exist_ok=True)
 
+    if not scenes:
+        raise ValueError("scenes 不能为空")
     clip_paths = [Path(s["clipPath"]) for s in scenes]
-    total_duration = sum(float(s.get("durationSec") or 4.0) for s in scenes)
+    total_duration = sum(_safe_finite_float(s.get("durationSec"), 4.0) for s in scenes)
 
     # 1. Generate SRT
     output_srt_path.parent.mkdir(parents=True, exist_ok=True)
@@ -235,17 +250,19 @@ def mux_final_video(
     cursor_sec = 0.0
     for scene in scenes:
         for ev in scene.get("sfxEvents") or []:
+            if not isinstance(ev, dict):
+                continue
             raw_type = ev.get("type")
             kind = ("tick" if raw_type is None else str(raw_type)).strip().lower()
             if kind in ("silent", "none", ""):
                 continue
             safe_kind = kind if kind in SFX_TYPES else "click"
-            at_sec = cursor_sec + float(ev.get("at", 0.0))
+            at_sec = cursor_sec + max(0.0, _safe_finite_float(ev.get("at"), 0.0))
             delay_ms = max(0, int(round(at_sec * 1000)))
-            gain = max(0.05, min(0.85, float(ev.get("gain", 0.45))))
+            gain = max(0.05, min(0.85, _safe_finite_float(ev.get("gain"), 0.45)))
             wav = synthesize_sfx_wav(safe_kind, sfx_dir / f"{safe_kind}.wav")
             global_sfx.append((delay_ms, wav, gain))
-        cursor_sec += float(scene.get("durationSec") or 4.0)
+        cursor_sec += _safe_finite_float(scene.get("durationSec"), 4.0)
     # Evenly subsample SFX events across long films instead of truncating the tail
     if len(global_sfx) > 36:
         step = (len(global_sfx) - 1) / 35.0

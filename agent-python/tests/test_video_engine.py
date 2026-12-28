@@ -2450,4 +2450,148 @@ def test_deterministic_templates_smart_clip_without_mid_clause_fragments():
     assert "大多数人思考问题，靠的都是直觉反应。" in wb_html  # full subtitle stays intact in __ORDO_SUBTITLES__
 
 
+def test_p1_path_guard_rejects_traversal_ids_and_out_of_bounds_paths(tmp_path, monkeypatch):
+    import pytest
+    from app.llm.client import WorkflowError
+    from app.video.path_guard import make_safe_work_dir, resolve_within_media_root, validate_safe_id
+    from app.video.storage import LocalVolumeStorage
+
+    media_root = tmp_path / "media"
+    tmp_root = tmp_path / "tmp"
+    monkeypatch.setenv("VIDEO_TMP_DIR", str(tmp_root))
+    storage = LocalVolumeStorage(media_root)
+
+    inside = media_root / "u_1" / "bgm.mp3"
+    inside.parent.mkdir(parents=True, exist_ok=True)
+    inside.write_bytes(b"ID3")
+    outside = tmp_path / "secret.txt"
+    outside.write_text("secret", encoding="utf-8")
+
+    assert resolve_within_media_root(str(inside), storage) == inside.resolve()
+    with pytest.raises(WorkflowError) as exc_out:
+        resolve_within_media_root(str(outside), storage)
+    assert exc_out.value.status_code == 400 and exc_out.value.code == "PATH_OUT_OF_BOUNDS"
+
+    for bad_id in ("../escape", "proj/sub", "a\\b", "", "a" * 65):
+        with pytest.raises(WorkflowError) as exc_id:
+            validate_safe_id(bad_id, "projectId")
+        assert exc_id.value.status_code == 400 and exc_id.value.code == "INVALID_IDENTIFIER"
+
+    with pytest.raises(WorkflowError):
+        make_safe_work_dir("mux", project_id="../../etc")
+    ok_dir = make_safe_work_dir("mux", project_id="vproj_ok-1", entity_id="vsc_1")
+    assert ok_dir.is_dir() and ok_dir.resolve().is_relative_to(tmp_root.resolve())
+
+
+def test_p2_p3_infra_concepts_subtitles_theme_patch_cue_and_mux(monkeypatch):
+    import pytest
+    from app.llm.client import LlmChatResult, LlmConfig, WorkflowError
+    from app.video.audio.mux import generate_srt_content
+    from app.video.renderer_client import _looks_like_infra_message
+    from app.video.router import MuxProjectRequest, mux_project
+    from app.video.workflows.cue_blocks import extract_updated_cue_blocks, splice_locked_cue_blocks
+    from app.video.workflows.scene_code_patch import _apply_search_replace_blocks, _resolve_theme_tone
+    from app.video.workflows.storyboard_graph import run_concepts_pipeline
+    from app.video.workflows.storyboard_normalize import _normalize_cinema_segments
+
+    # BUG-12: infra message matching
+    assert _looks_like_infra_message("渲染子进程异常退出 (exit=137)") is True
+    assert _looks_like_infra_message("渲染排队期间客户端已取消") is True
+    assert _looks_like_infra_message("ReferenceError: WebSocket is not defined") is True
+
+    # BUG-15: top-level JSON array in concepts returns 502 WorkflowError instead of AttributeError
+    async def fake_array_chat(self, messages, *, task_label="AI", max_output_tokens=None, temperature=None):
+        return LlmChatResult(
+            content='[{"concept": "array-top-level"}]',
+            finish_reason="stop",
+            usage={"prompt_tokens": 10, "completion_tokens": 10, "total_tokens": 20},
+            estimated_cny=0.0,
+            request_id="req-arr",
+            provider="Mock",
+            model="mock",
+            latency_ms=1,
+        )
+
+    monkeypatch.setattr("app.llm.client.AsyncLlmClient.chat", fake_array_chat)
+    with pytest.raises(WorkflowError) as exc_arr:
+        run_concepts_pipeline(
+            topic="测试顶层数组容错",
+            knowledge_mode="NONE",
+            llm_config=LlmConfig(
+                provider_id="mock",
+                provider_name="Mock",
+                base_url="https://api.example.com/v1",
+                model="mock",
+                api_key="sk-mock",
+                check_balance=False,
+            ),
+        )
+    assert exc_arr.value.status_code == 502 and exc_arr.value.code == "CONCEPTS_PARSE_ERROR"
+
+    # BUG-16: subtitles > 34s are scaled inside dur, and SRT skips s_ms >= dur_ms
+    norm = _normalize_cinema_segments(
+        [{
+            "title": "超长段落",
+            "durationSec": 45.0,
+            "subtitles": [
+                {"startSec": 0.0, "endSec": 18.0, "text": "第一句"},
+                {"startSec": 18.0, "endSec": 36.0, "text": "第二句"},
+                {"startSec": 36.0, "endSec": 45.0, "text": "第三句"},
+            ],
+        }],
+        knowledge_mode="NONE",
+        visual_mode="simulation_stage",
+    )
+    assert norm[0]["durationSec"] <= 34.0
+    for sub in norm[0]["subtitles"]:
+        assert 0.0 <= sub["startSec"] <= sub["endSec"] <= norm[0]["durationSec"]
+
+    srt = generate_srt_content([{
+        "durationSec": 34.0,
+        "subtitles": [
+            {"startSec": 0.0, "endSec": 5.0, "text": "正常句"},
+            {"startSec": 35.0, "endSec": 40.0, "text": "越界句"},
+        ],
+    }])
+    assert "正常句" in srt and "越界句" not in srt
+
+    # BUG-17: unified tone -> isLight -> luminance > 0.55
+    assert _resolve_theme_tone({"bgStops": ["#DCE8F2", "#CBD8E6"]}, "nocturne")[0] is True
+    assert _resolve_theme_tone({"tone": "dark", "bgStops": ["#FBF8F1"]}, "fable")[0] is False
+    assert _resolve_theme_tone({"isLight": True, "bgStops": ["#0B1221"]}, "nocturne")[0] is True
+
+    # BUG-25a: empty REPLACE block deletes matched lines
+    patched, err = _apply_search_replace_blocks(
+        "line1\nremove_me\nline3",
+        "<<<<<<< SEARCH\nremove_me\n=======\n>>>>>>> REPLACE",
+    )
+    assert err == "" and patched is not None and "remove_me" not in patched
+
+    # BUG-25b: duplicate cue block rejected & nested <section> inside cue allowed
+    dup_out = (
+        "<!-- @ordo-cue-start:0 --><section data-ordo-cue='0'>A</section><!-- @ordo-cue-end:0 -->\n"
+        "<!-- @ordo-cue-start:0 --><section data-ordo-cue='0'>B</section><!-- @ordo-cue-end:0 -->"
+    )
+    blocks_dup, err_dup = extract_updated_cue_blocks(dup_out, [0])
+    assert not blocks_dup and "重复" in err_dup
+
+    base_doc = (
+        "<!-- @ordo-backdrop-start --><div id='bg'></div><!-- @ordo-backdrop-end -->\n"
+        "<!-- @ordo-cue-start:0 --><section data-ordo-cue='0'>old</section><!-- @ordo-cue-end:0 -->"
+    )
+    nested_cue = (
+        "<section data-ordo-cue='0'><section class='inner'>sub</section>"
+        "<style>.inner{color:red;}</style></section>"
+    )
+    spliced, err_nest = splice_locked_cue_blocks(base_doc, {0: nested_cue}, [0])
+    assert err_nest == "" and spliced is not None and "<section class='inner'>sub</section>" in spliced
+
+    # BUG-25c: empty scenes rejected with 400 SCENES_EMPTY
+    with pytest.raises(WorkflowError) as exc_mux:
+        mux_project(MuxProjectRequest(userId=1, projectId="vproj_empty", scenes=[]))
+    assert exc_mux.value.status_code == 400 and exc_mux.value.code == "SCENES_EMPTY"
+
+
+
+
 

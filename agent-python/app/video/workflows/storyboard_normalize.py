@@ -265,6 +265,16 @@ def _normalize_cinema_segments(
             dur = round(min(34.0, last_end + 0.6), 2)
         if subs:
             subs.sort(key=lambda item: float(item.get("startSec") or 0.0))
+            max_end = max(float(item.get("endSec") or 0.0) for item in subs)
+            if max_end > dur and max_end > 0:
+                scale = dur / max_end
+                prev_end = 0.0
+                for item in subs:
+                    s_val = round(max(prev_end, min(dur, float(item.get("startSec") or 0.0) * scale)), 2)
+                    e_val = round(max(s_val, min(dur, float(item.get("endSec") or 0.0) * scale)), 2)
+                    item["startSec"] = s_val
+                    item["endSec"] = e_val
+                    prev_end = e_val
             for idx_s in range(len(subs)):
                 subs[idx_s]["index"] = idx_s + 1
                 if idx_s < len(subs) - 1:

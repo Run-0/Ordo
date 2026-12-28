@@ -237,7 +237,7 @@ public class VideoExecutionSupport {
         String key = base.substring(prefix.length());
         long exp = Instant.now().getEpochSecond() + 7200L;
         String sig = computeMediaSignature(key, exp);
-        return base + "?exp=" + exp + "&sig=" + sig;
+        return base + "?exp=" + exp + "&sig=" + sig + VideoMediaFileHelper.resolveVersionParam(resolveMediaRoot(), key);
     }
 
     private String computeMediaSignature(String cleanKey, long exp) {
@@ -436,15 +436,9 @@ public class VideoExecutionSupport {
     boolean isCancelledException(Throwable ex) {
         Throwable cur = ex;
         while (cur != null) {
-            if (cur instanceof ApiException ae && "USER_CANCELLED".equals(ae.getCode())) {
-                return true;
-            }
-            if (cur instanceof PythonWorkflowException pwe && "USER_CANCELLED".equals(pwe.getCode())) {
-                return true;
-            }
-            if (cur instanceof InterruptedException || cur instanceof java.util.concurrent.CancellationException) {
-                return true;
-            }
+            if (cur instanceof ApiException ae && "USER_CANCELLED".equals(ae.getCode())) return true;
+            if (cur instanceof PythonWorkflowException pwe && "USER_CANCELLED".equals(pwe.getCode())) return true;
+            if (cur instanceof InterruptedException || cur instanceof java.util.concurrent.CancellationException) return true;
             cur = cur.getCause();
         }
         return false;
@@ -464,6 +458,7 @@ public class VideoExecutionSupport {
     }
 
     void emitProgress(String jobId, String status, int progress, String message, Map<String, Object> data) {
+        if (isJobCancelled(jobId) && !"CANCELLED".equals(status)) return;
         Map<String, Object> payload = new LinkedHashMap<>();
         payload.put("jobId", jobId);
         payload.put("status", status);

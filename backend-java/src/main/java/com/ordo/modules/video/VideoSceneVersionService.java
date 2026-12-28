@@ -107,8 +107,12 @@ final class VideoSceneVersionService {
                 nextHistory
         );
         Map<String, Object> updatedScene = support.signSceneUrls(repository.findScene(userId, sceneId).orElseThrow());
-        previewService.tryAutoStitchFullPreview(userId, projectId);
-        return Map.of("ok", true, "scene", updatedScene);
+        String previewVideoUrl = previewService.tryAutoStitchFullPreview(userId, projectId);
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("ok", true);
+        out.put("scene", updatedScene);
+        if (!previewVideoUrl.isBlank()) out.put("previewVideoUrl", previewVideoUrl);
+        return out;
     }
 
     @SuppressWarnings("unchecked")
@@ -152,8 +156,13 @@ final class VideoSceneVersionService {
                     remaining
             );
             Map<String, Object> updatedScene = support.signSceneUrls(repository.findScene(userId, sceneId).orElseThrow());
-            previewService.tryAutoStitchFullPreview(userId, projectId);
-            return Map.of("ok", true, "deletedTarget", "current", "scene", updatedScene);
+            String previewVideoUrl = previewService.tryAutoStitchFullPreview(userId, projectId);
+            Map<String, Object> out = new LinkedHashMap<>();
+            out.put("ok", true);
+            out.put("deletedTarget", "current");
+            out.put("scene", updatedScene);
+            if (!previewVideoUrl.isBlank()) out.put("previewVideoUrl", previewVideoUrl);
+            return out;
         }
 
         int targetIdx = body != null && body.get("historyIndex") instanceof Number n ? n.intValue() : -1;

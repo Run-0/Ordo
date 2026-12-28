@@ -142,7 +142,7 @@
     const bgStops = Array.isArray(meta.bgStops) && meta.bgStops.length >= 2
       ? meta.bgStops
       : ['#070D1B', '#0B1221', '#050914'];
-    const isLight = meta.tone ? String(meta.tone).toLowerCase() === 'light' : parseHexLum(bgStops[0]) > 0.55;
+    const isLight = String(meta.tone || '').trim().toLowerCase() === 'light' ? true : (String(meta.tone || '').trim().toLowerCase() === 'dark' ? false : (typeof meta.isLight === 'boolean' ? meta.isLight : parseHexLum(bgStops[0]) > 0.55));
     const accent = meta.accent || (isLight ? '#C2410C' : '#38BDF8');
     const ink = meta.textPrimary || (isLight ? '#1C1917' : '#F8FAFC');
     const muted = meta.textSecondary || (isLight ? '#57534E' : '#B6C4D6');

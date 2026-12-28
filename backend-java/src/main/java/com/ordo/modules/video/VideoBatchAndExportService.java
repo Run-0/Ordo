@@ -74,6 +74,7 @@ final class VideoBatchAndExportService {
         boolean force = body != null && Boolean.TRUE.equals(body.get("force"));
         boolean useLlm = body == null || body.get("useLlm") == null || Boolean.TRUE.equals(body.get("useLlm"));
         boolean async = body != null && Boolean.TRUE.equals(body.get("async"));
+        support.resolveOptionalVlmPayload(userId, body);
         String vlmProviderId = body != null ? stringVal(body.get("vlmProviderId")).trim() : "";
         String vlmModel = body != null ? stringVal(body.get("vlmModel")).trim() : "";
 
@@ -363,6 +364,7 @@ final class VideoBatchAndExportService {
         String rawOverride = body != null ? stringVal(body.get("audioModeOverride")).trim().toLowerCase() : "";
         String audioModeOverride = "silent".equals(rawOverride) ? "silent" : "";
         boolean hideSubtitles = body != null && Boolean.TRUE.equals(body.get("hideSubtitles"));
+        support.resolveOptionalVlmPayload(userId, body);
         String vlmProviderId = body != null ? stringVal(body.get("vlmProviderId")).trim() : "";
         String vlmModel = body != null ? stringVal(body.get("vlmModel")).trim() : "";
         String jobId = "vjob_" + UUID.randomUUID().toString().replace("-", "").substring(0, 12);
@@ -407,12 +409,11 @@ final class VideoBatchAndExportService {
             boolean hideSubtitles,
             boolean useLlm
     ) {
-        String aspectRatio = stringVal(project.get("aspectRatio")).isBlank() ? "16:9" : stringVal(project.get("aspectRatio"));
-        String worldPreset = stringVal(project.get("worldPreset")).isBlank() ? "nocturne" : stringVal(project.get("worldPreset"));
-        Map<String, Object> style = support.resolveStyleForProject(userId, stringVal(project.get("styleId")).trim(), worldPreset);
-        support.emitProgress(jobId, "RUNNING", 5, "正在检查各段缓存并启动原生 Skia 渲染…", Map.of("projectId", projectId));
-
         try {
+            String aspectRatio = stringVal(project.get("aspectRatio")).isBlank() ? "16:9" : stringVal(project.get("aspectRatio"));
+            String worldPreset = stringVal(project.get("worldPreset")).isBlank() ? "nocturne" : stringVal(project.get("worldPreset"));
+            Map<String, Object> style = support.resolveStyleForProject(userId, stringVal(project.get("styleId")).trim(), worldPreset);
+            support.emitProgress(jobId, "RUNNING", 5, "正在检查各段缓存并启动原生 Skia 渲染…", Map.of("projectId", projectId));
             List<Map<String, Object>> muxScenes = new ArrayList<>();
             int total = scenes.size();
             for (int i = 0; i < total; i++) {
@@ -452,6 +453,7 @@ final class VideoBatchAndExportService {
                     rPayload.put("audioMode", project.get("audioMode"));
                     rPayload.put("hideSubtitles", hideSubtitles);
                     Map<String, Object> renderRes = pythonVideoClient.renderScene(rPayload, currentTraceId());
+                    support.checkJobNotCancelled(jobId);
                     clipUrl = stringVal(renderRes.get("renderedClipUrl"));
                     if (!hideSubtitles) {
                         repository.updateSceneRenderedClip(userId, sceneId, clipUrl, fps);
@@ -463,6 +465,7 @@ final class VideoBatchAndExportService {
                 muxScenes.add(muxScene);
             }
 
+            support.checkJobNotCancelled(jobId);
             repository.updateJobStatus(jobId, "RUNNING", 86, "", Map.of("projectId", projectId));
             support.emitProgress(jobId, "RUNNING", 86, "正在通过 FFmpeg -c:v copy 无损拼接与混音…", Map.of("projectId", projectId));
             Map<String, Object> muxPayload = new LinkedHashMap<>();
@@ -484,7 +487,9 @@ final class VideoBatchAndExportService {
             muxPayload.put("bgmBeatOffsetMs", project.get("bgmBeatOffsetMs"));
             muxPayload.put("scenes", muxScenes);
 
+            support.checkJobNotCancelled(jobId);
             Map<String, Object> muxRes = pythonVideoClient.muxProject(muxPayload, currentTraceId());
+            support.checkJobNotCancelled(jobId);
             String videoUrl = stringVal(muxRes.get("outputVideoUrl"));
             String srtUrl = stringVal(muxRes.get("outputSrtUrl"));
             if (!isSilentVariant) {
@@ -531,6 +536,15 @@ final class VideoBatchAndExportService {
             }
             repository.updateJobStatus(jobId, "FAILED", 100, ex.getMessage(), Map.of());
             support.emitProgress(jobId, "FAILED", 100, ex.getMessage(), Map.of());
+            throw ex;
+        } catch (RuntimeException ex) {
+            if (support.isJobCancelled(jobId) || support.isCancelledException(ex)) {
+                support.markJobCancelled(jobId, Map.of("projectId", projectId));
+                throw new ApiException(HttpStatus.REQUEST_TIMEOUT, "已停止导出，原有成片已保留。", "USER_CANCELLED");
+            }
+            String msg = ex.getMessage() != null && !ex.getMessage().isBlank() ? ex.getMessage() : "成片渲染导出失败。";
+            repository.updateJobStatus(jobId, "FAILED", 100, msg, Map.of());
+            support.emitProgress(jobId, "FAILED", 100, msg, Map.of("projectId", projectId));
             throw ex;
         }
     }

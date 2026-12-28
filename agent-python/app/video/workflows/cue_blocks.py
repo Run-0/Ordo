@@ -36,7 +36,7 @@ _CUE_BLOCK_RE = re.compile(
 )
 _SCRIPT_TAG_RE = re.compile(r"(<script\b([^>]*)>)([\s\S]*?)(</script>)", re.IGNORECASE)
 _STYLE_TAG_RE = re.compile(r"<style\b[^>]*>[\s\S]*?</style>", re.IGNORECASE)
-_SECTION_CUE_RE = re.compile(r"<section\b[^>]*data-ordo-cue\s*=\s*[\"'](\d+)[\"'][^>]*>[\s\S]*?</section>", re.IGNORECASE)
+_SECTION_TOKEN_RE = re.compile(r"<section\b[^>]*>|</section\s*>", re.IGNORECASE)
 _ANY_MARKER_RE = re.compile(r"<!--\s*@ordo-(?:cue-(?:start|end):\d+|backdrop-(?:start|end))\s*-->", re.IGNORECASE)
 _FOREIGN_CUE_ATTR_RE = re.compile(r'data-ordo-cue\s*=\s*["\'](\d+)["\']', re.IGNORECASE)
 _REG_CUE_RE = re.compile(r"OrdoMotion\.registerCue\s*\(\s*(\d+)\b")
@@ -241,6 +241,45 @@ def build_locked_cue_context(doc: ParsedCueDocument, selected_indices: list[int]
     return editable_blocks_text, backdrop_summary
 
 
+def _find_balanced_cue_section_spans(html: str, cue_idx: int) -> list[tuple[int, int]]:
+    """Finds balanced <section data-ordo-cue="idx">...</section> spans with nested <section> support."""
+    open_re = re.compile(rf'<section\b[^>]*data-ordo-cue\s*=\s*["\']{cue_idx}["\'][^>]*>', re.IGNORECASE)
+    spans: list[tuple[int, int]] = []
+    pos = 0
+    while pos < len(html):
+        m = open_re.search(html, pos)
+        if m is None:
+            break
+        depth = 1
+        end_pos = -1
+        for tok in _SECTION_TOKEN_RE.finditer(html, m.end()):
+            if tok.group(0).lower().startswith("</section"):
+                depth -= 1
+                if depth == 0:
+                    end_pos = tok.end()
+                    break
+            else:
+                depth += 1
+        if end_pos < 0:
+            break
+        spans.append((m.start(), end_pos))
+        pos = end_pos
+    return spans
+
+
+def _strip_cue_sections(html: str, cue_idx: int) -> str:
+    spans = _find_balanced_cue_section_spans(html, cue_idx)
+    if not spans:
+        return html
+    out: list[str] = []
+    cursor = 0
+    for start, end in spans:
+        out.append(html[cursor:start])
+        cursor = end
+    out.append(html[cursor:])
+    return "".join(out)
+
+
 def extract_updated_cue_blocks(
     raw_llm_output: str,
     allowed_indices: list[int],
@@ -259,21 +298,28 @@ def extract_updated_cue_blocks(
     for m in _CUE_BLOCK_RE.finditer(cleaned):
         idx = int(m.group(2))
         if idx in allowed:
+            if idx in found:
+                return {}, f"模型输出包含重复的第 {idx} 句分句区块，已拦截以防静默覆盖。"
             found[idx] = m.group(3)
 
     fence_matches = list(_FENCE_RE.finditer(cleaned))
     if len(found) < len(allowed) and fence_matches:
         fenced_candidate = "\n\n".join(m.group(1).strip() for m in fence_matches if m.group(1).strip())
+        fenced_seen: set[int] = set()
         for m in _CUE_BLOCK_RE.finditer(fenced_candidate):
             idx = int(m.group(2))
-            if idx in allowed and idx not in found:
-                found[idx] = m.group(3)
+            if idx in allowed:
+                if idx in fenced_seen:
+                    return {}, f"模型输出包含重复的第 {idx} 句分句区块，已拦截以防静默覆盖。"
+                fenced_seen.add(idx)
+                if idx not in found:
+                    found[idx] = m.group(3)
         candidate = fenced_candidate
     else:
         candidate = cleaned
 
     # Ergonomic single-cue fallback: if exactly 1 cue was requested and the LLM omitted the
-    # outer comment markers, extract ONLY the <section>...</section> and optional <script>...</script>
+    # outer comment markers, extract ONLY the balanced <section>...</section> and optional <script>...</script>
     # (never splicing surrounding chat prose into <body>).
     if not found and len(allowed) == 1:
         only_idx = allowed[0]
@@ -283,15 +329,12 @@ def extract_updated_cue_blocks(
             for m in _FOREIGN_CUE_ATTR_RE.finditer(candidate)
             if int(m.group(1)) != only_idx
         ]
-        sec_match = re.search(
-            rf'<section\b[^>]*data-ordo-cue\s*=\s*["\']{only_idx}["\'][^>]*>[\s\S]*?</section>',
-            candidate,
-            re.IGNORECASE,
-        )
-        if not has_full_doc and not other_cue_attrs and sec_match is not None:
-            trailing = candidate[sec_match.end():]
+        sec_spans = _find_balanced_cue_section_spans(candidate, only_idx)
+        if not has_full_doc and not other_cue_attrs and len(sec_spans) == 1:
+            sec_start, sec_end = sec_spans[0]
+            trailing = candidate[sec_end:]
             scripts = [m.group(0) for m in _SCRIPT_TAG_RE.finditer(trailing)]
-            extracted = sec_match.group(0) + ("\n" + "\n".join(scripts) if scripts else "")
+            extracted = candidate[sec_start:sec_end] + ("\n" + "\n".join(scripts) if scripts else "")
             found[only_idx] = f"\n{extracted.strip()}\n"
 
     missing = [i for i in allowed if i not in found]
@@ -331,7 +374,7 @@ def splice_locked_cue_blocks(
         foreign_attrs = [int(m.group(1)) for m in _FOREIGN_CUE_ATTR_RE.finditer(raw_inner) if int(m.group(1)) != idx]
         if foreign_attrs:
             return None, f"第 {idx} 句输出试图包含其他分句节点（data-ordo-cue={foreign_attrs[0]}），已拦截。"
-        without_own_section = _SECTION_CUE_RE.sub("", raw_inner)
+        without_own_section = _strip_cue_sections(raw_inner, idx)
         if _STYLE_TAG_RE.search(without_own_section):
             return None, f"第 {idx} 句存在位于 <section data-ordo-cue=\"{idx}\"> 之外的全局 <style>，会污染其他分句，已拦截。"
         for sm in _SCRIPT_TAG_RE.finditer(raw_inner):

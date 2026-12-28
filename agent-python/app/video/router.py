@@ -11,8 +11,9 @@ from pydantic import BaseModel, Field
 from app.llm.client import LlmConfig, WorkflowError
 from app.video.audio.bgm_catalog import BUILTIN_BGM_CATALOG, analyze_bgm_beats
 from app.video.audio.mux import mux_final_video, resolve_ffmpeg_bin
+from app.video.path_guard import make_safe_work_dir, resolve_within_media_root
 from app.video.renderer_client import RenderWorkerError, SkiaRenderClient
-from app.video.storage import get_default_storage, get_video_tmp_dir
+from app.video.storage import get_default_storage
 from app.video.styles.builtins import BUILTIN_STYLES, get_builtin_style
 from app.video.styles.style_compiler import compile_style_spec
 from app.video.workflows.scene_code_graph import (
@@ -240,7 +241,7 @@ def list_bgm_catalog():
 
 @router.post("/bgm/analyze")
 def analyze_bgm(req: AnalyzeBgmRequest):
-    p = Path(req.filePath)
+    p = resolve_within_media_root(req.filePath, get_default_storage(), "音频文件路径")
     if not p.exists() or not p.is_file():
         raise WorkflowError("音频文件不存在，无法测算节拍。", status_code=400)
     res = analyze_bgm_beats(p, ffmpeg_bin=resolve_ffmpeg_bin())
@@ -281,8 +282,7 @@ def _save_if_file(storage, raw_path: Any, key: str) -> str:
 def preview_style(req: StylePreviewRequest):
     """Renders 1 static keyframe PNG + 1 5-second 30fps try-on MP4 via native Skia Worker."""
     storage = get_default_storage()
-    work_dir = get_video_tmp_dir() / f"style_preview_{req.styleId}_{uuid.uuid4().hex[:8]}"
-    work_dir.mkdir(parents=True, exist_ok=True)
+    work_dir = make_safe_work_dir("style_preview", entity_id=req.styleId)
     try:
         meta = req.meta or get_builtin_style("ordo-swiss-cinema")["meta"]
 
@@ -427,8 +427,7 @@ def refresh_timing(req: RefreshSceneTimingRequest):
 def preview_scene_only(req: PreviewSceneOnlyRequest):
     """0-Token instant re-preview of existing scene HTML under a new styleMeta."""
     storage = get_default_storage()
-    work_dir = get_video_tmp_dir() / f"p_{req.projectId}" / f"prev_{req.sceneId}_{uuid.uuid4().hex[:6]}"
-    work_dir.mkdir(parents=True, exist_ok=True)
+    work_dir = make_safe_work_dir("prev", project_id=req.projectId, entity_id=req.sceneId)
     try:
         preview_mp4 = work_dir / "preview_30fps.mp4"
         safe_preview_fps = max(10, min(30, int(req.previewFps or 30)))
@@ -483,7 +482,7 @@ def preview_scene_only(req: PreviewSceneOnlyRequest):
 @router.post("/scenes/generate-code")
 def generate_scene_code(req: GenerateSceneCodeRequest):
     storage = get_default_storage()
-    work_dir = get_video_tmp_dir() / f"p_{req.projectId}" / f"s_{req.sceneId}_{uuid.uuid4().hex[:6]}"
+    work_dir = make_safe_work_dir("s", project_id=req.projectId, entity_id=req.sceneId, create=False)
     try:
         result = generate_scene_code_with_qc(
             scene=req.scene,
@@ -548,7 +547,7 @@ def generate_scene_code(req: GenerateSceneCodeRequest):
 @router.post("/scenes/vlm-refine")
 def vlm_refine_scene(req: VlmRefineSceneRequest):
     storage = get_default_storage()
-    work_dir = get_video_tmp_dir() / f"p_{req.projectId}" / f"vlm_{req.sceneId}_{uuid.uuid4().hex[:6]}"
+    work_dir = make_safe_work_dir("vlm", project_id=req.projectId, entity_id=req.sceneId, create=False)
     try:
         existing_sheet_path = None
         if req.existingBlindSheetUrl:
@@ -632,8 +631,7 @@ def render_scene_clip(req: RenderSceneRequest):
         raise WorkflowError("仅支持 30fps（预览）或 60fps（发布成片）。", status_code=400, code="UNSUPPORTED_FPS")
 
     storage = get_default_storage()
-    work_dir = get_video_tmp_dir() / f"p_{req.projectId}" / f"render_{req.sceneId}_{uuid.uuid4().hex[:6]}"
-    work_dir.mkdir(parents=True, exist_ok=True)
+    work_dir = make_safe_work_dir("render", project_id=req.projectId, entity_id=req.sceneId)
     try:
         out_mp4 = work_dir / f"scene_{req.fps}fps.mp4"
 
@@ -675,33 +673,32 @@ def render_scene_clip(req: RenderSceneRequest):
 
 @router.post("/projects/mux")
 def mux_project(req: MuxProjectRequest):
+    if not req.scenes:
+        raise WorkflowError("缺少可拼接的分镜列表。", status_code=400, code="SCENES_EMPTY")
     storage = get_default_storage()
-    work_dir = get_video_tmp_dir() / f"p_{req.projectId}" / f"mux_{uuid.uuid4().hex[:6]}"
-    work_dir.mkdir(parents=True, exist_ok=True)
+    work_dir = make_safe_work_dir("mux", project_id=req.projectId)
     try:
         resolved_scenes: list[dict[str, Any]] = []
         for s in req.scenes:
-            clip_path = s.get("clipPath")
+            clip_path = str(resolve_within_media_root(s.get("clipPath"), storage, "单幕片段路径")) if s.get("clipPath") else ""
             if not clip_path and s.get("renderedClipUrl"):
                 raw_url = str(s["renderedClipUrl"]).split("?", 1)[0]
-                key = raw_url.removeprefix("/api/video/media/")
-                found = storage.resolve_local_path(key)
+                found = storage.resolve_local_path(raw_url.removeprefix("/api/video/media/"))
                 if found:
                     clip_path = str(found)
             if not clip_path or not Path(clip_path).exists():
                 raise WorkflowError(f"缺少已渲染的单幕片段：{s.get('sceneId') or s.get('sceneOrder')}", status_code=400)
-            audio_path = s.get("audioPath")
+            audio_path = str(resolve_within_media_root(s.get("audioPath"), storage, "单幕音频路径")) if s.get("audioPath") else ""
             if not audio_path and s.get("audioUrl"):
                 raw_a = str(s["audioUrl"]).split("?", 1)[0]
-                a_key = raw_a.removeprefix("/api/video/media/")
-                found_a = storage.resolve_local_path(a_key)
+                found_a = storage.resolve_local_path(raw_a.removeprefix("/api/video/media/"))
                 if found_a:
                     audio_path = str(found_a)
             resolved_scenes.append({**s, "clipPath": clip_path, "audioPath": audio_path or ""})
 
         out_mp4 = work_dir / "final_1080p.mp4"
         out_srt = work_dir / "final_1080p.srt"
-        bgm_file = Path(req.bgmPath) if req.bgmPath else None
+        bgm_file = resolve_within_media_root(req.bgmPath, storage, "配乐文件路径") if req.bgmPath else None
         try:
             mux_res = mux_final_video(
                 scenes=resolved_scenes,
@@ -715,7 +712,7 @@ def mux_project(req: MuxProjectRequest):
                 bgm_beat_offset_ms=req.bgmBeatOffsetMs,
                 work_dir=work_dir,
             )
-        except RuntimeError as exc:
+        except (RuntimeError, ValueError) as exc:
             raise WorkflowError(str(exc), status_code=500, code="MUX_FAILED") from exc
         is_silent_export = bool(req.silentExport)
         mp4_key = (
@@ -744,23 +741,23 @@ def mux_project(req: MuxProjectRequest):
 @router.post("/projects/preview-mux")
 def preview_mux_project(req: MuxProjectRequest):
     """Fast (~1s) lossless `-c:v copy` concat of per-scene 30fps preview clips + audio for full-film preview."""
+    if not req.scenes:
+        raise WorkflowError("缺少可拼接的分镜列表。", status_code=400, code="SCENES_EMPTY")
     storage = get_default_storage()
-    work_dir = get_video_tmp_dir() / f"p_{req.projectId}" / f"prevmux_{uuid.uuid4().hex[:6]}"
-    work_dir.mkdir(parents=True, exist_ok=True)
+    work_dir = make_safe_work_dir("prevmux", project_id=req.projectId)
     try:
         resolved_scenes: list[dict[str, Any]] = []
         for s in req.scenes:
-            clip_path = s.get("clipPath")
+            clip_path = str(resolve_within_media_root(s.get("clipPath"), storage, "预览片段路径")) if s.get("clipPath") else ""
             if not clip_path:
                 raw_url = str(s.get("previewClipUrl") or s.get("renderedClipUrl") or "").split("?", 1)[0]
                 if raw_url:
-                    key = raw_url.removeprefix("/api/video/media/")
-                    found = storage.resolve_local_path(key)
+                    found = storage.resolve_local_path(raw_url.removeprefix("/api/video/media/"))
                     if found:
                         clip_path = str(found)
             if not clip_path or not Path(clip_path).exists():
                 raise WorkflowError(f"第 {s.get('sceneOrder') or '?'} 幕尚未生成预览片，无法拼接整片预览。", status_code=400, code="SCENE_PREVIEW_MISSING")
-            audio_path = s.get("audioPath")
+            audio_path = str(resolve_within_media_root(s.get("audioPath"), storage, "单幕音频路径")) if s.get("audioPath") else ""
             if not audio_path and s.get("audioUrl"):
                 raw_a = str(s["audioUrl"]).split("?", 1)[0]
                 found_a = storage.resolve_local_path(raw_a.removeprefix("/api/video/media/"))
@@ -770,7 +767,7 @@ def preview_mux_project(req: MuxProjectRequest):
 
         out_mp4 = work_dir / "preview_full_30fps.mp4"
         out_srt = work_dir / "preview_full_30fps.srt"
-        bgm_file = Path(req.bgmPath) if req.bgmPath else None
+        bgm_file = resolve_within_media_root(req.bgmPath, storage, "配乐文件路径") if req.bgmPath else None
         try:
             mux_res = mux_final_video(
                 scenes=resolved_scenes,
@@ -784,7 +781,7 @@ def preview_mux_project(req: MuxProjectRequest):
                 bgm_beat_offset_ms=req.bgmBeatOffsetMs,
                 work_dir=work_dir,
             )
-        except RuntimeError as exc:
+        except (RuntimeError, ValueError) as exc:
             raise WorkflowError(str(exc), status_code=500, code="PREVIEW_MUX_FAILED") from exc
         preview_url = storage.save_file(out_mp4, f"u_{req.userId}/projects/{req.projectId}/preview_full_30fps.mp4")
         return {
