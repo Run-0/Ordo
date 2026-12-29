@@ -1,0 +1,52 @@
+version: 1
+rules:
+  - id: "py-llm-adapter-no-workflow-import"
+    level: "ERROR"
+    scope: "file"
+    paths: ["agent-python/app/llm/adapters/**/*.py"]
+    strip_comments: true
+    pattern: '^\s*(?:from|import)\s+app\.(?:workflows|video)\b'
+    message: "LLM adapter layer must not import app.workflows or app.video."
+    remediation_hint: "Keep app/llm/adapters strictly protocol-level; pass data via app.llm.types."
+    related_docs: ["docs/change-guardrails.md"]
+
+  - id: "py-no-mutate-user-ai-credentials"
+    level: "ERROR"
+    scope: "file"
+    paths:
+      - "agent-python/app/workflows/**/*.py"
+      - "agent-python/app/video/**/*.py"
+    strip_comments: true
+    case_insensitive: true
+    multiline: true
+    pattern: '\b(?:INSERT\s+INTO|UPDATE|DELETE\s+FROM)\s+user_ai_credentials\b'
+    message: "Python workflows/video must not mutate user_ai_credentials."
+    remediation_hint: "Only backend-java manages encrypted BYOK credentials."
+    related_docs: ["docs/change-guardrails.md"]
+
+  - id: "py-no-direct-publish-status"
+    level: "ERROR"
+    scope: "file"
+    paths:
+      - "agent-python/app/workflows/**/*.py"
+      - "agent-python/app/video/**/*.py"
+    strip_comments: true
+    case_insensitive: true
+    multiline: true
+    dotall: true
+    pattern: '\bUPDATE\s+items\b.{0,160}\bPUBLISHED\b'
+    message: "Python workflows/video must not set items status to PUBLISHED."
+    remediation_hint: "Publishing is strictly a human-confirmed state transition in backend-java."
+    related_docs: ["docs/change-guardrails.md"]
+
+  - id: "py-no-subprocess-shell-true"
+    level: "ERROR"
+    scope: "file"
+    paths: ["agent-python/app/**/*.py"]
+    strip_comments: true
+    multiline: true
+    dotall: true
+    pattern: '\bsubprocess\.(?:run|Popen|call|check_call|check_output)\s*\([^)]{0,240}\bshell\s*=\s*True\b'
+    message: "Python app code must not execute subprocess calls with shell=True."
+    remediation_hint: "Pass an explicit argument list with shell=False and validate paths via app/video/path_guard.py."
+    related_docs: ["docs/dev-and-test.md", ".veriloop/pitfalls/PIT-0004-media-url-cache-busting-and-path-guard.md"]

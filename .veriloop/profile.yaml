@@ -1,0 +1,21 @@
+version: 1
+tier: "standard"
+base_branch: "main"
+
+review:
+  quick_mode_max_files: 3
+  read_policy_from_base: true
+  max_inline_comments: 10
+  audit_max_findings: 50
+  confidence_inline_threshold: 80
+  p0_p1_confidence_floor: 65
+  confidence_collapse_floor: 50
+  reviewer_cmd: null
+  falsifier_cmd: null
+
+loop:
+  max_auto_fix_retries: 3
+
+team:
+  codeowners_path: ".github/CODEOWNERS"
+  require_pr_for_rule_changes: true

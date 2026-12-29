@@ -1,0 +1,46 @@
+version: 1
+presets:
+  - name: "secrets"
+    level: "ERROR"
+    exclude_paths:
+      - "**/*.md"
+      - "evaluation/**"
+      - "backend-java/src/test/**"
+      - "agent-python/tests/**"
+      - "render-worker-node/tests/**"
+  - name: "silent-exceptions"
+    level: "WARNING"
+    scope: "added_lines"
+    exclude_paths:
+      - "scripts/**"
+      - "evaluation/**"
+rules:
+  - id: "hygiene-no-dotenv-files"
+    level: "ERROR"
+    scope: "file"
+    paths:
+      - ".env"
+      - "**/.env"
+      - ".env.*"
+      - "**/.env.*"
+    exclude_paths:
+      - ".env.example"
+      - "**/.env.example"
+    strip_comments: false
+    multiline: true
+    pattern: '\A'
+    message: "Sensitive .env file must never be tracked or committed (only .env.example is allowed)."
+    remediation_hint: "Unstage/remove the .env file and keep runtime secrets only in local ignored .env."
+    related_docs: ["docs/change-guardrails.md"]
+
+  - id: "hygiene-no-temp-files"
+    level: "ERROR"
+    scope: "file"
+    paths:
+      - "temp/**"
+    strip_comments: false
+    multiline: true
+    pattern: '\A'
+    message: "Scratch files under temp/ must never be tracked or committed."
+    remediation_hint: "Unstage and keep scratch artifacts strictly inside local gitignored temp/."
+    related_docs: ["docs/change-guardrails.md"]

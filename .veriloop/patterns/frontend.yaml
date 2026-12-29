@@ -1,0 +1,44 @@
+version: 1
+rules:
+  - id: "fe-no-v-html-or-innerhtml"
+    level: "ERROR"
+    scope: "file"
+    paths: ["frontend/src/**/*.{vue,js,mjs,ts}"]
+    strip_comments: true
+    pattern: '\bv-html\s*=|\.innerHTML\s*='
+    message: "Unsafe HTML sink (v-html / innerHTML) is forbidden in frontend/src."
+    remediation_hint: "Render escaped text bindings or vetted Naive UI components instead of v-html/innerHTML."
+    related_docs: ["docs/change-guardrails.md"]
+
+  - id: "fe-no-direct-python-service"
+    level: "ERROR"
+    scope: "file"
+    paths: ["frontend/src/**/*.{vue,js,mjs,ts}"]
+    strip_comments: true
+    pattern: '(?:127\.0\.0\.1|localhost):8001\b|\bagent-python\b'
+    message: "Frontend must not address internal Python service (:8001 / agent-python) directly."
+    remediation_hint: "Call relative /api/* endpoints through the Java gateway instead."
+    related_docs: ["docs/change-guardrails.md"]
+
+  - id: "fe-no-direct-external-fetch"
+    level: "ERROR"
+    scope: "file"
+    paths: ["frontend/src/**/*.{vue,js,mjs,ts}"]
+    strip_comments: true
+    multiline: true
+    pattern: '\b(?:fetch|EventSource)\s*\(\s*[\x27"`]https?://'
+    message: "Frontend must call relative /api/* via Java gateway, not direct external http(s):// URLs."
+    remediation_hint: "Proxy external/model calls through backend-java so concurrency locks, budgets, and SSRF checks apply."
+    related_docs: ["docs/change-guardrails.md"]
+
+  - id: "fe-no-index-html-cdn"
+    level: "ERROR"
+    scope: "file"
+    paths: ["frontend/index.html"]
+    strip_comments: true
+    case_insensitive: true
+    multiline: true
+    pattern: '<(?:script|link)\b[^>]*(?:src|href)\s*=\s*[\x27"]https?://'
+    message: "External CDN <script>/<link> is forbidden in frontend/index.html."
+    remediation_hint: "Bundle assets locally via Vite instead of external CDN URLs."
+    related_docs: ["docs/change-guardrails.md"]

@@ -1,0 +1,27 @@
+version: 1
+rules:
+  - id: "node-worker-zero-prod-deps"
+    level: "ERROR"
+    scope: "file"
+    paths: ["render-worker-node/package.json"]
+    strip_comments: false
+    multiline: true
+    pattern: '"dependencies"\s*:\s*\{\s*"'
+    message: "render-worker-node/package.json must keep zero production dependencies."
+    remediation_hint: "Use Node 22 built-in node:* modules; move local tooling fallbacks to devDependencies only if approved."
+    related_docs: ["docs/change-guardrails.md"]
+
+  - id: "node-worker-only-builtin-or-relative-imports"
+    level: "ERROR"
+    scope: "file"
+    paths:
+      - "render-worker-node/**/*.{mjs,js,ts}"
+    exclude_paths:
+      - "render-worker-node/tests/**"
+      - "**/node_modules/**"
+    strip_comments: true
+    multiline: true
+    pattern: '^\s*import\s+[^''"]*?from\s+[''"](?!node:|\./|\.\./)([^''"]+)[''"]'
+    message: "render-worker-node must stay zero-prod-dep (static imports limited to node:* and relative paths)."
+    remediation_hint: "Replace third-party static imports with Node built-in node:* modules or local ./ relative modules."
+    related_docs: ["docs/change-guardrails.md"]

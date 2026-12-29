@@ -1,0 +1,24 @@
+version: 1
+rules:
+  - id: "java-no-spring-data-jpa"
+    level: "ERROR"
+    scope: "file"
+    paths: ["backend-java/src/main/**/*.java"]
+    strip_comments: true
+    pattern: 'import\s+org\.springframework\.data\.jpa\b'
+    message: "Spring Data JPA is forbidden in backend-java (use MyBatis-Plus / JdbcTemplate)."
+    remediation_hint: "Use MyBatis-Plus mappers or JdbcTemplate per project stack baseline."
+    related_docs: ["docs/change-guardrails.md"]
+
+  - id: "java-non-gateway-no-http-client"
+    level: "ERROR"
+    scope: "file"
+    paths:
+      - "backend-java/src/main/java/com/ordo/modules/workspace/**/*.java"
+      - "backend-java/src/main/java/com/ordo/modules/item/**/*.java"
+      - "backend-java/src/main/java/com/ordo/modules/importer/**/*.java"
+    strip_comments: true
+    pattern: 'import\s+(?:java\.net\.http\.HttpClient|org\.springframework\.web\.client\.(?:RestTemplate|RestClient)|org\.springframework\.web\.reactive\.function\.client\.WebClient)\b'
+    message: "Non-gateway business module must not instantiate direct HTTP clients."
+    remediation_hint: "Route internal/external HTTP calls through com.ordo.gateway or connection services with guardrails."
+    related_docs: ["docs/change-guardrails.md"]

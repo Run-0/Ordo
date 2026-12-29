@@ -1,0 +1,166 @@
+version: 1
+project:
+  name: "ordo-v2"
+  tier: "standard"
+  stacks: ["java", "python", "javascript"]
+
+fast_full_graph_max_source_files: 600
+
+# Gate 1: 4-stack module & layer boundaries + cycle detection
+modules:
+  - name: "python-llm-adapters"
+    paths: ["agent-python/app/llm/adapters/**"]
+    forbid_imports_from: ["python-llm-facade", "python-workflows", "python-video"]
+    description: "Protocol adapters stay pure and never import client facade, workflow, or video orchestration."
+  - name: "python-llm-core"
+    paths:
+      - "agent-python/app/llm/types.py"
+      - "agent-python/app/llm/dialects.py"
+      - "agent-python/app/llm/security.py"
+    forbid_imports_from: ["python-llm-adapters", "python-llm-facade", "python-workflows", "python-video"]
+    description: "Low-level LLM types, dialects, and SSRF/budget security helpers."
+  - name: "python-llm-facade"
+    paths: ["agent-python/app/llm/**"]
+    forbid_imports_from: ["python-workflows", "python-video"]
+    description: "Top-level LLM client facade delegating to adapters and core helpers."
+  - name: "python-rag"
+    paths: ["agent-python/app/rag/**"]
+    forbid_imports_from: ["python-workflows", "python-video"]
+  - name: "python-workflows"
+    paths: ["agent-python/app/workflows/**"]
+  - name: "python-video"
+    paths: ["agent-python/app/video/**"]
+  - name: "java-non-gateway"
+    paths:
+      - "backend-java/src/main/java/com/ordo/modules/workspace/**"
+      - "backend-java/src/main/java/com/ordo/modules/item/**"
+      - "backend-java/src/main/java/com/ordo/modules/importer/**"
+    description: "Core business modules must not call external LLM APIs directly."
+  - name: "java-gateway"
+    paths: ["backend-java/src/main/java/com/ordo/gateway/**"]
+  - name: "java-video"
+    paths: ["backend-java/src/main/java/com/ordo/modules/video/**"]
+  - name: "frontend-utils"
+    paths: ["frontend/src/utils/**", "frontend/src/i18n/**"]
+    forbid_imports_from: ["frontend-pages", "frontend-components"]
+  - name: "frontend-composables"
+    paths: ["frontend/src/composables/**"]
+    forbid_imports_from: ["frontend-pages"]
+  - name: "frontend-components"
+    paths: ["frontend/src/components/**"]
+    forbid_imports_from: ["frontend-pages"]
+  - name: "frontend-pages"
+    paths: ["frontend/src/pages/**"]
+  - name: "render-worker"
+    paths: ["render-worker-node/server.mjs", "render-worker-node/core/**"]
+
+registered_top_dirs:
+  - ".github"
+  - ".veriloop"
+  - "agent-python"
+  - "backend-java"
+  - "deploy"
+  - "docs"
+  - "evaluation"
+  - "frontend"
+  - "render-worker-node"
+  - "scripts"
+
+# Gate 2: Protected paths, append-only Flyway migrations & test integrity
+protected_paths:
+  hard_deny_silent_edit:
+    - ".github/workflows/**"
+    - ".veriloop/semgrep/**"
+    - ".veriloop/patterns/**"
+    - ".veriloop/rules/patterns.yaml"
+    - ".veriloop/profile.yaml"
+    - ".veriloop/arch/architecture.yaml"
+    - ".veriloop/dismissed.md"
+    - ".veriloop/rules/_index.yaml"
+    - "scripts/arch-check.mjs"
+  append_only_paths:
+    - "backend-java/src/main/resources/db/migration/V*__*.sql"
+  warn_on_edit:
+    - ".veriloop/rules/**"
+    - ".veriloop/adr/**"
+    - "backend-java/pom.xml"
+    - "agent-python/uv.lock"
+    - "frontend/package-lock.json"
+    - "render-worker-node/package.json"
+
+test_integrity:
+  enabled: true
+  test_globs:
+    - "backend-java/src/test/**/*.java"
+    - "agent-python/tests/**/*.py"
+    - "render-worker-node/tests/**/*.{js,mjs,ts}"
+    - "tests/**"
+    - "**/__tests__/**"
+    - "**/*test*.py"
+    - "**/*.{test,spec}.{js,mjs,ts,jsx,tsx}"
+    - "**/*Test.java"
+  block_deleted_tests_without_tag: true
+  forbid_skip_markers:
+    - ".skip("
+    - "xit("
+    - "xdescribe("
+    - "@pytest.mark.skip"
+    - "pytest.skip("
+    - "@Disabled"
+    - "@Ignore"
+    - "t.Skip("
+    - "#[ignore]"
+  max_escape_hatch_additions: 2
+
+# Gate 3: Scope guard & 600-line incremental file-size ratchet
+scope_guard:
+  max_files_changed_warn: 25
+  max_lines_changed_warn: 1000
+  max_unrelated_modules_warn: 4
+  flag_new_dependencies: true
+  file_size_ratchet:
+    enabled: true
+    level: "ERROR"
+    max_new_file_lines: 600
+    forbid_oversized_growth: true
+    include_globs:
+      - "backend-java/src/main/**/*.java"
+      - "agent-python/app/**/*.py"
+      - "frontend/src/**/*.{vue,js,mjs,ts}"
+      - "render-worker-node/**/*.{js,mjs,ts}"
+    exclude_globs:
+      - "render-worker-node/tests/**"
+      - "**/node_modules/**"
+      - "**/dist/**"
+      - "**/target/**"
+      - "**/.venv/**"
+      - "**/__pycache__/**"
+
+# Gate 4: 4-stack cross-layer contract groups
+contract_groups:
+  - name: "video-engine-4-stack"
+    description: "Video schema, Java gateway/services, Python video router/renderer client, Vue video studio, and Node render worker."
+    watch_globs:
+      - "backend-java/src/main/resources/db/migration/V*video*.sql"
+      - "backend-java/src/main/java/com/ordo/modules/video/**"
+      - "backend-java/src/main/java/com/ordo/gateway/PythonVideoClient.java"
+      - "agent-python/app/video/router.py"
+      - "agent-python/app/video/renderer_client.py"
+      - "frontend/src/composables/useVideoStudio.js"
+      - "frontend/src/composables/video/**"
+      - "render-worker-node/server.mjs"
+  - name: "core-api-db-contracts"
+    description: "Core DB migrations, Java entities/controllers, Python workflow/RAG routers, and Vue workbench state."
+    watch_globs:
+      - "backend-java/src/main/resources/db/migration/V*__*.sql"
+      - "backend-java/src/main/java/com/ordo/modules/**/entity/**"
+      - "backend-java/src/main/java/com/ordo/modules/**/controller/**"
+      - "agent-python/app/workflows/router.py"
+      - "agent-python/app/rag/router.py"
+      - "frontend/src/composables/useWorkbench.js"
+
+# Gate 5: Native pattern rules (.veriloop/rules/patterns.yaml & .veriloop/patterns/*.yaml) + optional Semgrep
+semgrep:
+  enabled: true
+  rule_dirs: [".veriloop/semgrep"]
+  fail_on_severity: ["ERROR"]

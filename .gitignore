@@ -28,3 +28,9 @@ agent-python/__pycache__/
 .DS_Store
 Thumbs.db
 .vscode/
+
+# veriloop runtime reports
+.veriloop/reports/
+
+# Local scratch artifacts
+temp/

@@ -1,0 +1,146 @@
+name: Ordo v2 CI & Dual-Run Guardrails
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  guardrails:
+    name: Guardrails (veriloop + arch-check dual-run)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Resolve base ref
+        id: base
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_REF: ${{ github.base_ref }}
+          EVENT_BEFORE: ${{ github.event.before }}
+        run: |
+          if [ "$EVENT_NAME" = "pull_request" ] && [ -n "$BASE_REF" ]; then
+            echo "ref=origin/${BASE_REF}" >> "$GITHUB_OUTPUT"
+          elif [ -n "$EVENT_BEFORE" ] && [ "$EVENT_BEFORE" != "0000000000000000000000000000000000000000" ] && git cat-file -e "${EVENT_BEFORE}^{commit}" 2>/dev/null; then
+            echo "ref=${EVENT_BEFORE}" >> "$GITHUB_OUTPUT"
+          elif git rev-parse --verify HEAD~1 >/dev/null 2>&1; then
+            echo "ref=HEAD~1" >> "$GITHUB_OUTPUT"
+          else
+            echo "ref=HEAD" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Dual-run legacy arch-check (--strict)
+        run: node scripts/arch-check.mjs --base "${{ steps.base.outputs.ref }}" --strict
+
+      # NOTE: Requires Run-0/veriloop v0.2.0 (and floating tag v0) pushed on GitHub before pushing this workflow.
+      # For push-to-main runs, keep bracket tags ([guardrail-update] / [append-only-override]) in commit messages.
+      - name: Dual-run veriloop guardrails (--full)
+        uses: Run-0/veriloop@v0 # or pin exact release tag: Run-0/veriloop@v0.2.0
+        with:
+          mode: full
+          base: ${{ steps.base.outputs.ref }}
+          sarif: .veriloop/reports/guardrail.sarif
+          upload-sarif: "false"
+
+      - name: Archive guardrail SARIF artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: veriloop-guardrail-sarif
+          path: .veriloop/reports/guardrail.sarif
+          if-no-files-found: ignore
+
+  backend-java:
+    name: Backend Java (JDK 17)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+          cache: maven
+          cache-dependency-path: backend-java/pom.xml
+      - name: Run Maven tests
+        working-directory: backend-java
+        run: |
+          chmod +x mvnw
+          ./mvnw -B test
+
+  agent-python:
+    name: Agent Python (pytest)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Install ffmpeg, CJK fonts, and verify headless browser
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ffmpeg fonts-noto-cjk
+          if ! command -v google-chrome >/dev/null 2>&1 && ! command -v chromium >/dev/null 2>&1 && ! command -v chromium-browser >/dev/null 2>&1; then
+            sudo apt-get install -y --no-install-recommends chromium-browser
+          fi
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+          cache-dependency-glob: agent-python/uv.lock
+      - name: Run pytest
+        working-directory: agent-python
+        run: |
+          uv sync --dev --default-index https://pypi.org/simple
+          uv run --no-sync pytest -q
+
+  render-worker-node:
+    name: Render Worker Node (Node 22)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: render-worker-node/package-lock.json
+      - name: Install CJK fonts and verify headless browser
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends fonts-noto-cjk
+          if ! command -v google-chrome >/dev/null 2>&1 && ! command -v chromium >/dev/null 2>&1 && ! command -v chromium-browser >/dev/null 2>&1; then
+            sudo apt-get install -y --no-install-recommends chromium-browser
+          fi
+      - name: Run Node tests
+        working-directory: render-worker-node
+        run: |
+          npm ci
+          npm test
+
+  frontend:
+    name: Frontend (Vite build)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Build frontend
+        working-directory: frontend
+        run: |
+          npm ci
+          npm run build
