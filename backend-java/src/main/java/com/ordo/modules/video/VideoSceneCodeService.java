@@ -70,6 +70,7 @@ final class VideoSceneCodeService {
                 && !stringVal(scene.get("codeContent")).isBlank();
 
         repository.insertJob(jobId, userId, projectId, sceneId, "SCENE_CODE", 30);
+        repository.updateJobStatus(jobId, "RUNNING", 5, "", Map.of("projectId", projectId, "sceneId", sceneId));
         support.emitProgress(
                 jobId,
                 "QUEUED",
@@ -77,15 +78,17 @@ final class VideoSceneCodeService {
                 isPartial ? "已创建局部微调任务，正在调用模型修补代码…" : "已创建单段画面生成任务，正在调用模型与渲染预览…",
                 Map.of("projectId", projectId, "sceneId", sceneId)
         );
+        bodyCopy.put("_reportSubStageProgress", true);
         support.submitTrackedJob(jobId, userId, () -> {
             MDC.put("traceId", traceId);
             try {
                 support.checkJobNotCancelled(jobId);
+                repository.updateJobStatus(jobId, "RUNNING", 12, "", Map.of("projectId", projectId, "sceneId", sceneId));
                 support.emitProgress(
                         jobId,
                         "RUNNING",
-                        15,
-                        isPartial ? "正在局部精修代码、执行质检与 30fps 预览编码…" : "正在生成单段动画代码、6 帧拼图与 30fps 预览…",
+                        12,
+                        isPartial ? "正在调用模型局部微调代码…" : "正在调用模型编写本段动画代码…",
                         Map.of("projectId", projectId, "sceneId", sceneId)
                 );
                 Map<String, Object> result = generateSceneCodeInternal(userId, sceneId, bodyCopy, jobId, false);
@@ -94,6 +97,14 @@ final class VideoSceneCodeService {
                         ? (Map<String, Object>) m
                         : support.signSceneUrls(repository.findScene(userId, sceneId).orElseThrow());
                 String previewWarning = stringVal(result.get("previewWarning"));
+                repository.updateJobStatus(jobId, "RUNNING", 94, "", Map.of("projectId", projectId, "sceneId", sceneId));
+                support.emitProgress(
+                        jobId,
+                        "RUNNING",
+                        94,
+                        "单段预览已就绪，正在同步整片预览…",
+                        Map.of("projectId", projectId, "sceneId", sceneId)
+                );
                 previewService.tryAutoStitchFullPreview(userId, projectId);
                 Map<String, Object> donePayload = new LinkedHashMap<>();
                 donePayload.put("scene", updatedScene);
@@ -227,6 +238,9 @@ final class VideoSceneCodeService {
         }
         if (vlmCfg != null) {
             payload.put("vlmConfig", vlmCfg);
+        }
+        if (body != null && Boolean.TRUE.equals(body.get("_reportSubStageProgress")) && !jobId.isBlank()) {
+            payload.put("progressJobId", jobId);
         }
 
         try {

@@ -51,6 +51,7 @@ export function useLiquidNavPill(
   const currentTarget = ref(null);
   let rafId = 0;
   let instantRafId = 0;
+  let resizeRafId = 0;
   let syncTimer = 0;
   let ro = null;
 
@@ -62,6 +63,10 @@ export function useLiquidNavPill(
     if (instantRafId) {
       window.cancelAnimationFrame(instantRafId);
       instantRafId = 0;
+    }
+    if (resizeRafId) {
+      window.cancelAnimationFrame(resizeRafId);
+      resizeRafId = 0;
     }
   }
 
@@ -249,7 +254,12 @@ export function useLiquidNavPill(
     if (typeof ResizeObserver !== 'undefined' && containerRef.value) {
       ro = new ResizeObserver(() => {
         if (!enabledGetter()) return;
-        syncToActive();
+        if (resizeRafId) window.cancelAnimationFrame(resizeRafId);
+        resizeRafId = window.requestAnimationFrame(() => {
+          resizeRafId = 0;
+          if (!enabledGetter()) return;
+          syncToActive();
+        });
       });
       ro.observe(containerRef.value);
     }

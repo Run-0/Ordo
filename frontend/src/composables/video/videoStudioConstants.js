@@ -275,11 +275,20 @@ export function extractStartSecFromInstruction(text) {
   return Number.isFinite(start) && start >= 0 ? start : null;
 }
 
+export function buildDownloadUrl(url, filename) {
+  if (!url) return '';
+  if (!String(url).includes('/api/video/media/')) return url;
+  const sep = String(url).includes('?') ? '&' : '?';
+  const params = ['download=1'];
+  if (filename) params.push(`filename=${encodeURIComponent(filename)}`);
+  return `${url}${sep}${params.join('&')}`;
+}
+
 export function triggerFileDownload(url, filename) {
   if (!url) return;
   const a = document.createElement('a');
-  a.href = url;
-  a.download = filename;
+  a.href = buildDownloadUrl(url, filename);
+  if (filename) a.download = filename;
   document.body.appendChild(a);
   a.click();
   document.body.removeChild(a);

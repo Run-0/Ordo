@@ -218,6 +218,7 @@ def run_vlm_refine_flow(
     vlm_config: LlmConfig | None = None,
     render_client: SkiaRenderClient | None = None,
     vlm_review_fn: VlmReviewFn | None = None,
+    progress_cb: Callable[[int, str], None] | None = None,
 ) -> dict[str, Any]:
     """
     On-demand ManimAgent RITL refinement:
@@ -248,6 +249,8 @@ def run_vlm_refine_flow(
     )
     audit_sheet_path: Path | None = None
     if sheet_path is None:
+        if progress_cb is not None:
+            progress_cb(20, "正在渲染本段 6 帧审片抽查图…")
         width, height = _resolve_dimensions(effective_aspect)
         audit_samples = (
             resolve_cue_sample_times(scene, norm_selected_cues)
@@ -303,6 +306,8 @@ def run_vlm_refine_flow(
         audit_scene["subtitles"] = scoped_subs
         audit_scene["visualIntent"] = f"【仅审片已选 {cue_labels}，严禁对未选分句或持久底轨提改动要求】{scene.get('visualIntent', '')}"
 
+    if progress_cb is not None:
+        progress_cb(34, "正在调用视觉模型审阅 6 帧抽查图并定位问题…")
     if vlm_review_fn is not None:
         audit = vlm_review_fn(audit_sheet_path, resolved_md, audit_scene)
     else:
@@ -355,6 +360,13 @@ def run_vlm_refine_flow(
         parts.extend(defect_lines)
     combined_instruction = "\n".join(parts)[:1800]
 
+    def _mapped_inner_progress(inner_pct: int, msg: str) -> None:
+        if progress_cb is not None:
+            mapped = 46 + int(round((max(0, min(100, inner_pct)) / 100.0) * 42.0))
+            progress_cb(mapped, msg)
+
+    if progress_cb is not None:
+        progress_cb(46, "审片完成，正在根据视觉缺陷定点精修代码…")
     try:
         refined_out = generate_scene_fn(
             scene=scene,
@@ -383,6 +395,7 @@ def run_vlm_refine_flow(
             vlm_config=vlm_config,
             render_client=client,
             vlm_review_fn=vlm_review_fn,
+            progress_cb=_mapped_inner_progress if progress_cb is not None else None,
         )
     except WorkflowError as exc:
         exc.usage_records = [*audit_usage, *(exc.usage_records or [])]

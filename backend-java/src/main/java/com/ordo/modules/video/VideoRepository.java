@@ -387,43 +387,42 @@ public class VideoRepository {
     }
 
     public void updateProjectStyle(long userId, String projectId, String styleId, String worldPreset) {
-        if (worldPreset != null && !worldPreset.isBlank()) {
+        jdbcTemplate.update(
+                """
+                UPDATE video_projects
+                SET style_id = ?, world_preset = COALESCE(NULLIF(?, ''), world_preset), preview_video_url = '', output_video_url = '',
+                    status = CASE WHEN status = 'RENDERED' THEN 'STORYBOARD_READY' ELSE status END, updated_at = NOW()
+                WHERE id = ? AND user_id = ?
+                """,
+                styleId, worldPreset == null ? "" : worldPreset.trim(), projectId, userId
+        );
+        jdbcTemplate.update(
+                "UPDATE video_scenes SET rendered_clip_url = '', rendered_fps = 0, updated_at = NOW() WHERE project_id = ? AND user_id = ?",
+                projectId, userId
+        );
+    }
+
+    public void updateProjectSettings(
+            long userId, String projectId, String audioMode, String bgmId,
+            int bgmBpm, int bgmBeatOffsetMs, int targetFps, boolean audioChanged
+    ) {
+        if (audioChanged) {
             jdbcTemplate.update(
                     """
                     UPDATE video_projects
-                    SET style_id = ?, world_preset = ?, preview_video_url = '', output_video_url = '',
-                        status = CASE WHEN status = 'RENDERED' THEN 'STORYBOARD_READY' ELSE status END,
-                        updated_at = NOW()
+                    SET audio_mode = ?, bgm_id = ?, bgm_bpm = ?, bgm_beat_offset_ms = ?, target_fps = ?,
+                        preview_video_url = '', output_video_url = '',
+                        status = CASE WHEN status = 'RENDERED' THEN 'STORYBOARD_READY' ELSE status END, updated_at = NOW()
                     WHERE id = ? AND user_id = ?
                     """,
-                    styleId,
-                    worldPreset,
-                    projectId,
-                    userId
+                    audioMode, bgmId, bgmBpm, bgmBeatOffsetMs, targetFps, projectId, userId
             );
         } else {
             jdbcTemplate.update(
-                    """
-                    UPDATE video_projects
-                    SET style_id = ?, preview_video_url = '', output_video_url = '',
-                        status = CASE WHEN status = 'RENDERED' THEN 'STORYBOARD_READY' ELSE status END,
-                        updated_at = NOW()
-                    WHERE id = ? AND user_id = ?
-                    """,
-                    styleId,
-                    projectId,
-                    userId
+                    "UPDATE video_projects SET target_fps = ?, updated_at = NOW() WHERE id = ? AND user_id = ?",
+                    targetFps, projectId, userId
             );
         }
-        jdbcTemplate.update(
-                """
-                UPDATE video_scenes
-                SET rendered_clip_url = '', rendered_fps = 0, updated_at = NOW()
-                WHERE project_id = ? AND user_id = ?
-                """,
-                projectId,
-                userId
-        );
     }
 
     public int deleteProject(long userId, String projectId) {

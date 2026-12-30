@@ -135,6 +135,29 @@ export function useVideoAssetsAndExport(ctx) {
     }
   }
 
+  function createBatchSceneRefresher(projectId) {
+    let lastCompleted = 0;
+    let refreshing = false;
+    let pending = false;
+    const triggerRefresh = () => {
+      if (refreshing || activeProjectId.value !== projectId) { pending = true; return; }
+      refreshing = true;
+      pending = false;
+      void wb.request(`/api/video/projects/${projectId}`).then((data) => {
+        if (activeProjectId.value !== projectId) return;
+        if (Array.isArray(data?.scenes)) scenes.value = data.scenes;
+        if (data?.project) activeProject.value = data.project;
+      }).catch(() => {}).finally(() => {
+        refreshing = false;
+        if (pending && activeProjectId.value === projectId) { pending = false; triggerRefresh(); }
+      });
+    };
+    return (evt) => {
+      const doneCount = Number(evt?.data?.completedScene ?? evt?.result?.completedScene ?? 0);
+      if (doneCount > lastCompleted) { lastCompleted = doneCount; triggerRefresh(); }
+    };
+  }
+
   async function runGenerateAllScenes({ bypassBusy = false } = {}) {
     if (!activeProject.value || (!bypassBusy && busy.value)) return;
     const projectId = activeProject.value.id;
@@ -150,6 +173,7 @@ export function useVideoAssetsAndExport(ctx) {
         await awaitVideoJob(res.jobId, '正在生成剩余段落并无损瞬拼整片预览…', {
           label: '视频全片并发生成',
           projectId,
+          onProgress: createBatchSceneRefresher(projectId),
         });
       } else if (Array.isArray(res.scenes)) {
         scenes.value = res.scenes;
@@ -300,6 +324,47 @@ export function useVideoAssetsAndExport(ctx) {
       triggerFileDownload(activeProject.value?.outputVideoUrl, 'ordo-video-1080p.mp4');
     } else if (key === 'download_srt') {
       triggerFileDownload(activeProject.value?.outputSrtUrl, 'ordo-video.srt');
+    }
+  }
+
+  async function runUpdateProjectSettings(patch = {}) {
+    if (patch.targetFps === 30 || patch.targetFps === 60) exportFps.value = patch.targetFps;
+    if (!activeProject.value || busy.value) return;
+    const nextAudioMode = patch.audioMode ?? activeProject.value.audioMode ?? 'cinema_sfx';
+    let nextBgmId = patch.bgmId !== undefined ? patch.bgmId : (activeProject.value.bgmId || '');
+    if (nextAudioMode === 'beat_sync' && !nextBgmId) nextBgmId = bgmTracks.value[0]?.id || 'pulse-minimal-120';
+    else if (nextAudioMode !== 'beat_sync') nextBgmId = '';
+    const foundTrack = nextBgmId ? bgmTracks.value.find((b) => b.id === nextBgmId) : null;
+    const nextFps = (patch.targetFps === 30 || patch.targetFps === 60) ? patch.targetFps : exportFps.value;
+
+    errorMsg.value = '';
+    busyAction.value = 'update_settings';
+    try {
+      const res = await wb.request(`/api/video/projects/${activeProject.value.id}/settings`, {
+        method: 'PUT',
+        body: {
+          audioMode: nextAudioMode,
+          bgmId: nextBgmId,
+          bgmBpm: foundTrack?.bpm || activeProject.value.bgmBpm || 120,
+          bgmBeatOffsetMs: foundTrack?.beatOffsetMs ?? activeProject.value.bgmBeatOffsetMs ?? 0,
+          targetFps: nextFps,
+        },
+      });
+      if (res.project) {
+        activeProject.value = res.project;
+        exportFps.value = res.project.targetFps === 30 ? 30 : 60;
+      }
+      if (Array.isArray(res.scenes) && res.scenes.length) scenes.value = res.scenes;
+      wb.notify?.({
+        type: 'success',
+        title: patch.audioMode !== undefined || patch.bgmId !== undefined
+          ? '背景声音设置已更新（预览与后续导出将自动生效）'
+          : `默认导出帧率已切换为 ${exportFps.value}fps`,
+      });
+    } catch (err) {
+      errorMsg.value = err.message;
+    } finally {
+      busyAction.value = '';
     }
   }
 
@@ -508,6 +573,7 @@ export function useVideoAssetsAndExport(ctx) {
     runBuildFullPreview,
     onExportMenuSelect,
     runSwitchProjectStyle,
+    runUpdateProjectSettings,
     runRenderProject,
     runDeleteActiveProject,
     runDeleteBgm,

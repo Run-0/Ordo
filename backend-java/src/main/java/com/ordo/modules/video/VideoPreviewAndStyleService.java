@@ -10,6 +10,8 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
+import static com.ordo.modules.video.VideoExecutionSupport.PHASE12_ALLOWED_FPS;
+import static com.ordo.modules.video.VideoExecutionSupport.VALID_AUDIO_MODES;
 import static com.ordo.modules.video.VideoExecutionSupport.currentTraceId;
 import static com.ordo.modules.video.VideoExecutionSupport.inferWorldPresetFromStyle;
 import static com.ordo.modules.video.VideoExecutionSupport.stringVal;
@@ -311,5 +313,60 @@ final class VideoPreviewAndStyleService {
             detail.put("previewWarning", previewWarning);
         }
         return detail;
+    }
+
+    /**
+     * Updates project audio settings (audioMode / bgm) and default export targetFps without touching scene code.
+     * Re-muxes the lossless full preview (~1s, 0-token) when audio changed and all scenes already have previews.
+     */
+    Map<String, Object> updateProjectSettings(long userId, String projectId, Map<String, Object> body) {
+        Map<String, Object> project = repository.findProject(userId, projectId)
+                .orElseThrow(() -> ApiException.notFound("视频项目不存在。"));
+        Map<String, Object> req = body != null ? body : Map.of();
+
+        String currentAudio = stringVal(project.get("audioMode")).isBlank() ? "cinema_sfx" : stringVal(project.get("audioMode"));
+        String audioMode = req.containsKey("audioMode") && !stringVal(req.get("audioMode")).isBlank()
+                ? stringVal(req.get("audioMode")).trim()
+                : currentAudio;
+        if ("narrated".equals(audioMode)) audioMode = "cinema_sfx";
+        if (!VALID_AUDIO_MODES.contains(audioMode)) {
+            throw ApiException.badRequest("audioMode 必须为 cinema_sfx、beat_sync 或 silent。");
+        }
+
+        int currentFps = project.get("targetFps") instanceof Number n ? n.intValue() : 60;
+        int targetFps = req.get("targetFps") instanceof Number n ? n.intValue() : currentFps;
+        if (!PHASE12_ALLOWED_FPS.contains(targetFps)) {
+            throw ApiException.badRequest("默认导出帧率仅支持 30fps 或 60fps。");
+        }
+
+        String currentBgmId = stringVal(project.get("bgmId")).trim();
+        String rawBgmId = req.containsKey("bgmId") ? stringVal(req.get("bgmId")).trim() : currentBgmId;
+        String bgmId = (rawBgmId.isEmpty() || "none".equalsIgnoreCase(rawBgmId)) ? "" : rawBgmId;
+        if (!"beat_sync".equals(audioMode)) {
+            bgmId = "";
+        } else if (bgmId.isEmpty()) {
+            bgmId = "pulse-minimal-120";
+        }
+        int bgmBpm = req.get("bgmBpm") instanceof Number n
+                ? Math.max(60, Math.min(200, n.intValue()))
+                : (project.get("bgmBpm") instanceof Number n ? n.intValue() : 120);
+        int bgmOffset = req.get("bgmBeatOffsetMs") instanceof Number n
+                ? Math.max(0, n.intValue())
+                : (project.get("bgmBeatOffsetMs") instanceof Number n ? n.intValue() : 0);
+        if (!bgmId.isEmpty()) {
+            var userBgm = repository.findUserBgm(userId, bgmId);
+            if (userBgm.isPresent()) {
+                bgmBpm = ((Number) userBgm.get().get("bpm")).intValue();
+                bgmOffset = ((Number) userBgm.get().get("beatOffsetMs")).intValue();
+            }
+        }
+
+        boolean audioChanged = !audioMode.equals(currentAudio) || !bgmId.equals(currentBgmId);
+        repository.updateProjectSettings(userId, projectId, audioMode, bgmId, bgmBpm, bgmOffset, targetFps, audioChanged);
+
+        if (audioChanged) {
+            tryAutoStitchFullPreview(userId, projectId);
+        }
+        return planningService.getProjectDetail(userId, projectId);
     }
 }

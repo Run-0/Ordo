@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any, TypedDict
 
@@ -113,8 +114,22 @@ class SceneCodeState(TypedDict, total=False):
 def _build_scene_code_graph(
     render_client: SkiaRenderClient,
     vlm_review_fn: VlmReviewFn | None = None,
+    progress_cb: Callable[[int, str], None] | None = None,
 ):
+    def _emit(pct: int, msg: str) -> None:
+        if progress_cb is not None:
+            try:
+                progress_cb(pct, msg)
+            except Exception:
+                pass
+
     def generate_code(state: SceneCodeState) -> SceneCodeState:
+        next_attempt = int(state.get("attempt") or 0) + 1
+        if next_attempt <= 1:
+            is_partial = bool(str(state.get("existing_code") or "").strip() and str(state.get("instruction") or "").strip())
+            _emit(18, "正在调用大模型局部微调代码…" if is_partial else "正在调用大模型编写本段动画代码…")
+        else:
+            _emit(min(68, 46 + next_attempt * 8), f"质检发现可优化项，正在进行第 {next_attempt} 轮自动修复…")
         return generate_scene_code_step(state)
 
     def level1_skia_qc(state: SceneCodeState) -> SceneCodeState:
@@ -128,6 +143,8 @@ def _build_scene_code_graph(
                 "blind_contact_sheet_path": "",
                 "feedback": patch_err,
             }
+        attempt_no = int(state.get("attempt") or 1)
+        _emit(min(72, 48 + (attempt_no - 1) * 10), "代码已生成，正在无头浏览器渲染并执行画面质检…")
         scene = state["scene"]
         out_dir = Path(state["work_dir"]) / f"attempt_{state['attempt']}"
         width, height = _resolve_dimensions(state.get("aspect_ratio") or "16:9")
@@ -218,6 +235,8 @@ def _build_scene_code_graph(
             vlm_scene["subtitles"] = scoped_subs
             vlm_scene["visualIntent"] = f"【仅审片已选 {cue_labels}】{vlm_scene.get('visualIntent', '')}"
 
+        if state.get("vlm_config") is not None or vlm_review_fn is not None:
+            _emit(68, "画面初检通过，正在调用视觉模型审片…")
         vlm_res = (
             vlm_review_fn(sheet, state["style_markdown"], vlm_scene)
             if vlm_review_fn is not None
@@ -240,6 +259,7 @@ def _build_scene_code_graph(
         return {"vlm_report": vlm_res, "feedback": feedback, "usage_records": usage_records}
 
     def finalize_and_preview(state: SceneCodeState) -> SceneCodeState:
+        _emit(78, "质检完成，正在编码 30fps 预览视频…")
         qc_passed = bool((state.get("qc_report") or {}).get("passed"))
         vlm_passed = bool((state.get("vlm_report") or {}).get("passed", True))
         runtime_failed = any(i.get("code") == "RUNTIME_ERROR" for i in (state.get("qc_report") or {}).get("issues", []))
@@ -418,6 +438,7 @@ def generate_scene_code_with_qc(
     vlm_config: LlmConfig | None = None,
     render_client: SkiaRenderClient | None = None,
     vlm_review_fn: VlmReviewFn | None = None,
+    progress_cb: Callable[[int, str], None] | None = None,
 ) -> dict[str, Any]:
     effective_aspect = aspect_ratio or "16:9"
     default_slug = "ordo-paper-explainer" if world_preset == "fable" else "ordo-swiss-cinema"
@@ -438,7 +459,7 @@ def generate_scene_code_with_qc(
     legacy_cue_lock = bool(existing_code and norm_selected_cues and not locked_cue_mode)
 
     client = render_client or SkiaRenderClient()
-    compiled = _build_scene_code_graph(render_client=client, vlm_review_fn=vlm_review_fn)
+    compiled = _build_scene_code_graph(render_client=client, vlm_review_fn=vlm_review_fn, progress_cb=progress_cb)
     out = compiled.invoke(
         {
             "scene": scene,

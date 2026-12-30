@@ -2,7 +2,15 @@
   <section class="vp-pane vp-stage-pane ios-card">
     <div class="vp-pane-head">
       <div class="vp-stage-title-group">
-        <strong>
+        <strong
+          :title="
+            s.previewTab === 'full'
+              ? (s.activeProject.outputVideoUrl ? '整片成片 (1080p)' : '整片预览 (30fps)')
+              : (s.activeScene
+                ? `第 ${s.activeScene.sceneOrder} 段 · ${s.activeScene.keyword || s.activeScene.badge || ''}`
+                : '预览')
+          "
+        >
           {{
             s.previewTab === 'full'
               ? (s.activeProject.outputVideoUrl ? '整片成片 (1080p)' : '整片预览 (30fps)')
@@ -47,11 +55,12 @@
           size="tiny"
           secondary
           type="primary"
+          :title="s.selectedCueItems.length ? `AI 看图精修（已选 ${s.selectedCueItems.length} 句）` : 'AI 看图精修'"
           :loading="s.busyAction === 'vlm_refine'"
           :disabled="s.busy"
           @click="s.openVlmRefineModal"
         >
-          {{ s.selectedCueItems.length ? `AI 看图精修（已选 ${s.selectedCueItems.length} 句）` : 'AI 看图精修' }}
+          {{ s.selectedCueItems.length ? `看图精修 (${s.selectedCueItems.length}句)` : 'AI 看图精修' }}
         </n-button>
         <div class="vp-seg-tabs" role="tablist" aria-label="预览模式切换">
           <button

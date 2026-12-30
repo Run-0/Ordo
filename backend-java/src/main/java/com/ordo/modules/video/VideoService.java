@@ -189,6 +189,10 @@ public class VideoService {
         return renderOrchestrator.switchProjectStyle(userId, projectId, body);
     }
 
+    public Map<String, Object> updateProjectSettings(long userId, String projectId, Map<String, Object> body) {
+        return renderOrchestrator.updateProjectSettings(userId, projectId, body);
+    }
+
     public Map<String, Object> renderProject(long userId, String projectId, Map<String, Object> body) {
         return renderOrchestrator.renderProject(userId, projectId, body);
     }

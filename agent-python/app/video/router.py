@@ -12,20 +12,14 @@ from app.llm.client import LlmConfig, WorkflowError
 from app.video.audio.bgm_catalog import BUILTIN_BGM_CATALOG, analyze_bgm_beats
 from app.video.audio.mux import mux_final_video, resolve_ffmpeg_bin
 from app.video.path_guard import make_safe_work_dir, resolve_within_media_root
+from app.video.progress_reporter import make_job_progress_callback
 from app.video.renderer_client import RenderWorkerError, SkiaRenderClient
 from app.video.storage import get_default_storage
 from app.video.styles.builtins import BUILTIN_STYLES, get_builtin_style
 from app.video.styles.style_compiler import compile_style_spec
-from app.video.workflows.scene_code_graph import (
-    generate_scene_code_with_qc,
-    refine_scene_with_vlm_audit,
-)
+from app.video.workflows.scene_code_graph import generate_scene_code_with_qc, refine_scene_with_vlm_audit
 from app.video.workflows.scene_templates import generate_deterministic_cinema_16x9_code
-from app.video.workflows.storyboard_graph import (
-    refresh_scene_timing,
-    run_concepts_pipeline,
-    run_storyboard_pipeline,
-)
+from app.video.workflows.storyboard_graph import refresh_scene_timing, run_concepts_pipeline, run_storyboard_pipeline
 
 router = APIRouter(prefix="/internal/video", tags=["video"])
 
@@ -135,6 +129,7 @@ class GenerateSceneCodeRequest(BaseModel):
     editMemoryPositive: list[str] = Field(default_factory=list)
     editMemoryNegative: list[str] = Field(default_factory=list)
     maxRetries: int | None = None
+    progressJobId: str = ""
     llmConfig: dict[str, Any] | None = None
     vlmConfig: dict[str, Any] | None = None
 
@@ -163,6 +158,7 @@ class VlmRefineSceneRequest(BaseModel):
     selectedCueIndices: list[int] = Field(default_factory=list)
     editMemoryPositive: list[str] = Field(default_factory=list)
     editMemoryNegative: list[str] = Field(default_factory=list)
+    progressJobId: str = ""
     llmConfig: dict[str, Any] | None = None
     vlmConfig: dict[str, Any] | None = None
 
@@ -504,22 +500,14 @@ def generate_scene_code(req: GenerateSceneCodeRequest):
             work_dir=work_dir,
             llm_config=_parse_llm_config(req.llmConfig),
             vlm_config=_parse_llm_config(req.vlmConfig),
+            progress_cb=make_job_progress_callback(req.progressJobId),
         )
 
         # Store each generated version under a unique subfolder so history rollback preserves old media
-        ver_tag = uuid.uuid4().hex[:8]
-        ver_prefix = f"u_{req.userId}/projects/{req.projectId}/scenes/{req.sceneId}/v_{ver_tag}"
-
-        frame_urls: list[str] = []
-        for idx, kf in enumerate(result.get("keyframes") or []):
-            saved = _save_if_file(storage, kf, f"{ver_prefix}/kf_{idx}.png")
-            if saved:
-                frame_urls.append(saved)
-
+        ver_prefix = f"u_{req.userId}/projects/{req.projectId}/scenes/{req.sceneId}/v_{uuid.uuid4().hex[:8]}"
+        frame_urls = [s for idx, kf in enumerate(result.get("keyframes") or []) if (s := _save_if_file(storage, kf, f"{ver_prefix}/kf_{idx}.png"))]
         contact_sheet_url = _save_if_file(storage, result.get("contactSheetPath"), f"{ver_prefix}/contact_sheet.png")
-        blind_contact_sheet_url = _save_if_file(
-            storage, result.get("blindContactSheetPath"), f"{ver_prefix}/blind_contact_sheet.png"
-        )
+        blind_contact_sheet_url = _save_if_file(storage, result.get("blindContactSheetPath"), f"{ver_prefix}/blind_contact_sheet.png")
         preview_clip_url = _save_if_file(storage, result.get("previewClipPath"), f"{ver_prefix}/preview_30fps.mp4")
 
         return {
@@ -577,6 +565,7 @@ def vlm_refine_scene(req: VlmRefineSceneRequest):
             work_dir=work_dir,
             llm_config=_parse_llm_config(req.llmConfig),
             vlm_config=_parse_llm_config(req.vlmConfig),
+            progress_cb=make_job_progress_callback(req.progressJobId),
         )
 
         if not result.get("refined"):

@@ -46,6 +46,65 @@
             />
           </div>
 
+          <div v-if="s.activeProject" class="vp-field">
+            <label>背景声音</label>
+            <div id="video-settings-audio-picker" class="vp-audio-seg" role="radiogroup" aria-label="项目背景声音">
+              <button
+                v-for="opt in s.audioModeOptions"
+                :key="opt.value"
+                type="button"
+                role="radio"
+                :aria-checked="(s.activeProject.audioMode || 'cinema_sfx') === opt.value"
+                class="vp-audio-seg-btn"
+                :class="{ active: (s.activeProject.audioMode || 'cinema_sfx') === opt.value }"
+                :disabled="s.busy"
+                @click="s.runUpdateProjectSettings({ audioMode: opt.value })"
+              >
+                {{ opt.label }}
+              </button>
+            </div>
+          </div>
+
+          <div v-if="s.activeProject && s.activeProject.audioMode === 'beat_sync'" class="vp-field">
+            <label>配乐曲目</label>
+            <n-select
+              id="video-settings-bgm-select"
+              :value="s.activeProject.bgmId || (s.bgmSelectOptions[0]?.value || '')"
+              size="small"
+              :options="s.bgmSelectOptions"
+              :disabled="s.busy"
+              @update:value="val => s.runUpdateProjectSettings({ audioMode: 'beat_sync', bgmId: val })"
+            />
+          </div>
+
+          <div class="vp-field">
+            <label>默认导出帧率</label>
+            <div id="video-settings-fps-picker" class="vp-fps-seg" role="radiogroup" aria-label="默认导出帧率">
+              <button
+                type="button"
+                role="radio"
+                :aria-checked="s.exportFps === 60"
+                class="vp-audio-seg-btn"
+                :class="{ active: s.exportFps === 60 }"
+                :disabled="s.busy"
+                @click="s.runUpdateProjectSettings({ targetFps: 60 })"
+              >
+                60fps（流畅）
+              </button>
+              <button
+                type="button"
+                role="radio"
+                :aria-checked="s.exportFps === 30"
+                class="vp-audio-seg-btn"
+                :class="{ active: s.exportFps === 30 }"
+                :disabled="s.busy"
+                @click="s.runUpdateProjectSettings({ targetFps: 30 })"
+              >
+                30fps（更快导出）
+              </button>
+            </div>
+          </div>
+
           <template v-if="s.activeProject">
             <hr class="vp-divider" />
             <div class="vp-field">

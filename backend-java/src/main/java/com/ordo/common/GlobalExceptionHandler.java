@@ -9,6 +9,7 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.http.converter.HttpMessageNotReadableException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
+import org.springframework.web.context.request.async.AsyncRequestNotUsableException;
 
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -46,11 +47,33 @@ public class GlobalExceptionHandler {
                 .body(Map.of("error", "请求体 JSON 格式无效。"));
     }
 
+    @ExceptionHandler(AsyncRequestNotUsableException.class)
+    public ResponseEntity<Void> handleClientDisconnect(AsyncRequestNotUsableException ex) {
+        log.debug("Client disconnected during streaming/media transfer: {}", ex.getMessage());
+        return null;
+    }
+
     @ExceptionHandler(Exception.class)
     public ResponseEntity<Map<String, Object>> handleUnexpected(Exception ex) {
+        if (isClientDisconnect(ex)) {
+            log.debug("Client aborted connection: {}", ex.getMessage());
+            return null;
+        }
         log.error("Unhandled server error: {}", ex.getMessage(), ex);
         return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR)
                 .contentType(MediaType.APPLICATION_JSON)
                 .body(Map.of("error", "服务器内部处理失败，请稍后重试。"));
+    }
+
+    private static boolean isClientDisconnect(Throwable ex) {
+        Throwable cur = ex;
+        int depth = 0;
+        while (cur != null && depth++ < 8) {
+            if (cur instanceof AsyncRequestNotUsableException) return true;
+            String name = cur.getClass().getSimpleName();
+            if (name.contains("ClientAbortException")) return true;
+            cur = cur.getCause();
+        }
+        return false;
     }
 }

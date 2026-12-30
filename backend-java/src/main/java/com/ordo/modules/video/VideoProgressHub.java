@@ -34,6 +34,7 @@ public class VideoProgressHub {
     private static final Logger log = LoggerFactory.getLogger(VideoProgressHub.class);
 
     private final Map<String, CopyOnWriteArrayList<SseEmitter>> emittersByJob = new ConcurrentHashMap<>();
+    private final Map<String, Map<String, Object>> latestByJob = new ConcurrentHashMap<>();
     private final ObjectMapper objectMapper;
     private final StringRedisTemplate redisTemplate;
     private final String nodeId = UUID.randomUUID().toString();
@@ -82,6 +83,7 @@ public class VideoProgressHub {
             if (nodeId.equals(parsed.get(ORIGIN_NODE_FIELD))) return;
             Map<String, Object> cleaned = new LinkedHashMap<>(parsed);
             cleaned.remove(ORIGIN_NODE_FIELD);
+            rememberLatest(jobId, cleaned);
             deliverLocal(jobId, cleaned);
         } catch (Exception ex) {
             log.debug("Ignoring malformed video progress pub/sub message: {}", ex.getMessage());
@@ -124,10 +126,11 @@ public class VideoProgressHub {
         emitter.onTimeout(cleanup);
         emitter.onError(ex -> cleanup.run());
 
-        if (initialSnapshot != null) {
+        Map<String, Object> snapshotToSend = resolveInitialSnapshot(jobId, initialSnapshot);
+        if (snapshotToSend != null) {
             try {
-                emitter.send(SseEmitter.event().name("progress").data(initialSnapshot));
-                String status = String.valueOf(initialSnapshot.getOrDefault("status", ""));
+                emitter.send(SseEmitter.event().name("progress").data(snapshotToSend));
+                String status = String.valueOf(snapshotToSend.getOrDefault("status", ""));
                 if ("DONE".equals(status) || "FAILED".equals(status) || "CANCELLED".equals(status)) {
                     emitter.complete();
                 }
@@ -138,7 +141,39 @@ public class VideoProgressHub {
         return emitter;
     }
 
+    private Map<String, Object> resolveInitialSnapshot(String jobId, Map<String, Object> initialSnapshot) {
+        Map<String, Object> cached = latestByJob.get(jobId);
+        if (initialSnapshot == null) return cached;
+        if (cached == null) return initialSnapshot;
+        String initStatus = String.valueOf(initialSnapshot.getOrDefault("status", ""));
+        if ("DONE".equals(initStatus) || "FAILED".equals(initStatus) || "CANCELLED".equals(initStatus)) {
+            latestByJob.remove(jobId);
+            return initialSnapshot;
+        }
+        int initPct = initialSnapshot.get("progress") instanceof Number n ? n.intValue() : 0;
+        int cachedPct = cached.get("progress") instanceof Number n ? n.intValue() : 0;
+        String initMsg = String.valueOf(initialSnapshot.getOrDefault("message", "")).trim();
+        if (cachedPct > initPct || (cachedPct == initPct && initMsg.isEmpty())) {
+            return cached;
+        }
+        return initialSnapshot;
+    }
+
+    private void rememberLatest(String jobId, Map<String, Object> payload) {
+        if (jobId == null || jobId.isBlank() || payload == null) return;
+        String status = String.valueOf(payload.getOrDefault("status", ""));
+        if ("DONE".equals(status) || "FAILED".equals(status) || "CANCELLED".equals(status)) {
+            latestByJob.remove(jobId);
+            return;
+        }
+        if (latestByJob.size() > 256) {
+            latestByJob.clear();
+        }
+        latestByJob.put(jobId, new LinkedHashMap<>(payload));
+    }
+
     public void publish(String jobId, Map<String, Object> payload) {
+        rememberLatest(jobId, payload);
         deliverLocal(jobId, payload);
         try {
             if (redisTemplate != null) {

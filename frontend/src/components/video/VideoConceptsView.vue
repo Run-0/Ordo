@@ -139,11 +139,23 @@
         </div>
         <div class="vp-field">
           <label>视觉演法</label>
-          <n-input v-model:value="item.everydayMetaphor" size="small" placeholder="如：俯视公路车流刹车波 / 白板逐笔草图 / 全屏巨型大字" />
+          <n-input
+            v-model:value="item.everydayMetaphor"
+            type="textarea"
+            :autosize="{ minRows: 2, maxRows: 4 }"
+            size="small"
+            placeholder="如：俯视公路车流刹车波 / 白板逐笔草图 / 全屏巨型大字"
+          />
         </div>
         <div class="vp-field">
           <label>核心内容</label>
-          <n-input v-model:value="item.visualAnchor" size="small" placeholder="要上屏的数字、步骤或对比项" />
+          <n-input
+            v-model:value="item.visualAnchor"
+            type="textarea"
+            :autosize="{ minRows: 2, maxRows: 4 }"
+            size="small"
+            placeholder="要上屏的数字、步骤或对比项"
+          />
         </div>
         <div class="vp-field">
           <label>亮点 / 反转</label>

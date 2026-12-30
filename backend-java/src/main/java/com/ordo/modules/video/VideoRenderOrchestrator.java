@@ -80,6 +80,10 @@ public class VideoRenderOrchestrator {
         return previewService.switchProjectStyle(userId, projectId, body);
     }
 
+    public Map<String, Object> updateProjectSettings(long userId, String projectId, Map<String, Object> body) {
+        return previewService.updateProjectSettings(userId, projectId, body);
+    }
+
     public Map<String, Object> renderProject(long userId, String projectId, Map<String, Object> body) {
         return batchAndExportService.renderProject(userId, projectId, body);
     }

@@ -5,6 +5,8 @@ import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.core.io.FileSystemResource;
 import org.springframework.core.io.Resource;
 import org.springframework.http.CacheControl;
+import org.springframework.http.ContentDisposition;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
@@ -20,6 +22,7 @@ import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.multipart.MultipartFile;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
@@ -199,6 +202,15 @@ public class VideoController {
         return renderOrchestrator.switchProjectStyle(principal.userId(), projectId, body);
     }
 
+    @PutMapping("/api/video/projects/{id}/settings")
+    public Map<String, Object> updateProjectSettings(
+            @AuthenticationPrincipal AuthPrincipal principal,
+            @PathVariable("id") String projectId,
+            @RequestBody(required = false) Map<String, Object> body
+    ) {
+        return renderOrchestrator.updateProjectSettings(principal.userId(), projectId, body);
+    }
+
     @PutMapping("/api/video/scenes/{sceneId}")
     public Map<String, Object> updateScene(
             @AuthenticationPrincipal AuthPrincipal principal,
@@ -319,6 +331,8 @@ public class VideoController {
             @AuthenticationPrincipal AuthPrincipal principal,
             @RequestParam(value = "exp", required = false) Long exp,
             @RequestParam(value = "sig", required = false) String sig,
+            @RequestParam(value = "download", required = false) Boolean download,
+            @RequestParam(value = "filename", required = false) String filename,
             HttpServletRequest request
     ) {
         String uri = request.getRequestURI();
@@ -327,17 +341,44 @@ public class VideoController {
         Long authUserId = principal != null ? principal.userId() : null;
         Path file = executionSupport.resolveMediaFileWithAuthOrSignature(authUserId, rel, exp, sig);
 
+        String actualName = file.getFileName().toString();
+        String lower = actualName.toLowerCase();
         MediaType mediaType = MediaType.APPLICATION_OCTET_STREAM;
-        String lower = file.getFileName().toString().toLowerCase();
         if (lower.endsWith(".mp4")) mediaType = MediaType.valueOf("video/mp4");
         else if (lower.endsWith(".png")) mediaType = MediaType.IMAGE_PNG;
         else if (lower.endsWith(".mp3")) mediaType = MediaType.valueOf("audio/mpeg");
-        else if (lower.endsWith(".srt")) mediaType = MediaType.valueOf("text/plain;charset=utf-8");
+        else if (lower.endsWith(".srt")) mediaType = MediaType.valueOf("application/x-subrip;charset=utf-8");
 
-        return ResponseEntity.ok()
+        ResponseEntity.BodyBuilder builder = ResponseEntity.ok()
                 .contentType(mediaType)
-                .cacheControl(CacheControl.maxAge(5, TimeUnit.MINUTES).cachePrivate())
-                .body(new FileSystemResource(file));
+                .cacheControl(CacheControl.maxAge(5, TimeUnit.MINUTES).cachePrivate());
+        if (Boolean.TRUE.equals(download) || lower.endsWith(".srt")) {
+            String safeName = sanitizeDownloadFilename(filename, actualName);
+            builder.header(
+                    HttpHeaders.CONTENT_DISPOSITION,
+                    ContentDisposition.attachment().filename(safeName, StandardCharsets.UTF_8).build().toString()
+            );
+        }
+        return builder.body(new FileSystemResource(file));
+    }
+
+    static String sanitizeDownloadFilename(String requested, String actualName) {
+        int dot = actualName.lastIndexOf('.');
+        String ext = dot > 0 ? actualName.substring(dot).toLowerCase() : "";
+        if (requested == null || requested.isBlank()) {
+            return actualName;
+        }
+        String base = requested.trim().replace('\\', '/');
+        int slash = base.lastIndexOf('/');
+        if (slash >= 0) base = base.substring(slash + 1);
+        String cleaned = base.replaceAll("[^A-Za-z0-9._-]", "");
+        if (cleaned.isBlank() || ".".equals(cleaned) || "..".equals(cleaned)) {
+            return actualName;
+        }
+        if (!ext.isEmpty() && !cleaned.toLowerCase().endsWith(ext)) {
+            cleaned = cleaned.replaceAll("\\.[A-Za-z0-9]+$", "") + ext;
+        }
+        return cleaned.length() > 80 ? cleaned.substring(0, 80 - ext.length()) + ext : cleaned;
     }
 
     @PostMapping("/internal/video/jobs/{jobId}/callback")

@@ -129,6 +129,7 @@
                 :aria-checked="s.createForm.styleId === st.id"
                 class="vp-style-card"
                 :class="{ active: s.createForm.styleId === st.id }"
+                :title="st.name"
                 :disabled="s.busy"
                 @click="s.createForm.styleId = st.id"
               >

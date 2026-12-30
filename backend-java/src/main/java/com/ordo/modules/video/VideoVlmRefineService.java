@@ -64,7 +64,8 @@ final class VideoVlmRefineService {
         String projectId = stringVal(scene.get("projectId"));
         String jobId = "vjob_" + UUID.randomUUID().toString().replace("-", "").substring(0, 12);
         repository.insertJob(jobId, userId, projectId, sceneId, "SCENE_VLM_REFINE", 30);
-        support.emitProgress(jobId, "QUEUED", 5, "已启动 VLM 看图精修任务，正在审核 6 帧抽查图…", Map.of("sceneId", sceneId));
+        repository.updateJobStatus(jobId, "RUNNING", 5, "", Map.of("sceneId", sceneId));
+        support.emitProgress(jobId, "QUEUED", 5, "已启动 VLM 看图精修任务，正在准备 6 帧抽查图…", Map.of("sceneId", sceneId));
         String traceId = currentTraceId();
         Map<String, Object> bodyCopy = body != null ? new LinkedHashMap<>(body) : Map.of();
         support.submitTrackedJob(jobId, userId, () -> {
@@ -116,7 +117,8 @@ final class VideoVlmRefineService {
         String existingCode = stringVal(scene.get("codeContent")).trim();
 
         if (jobId != null && !jobId.isBlank()) {
-            support.emitProgress(jobId, "RUNNING", 20, "正在调用视觉模型审阅 6 帧无字幕拼图并定位造型/构图问题…", Map.of("sceneId", sceneId));
+            repository.updateJobStatus(jobId, "RUNNING", 15, "", Map.of("sceneId", sceneId));
+            support.emitProgress(jobId, "RUNNING", 15, "正在调用视觉模型审阅 6 帧无字幕拼图并定位造型/构图问题…", Map.of("sceneId", sceneId));
         }
 
         Map<String, Object> sceneBrief = new LinkedHashMap<>();
@@ -167,6 +169,9 @@ final class VideoVlmRefineService {
         List<String> memNeg = collectNegativeMemory(scene);
         if (!memNeg.isEmpty()) payload.put("editMemoryNegative", memNeg);
         payload.put("vlmConfig", vlmCfg);
+        if (jobId != null && !jobId.isBlank()) {
+            payload.put("progressJobId", jobId);
+        }
 
         boolean useLlm = body == null || body.get("useLlm") == null || Boolean.TRUE.equals(body.get("useLlm"));
         Map<String, Object> res = support.runWithOptionalLlmGuard(userId, "视频VLM看图精修", useLlm, true, false, buildVideoLockMeta(jobId, projectId, sceneId), jobId, (llmCfg, traceId) -> {
@@ -213,6 +218,10 @@ final class VideoVlmRefineService {
                 status,
                 nextHistory
         );
+        if (jobId != null && !jobId.isBlank()) {
+            repository.updateJobStatus(jobId, "RUNNING", 92, "", Map.of("sceneId", sceneId));
+            support.emitProgress(jobId, "RUNNING", 92, "VLM 精修完成，正在保存并同步整片预览…", Map.of("sceneId", sceneId));
+        }
         Map<String, Object> updatedScene = support.signSceneUrls(repository.findScene(userId, sceneId).orElseThrow());
         previewService.tryAutoStitchFullPreview(userId, projectId);
         Map<String, Object> out = new LinkedHashMap<>();

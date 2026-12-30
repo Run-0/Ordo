@@ -141,11 +141,15 @@ export function useVideoJobRunner(ctx) {
         await wb.streamSseGet(`/api/video/jobs/${jobId}/stream`, (_ev, data) => {
           if (token !== activeRunToken || !data || typeof data !== 'object') return;
           if (typeof data.progress === 'number') {
-            jobProgress.percent = Math.max(0, Math.min(100, data.progress));
+            const nextPct = Math.max(0, Math.min(100, data.progress));
+            if (!(nextPct === 0 && jobProgress.percent > 0 && data.status !== 'DONE' && data.status !== 'FAILED' && data.status !== 'CANCELLED')) {
+              jobProgress.percent = nextPct;
+            }
           }
           if (typeof data.message === 'string' && data.message.trim()) {
             jobProgress.message = data.message.trim();
           }
+          meta.onProgress?.(data);
           if (data.status === 'DONE' || data.status === 'FAILED' || data.status === 'CANCELLED') {
             terminalStatus = data.status;
             terminalError = String(data.errorMessage || data.message || '');
@@ -175,8 +179,14 @@ export function useVideoJobRunner(ctx) {
         const snap = await wb.request(`/api/video/jobs/${jobId}`, { timeoutMs: 25000, signal });
         consecutivePollErrors = 0;
         const job = snap.job || {};
-        if (typeof job.progress === 'number') jobProgress.percent = job.progress;
+        if (typeof job.progress === 'number') {
+          const nextPct = Math.max(0, Math.min(100, job.progress));
+          if (!(nextPct === 0 && jobProgress.percent > 0 && job.status === 'RUNNING')) {
+            jobProgress.percent = nextPct;
+          }
+        }
         if (typeof job.message === 'string' && job.message.trim()) jobProgress.message = job.message.trim();
+        meta.onProgress?.(job);
         if (job.status === 'DONE' || job.status === 'FAILED' || job.status === 'CANCELLED') {
           terminalStatus = job.status;
           terminalError = String(job.errorMessage || '');
@@ -229,6 +239,21 @@ export function useVideoJobRunner(ctx) {
     }
 
     let succeeded = false;
+    let lastCompleted = 0;
+    let refreshingScenes = false;
+    const onRecoveredProgress = (evt) => {
+      if (!projectId || activeProjectId.value !== projectId || refreshingScenes) return;
+      const doneCount = Number(evt?.data?.completedScene ?? evt?.result?.completedScene ?? 0);
+      if (doneCount > lastCompleted) {
+        lastCompleted = doneCount;
+        refreshingScenes = true;
+        void wb.request(`/api/video/projects/${projectId}`).then((data) => {
+          if (activeProjectId.value === projectId && Array.isArray(data?.scenes)) {
+            ctx.scenes.value = data.scenes;
+          }
+        }).catch(() => {}).finally(() => { refreshingScenes = false; });
+      }
+    };
     busyAction.value = 'recovered_job';
     try {
       await awaitVideoJob(jobId, `${taskLabel}进行中…`, {
@@ -237,6 +262,7 @@ export function useVideoJobRunner(ctx) {
         sceneId,
         startedAt,
         recovered: true,
+        onProgress: onRecoveredProgress,
       });
       succeeded = true;
       wb.notify?.({ type: 'success', title: `${taskLabel}已完成，已为你同步最新结果` });

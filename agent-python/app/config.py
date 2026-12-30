@@ -10,6 +10,7 @@ class Settings(BaseSettings):
 
     app_env: str = "dev"
     agent_port: int = 8001
+    backend_base_url: str = "http://127.0.0.1:8080"
     internal_token: str = "ordo-dev-internal-token-change-me"
 
     # PostgreSQL 16 + pgvector
