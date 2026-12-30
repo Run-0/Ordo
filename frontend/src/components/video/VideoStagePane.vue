@@ -246,6 +246,7 @@
           v-else-if="s.previewTab === 'scene' && s.showCompactQcDiagBar"
           id="video-qc-diag-bar"
           class="vp-qc-diag-card"
+          :class="{ 'vp-qc-diag-stalled': s.qcFixTrend?.stalled }"
         >
           <div class="vp-qc-diag-head">
             <div class="vp-qc-diag-summary">
@@ -262,7 +263,41 @@
               >
                 {{ s.qcDiagExpanded ? '收起清单 ▴' : `查看清单 (${s.activeQcDiagItems.length}) ▾` }}
               </button>
+              <template v-if="s.qcFixTrend?.stalled">
+                <n-button
+                  id="video-qc-guided-regen-btn"
+                  size="tiny"
+                  type="primary"
+                  :loading="s.busyAction === 'scene_code'"
+                  :disabled="s.busy"
+                  @click="s.runGuidedRegenerateFromQc"
+                >
+                  整段重新生成
+                </n-button>
+                <n-button
+                  v-if="s.activeScene?.codeHistory?.length"
+                  id="video-qc-rollback-btn"
+                  size="tiny"
+                  secondary
+                  :loading="s.busyAction === 'rollback'"
+                  :disabled="s.busy"
+                  @click="s.runRollbackSceneCode(0)"
+                >
+                  撤回上一版
+                </n-button>
+                <n-button
+                  id="video-qc-fix-btn"
+                  size="tiny"
+                  tertiary
+                  :loading="s.busyAction === 'scene_code'"
+                  :disabled="s.busy || (s.activeQcDiagItems.length > 0 && s.selectedQcDiagIds.length === 0)"
+                  @click="s.runFixSelectedQcIssues"
+                >
+                  继续按清单修
+                </n-button>
+              </template>
               <n-button
+                v-else
                 id="video-qc-fix-btn"
                 size="tiny"
                 type="warning"
@@ -363,6 +398,7 @@
           v-if="s.showCompactQcDiagBar"
           id="video-qc-diag-bar-sheet"
           class="vp-qc-diag-card"
+          :class="{ 'vp-qc-diag-stalled': s.qcFixTrend?.stalled }"
         >
           <div class="vp-qc-diag-head">
             <div class="vp-qc-diag-summary">
@@ -378,7 +414,38 @@
               >
                 {{ s.qcDiagExpanded ? '收起清单 ▴' : `查看清单 (${s.activeQcDiagItems.length}) ▾` }}
               </button>
+              <template v-if="s.qcFixTrend?.stalled">
+                <n-button
+                  size="tiny"
+                  type="primary"
+                  :loading="s.busyAction === 'scene_code'"
+                  :disabled="s.busy"
+                  @click="s.runGuidedRegenerateFromQc"
+                >
+                  整段重新生成
+                </n-button>
+                <n-button
+                  v-if="s.activeScene?.codeHistory?.length"
+                  size="tiny"
+                  secondary
+                  :loading="s.busyAction === 'rollback'"
+                  :disabled="s.busy"
+                  @click="s.runRollbackSceneCode(0)"
+                >
+                  撤回上一版
+                </n-button>
+                <n-button
+                  size="tiny"
+                  tertiary
+                  :loading="s.busyAction === 'scene_code'"
+                  :disabled="s.busy || (s.activeQcDiagItems.length > 0 && s.selectedQcDiagIds.length === 0)"
+                  @click="s.runFixSelectedQcIssues"
+                >
+                  继续按清单修
+                </n-button>
+              </template>
               <n-button
+                v-else
                 size="tiny"
                 type="warning"
                 secondary

@@ -36,6 +36,14 @@ export function useVideoSceneEditor(ctx) {
     selectedCueItems,
     composedEditInstruction,
     clearSelectedCues,
+    directTextEntries,
+    directFindText,
+    directReplaceText,
+    directFindMatchCount,
+    directLayoutDraft,
+    directLayoutDirty,
+    hasDirectTweakChanges,
+    syncDirectTweakDraftFromScene,
   } = cuesAndQc;
 
   const vlmRefineModalOpen = ref(false);
@@ -77,7 +85,7 @@ export function useVideoSceneEditor(ctx) {
     }
   }
 
-  async function runRegenerateSceneCode(preserveExistingCode = true, instructionOverride = null) {
+  async function runRegenerateSceneCode(preserveExistingCode = true, instructionOverride = null, extraOpts = {}) {
     if (!activeScene.value || !activeProject.value || busy.value) return;
     const projectId = activeProject.value.id;
     const sceneId = activeScene.value.id;
@@ -99,6 +107,7 @@ export function useVideoSceneEditor(ctx) {
         body: {
           instruction: ins,
           preserveExistingCode: Boolean(preserveExistingCode),
+          ...(extraOpts?.isChecklistFix ? { isChecklistFix: true } : {}),
           ...(lockedCueIndices.length ? { selectedCueIndices: lockedCueIndices } : {}),
           async: true,
           ...buildVlmBodyFields(),
@@ -157,7 +166,88 @@ export function useVideoSceneEditor(ctx) {
     const instruction = lines.length > 0
       ? `请仅针对以下质检清单精准修复，保留其余正常镜头与道具造型：\n${lines.join('\n')}`
       : '请根据上一轮质检反馈修复本段构图、居中与动作问题，保留原有正常镜头。';
-    await runRegenerateSceneCode(true, instruction);
+    await runRegenerateSceneCode(true, instruction, { isChecklistFix: true });
+  }
+
+  async function runGuidedRegenerateFromQc() {
+    if (!activeScene.value || busy.value) return;
+    const summaries = activeQcDiagItems.value
+      .slice(0, 4)
+      .map((it) => String(it.text || '').trim())
+      .filter(Boolean);
+    const hint = summaries.length > 0
+      ? `请彻底换一套更清爽稀疏的版面结构从零重画，重点避免上一版反复出现的问题：${summaries.join('；')}。`
+      : '请彻底换一套更清爽稀疏的版面结构从零重画，留足安全边距并避免文字重叠或压字幕。';
+    await runRegenerateSceneCode(false, hint);
+  }
+
+  async function runDirectTweakScene() {
+    if (!activeScene.value || busy.value || !hasDirectTweakChanges.value) return;
+    const sceneId = activeScene.value.id;
+    const textEdits = directTextEntries.value
+      .filter((it) => it.editedText !== it.originalText)
+      .map((it) => ({
+        from: it.originalText,
+        to: it.editedText,
+        scope: 'text',
+        cueIndex: it.cueIndex,
+        occurrence: it.occurrence,
+      }));
+    if (directFindText.value && directFindText.value !== directReplaceText.value && directFindMatchCount.value > 0) {
+      textEdits.push({
+        from: directFindText.value,
+        to: directReplaceText.value,
+        scope: 'all',
+      });
+    }
+    const body = { previewFps: 30 };
+    if (textEdits.length > 0) body.textEdits = textEdits;
+    if (directLayoutDirty.value) {
+      body.layoutTweaks = {
+        global: { ...directLayoutDraft.global },
+        cues: Object.fromEntries(
+          Object.entries(directLayoutDraft.cues).map(([k, v]) => [k, { ...v }]),
+        ),
+      };
+    }
+    clearErrorState();
+    busyAction.value = 'direct_tweak';
+    let signal = null;
+    try {
+      signal = beginSyncVideoProgress('正在应用文字与布局直改并本地重渲染（不耗模型额度）…', {
+        label: '零模型画面直改',
+        projectId: activeProject.value?.id || '',
+        sceneId,
+      });
+      const res = await wb.request(`/api/video/scenes/${sceneId}/direct-tweak`, {
+        method: 'POST',
+        body,
+        signal,
+      });
+      if (res.scene) {
+        const idx = scenes.value.findIndex((s) => s.id === sceneId);
+        if (idx >= 0) scenes.value[idx] = res.scene;
+        syncDirectTweakDraftFromScene(res.scene);
+      }
+      if (res.previewVideoUrl && activeProject.value) {
+        activeProject.value = { ...activeProject.value, previewVideoUrl: res.previewVideoUrl };
+      }
+      previewingHistoryIndex.value = null;
+      previewTab.value = 'scene';
+      wb.notify?.({
+        type: res.scene?.status === 'QC_WARN' ? 'warning' : 'success',
+        title: res.appliedSummary ? `已本地重渲染（${res.appliedSummary}）` : '已完成文字与布局直改并更新预览',
+      });
+    } catch (err) {
+      if (isCancelledError(err)) {
+        wb.notify?.({ type: 'info', title: '已停止重渲染，原有画面已保留' });
+      } else {
+        errorMsg.value = err.message;
+      }
+    } finally {
+      endVideoProgress(signal);
+      busyAction.value = '';
+    }
   }
 
   async function dismissActiveSceneQc() {
@@ -377,6 +467,8 @@ export function useVideoSceneEditor(ctx) {
     saveActiveScene,
     runRegenerateSceneCode,
     runFixSelectedQcIssues,
+    runGuidedRegenerateFromQc,
+    runDirectTweakScene,
     dismissActiveSceneQc,
     runPreviewSceneOnly,
     runOptimizeScenePerformance,

@@ -323,30 +323,7 @@ public class VideoExecutionSupport {
             int idx = 0;
             for (Object item : history) {
                 if (item instanceof Map<?, ?> m) {
-                    Map<String, Object> entry = new LinkedHashMap<>();
-                    entry.put("historyIndex", idx);
-                    entry.put("codeVersion", m.get("codeVersion"));
-                    entry.put("instruction", stringVal(m.get("instruction")));
-                    entry.put("status", stringVal(m.get("status")));
-                    entry.put("savedAt", stringVal(m.get("savedAt")));
-                    String rawClip = stringVal(m.get("previewClipUrl")).trim();
-                    String rawSheet = stringVal(m.get("contactSheetUrl")).trim();
-                    String rawBlind = stringVal(m.get("blindContactSheetUrl")).trim();
-                    entry.put("hasPreview", !rawClip.isBlank());
-                    entry.put("previewClipUrl", rawClip.isBlank() ? "" : signMediaUrl(rawClip));
-                    entry.put("contactSheetUrl", rawSheet.isBlank() ? "" : signMediaUrl(rawSheet));
-                    entry.put("blindContactSheetUrl", rawBlind.isBlank() ? "" : signMediaUrl(rawBlind));
-                    if (m.get("previewFrames") instanceof List<?> histFrames && !histFrames.isEmpty()) {
-                        entry.put("previewFrames", histFrames.stream().map(f -> signMediaUrl(stringVal(f))).toList());
-                    }
-                    if (m.get("qcReport") instanceof Map<?, ?> histQc) {
-                        String histPw = stringVal(histQc.get("previewWarning")).trim();
-                        if (!histPw.isBlank()) {
-                            entry.put("previewWarning", histPw);
-                        }
-                    }
-                    metaOnly.add(entry);
-                    idx++;
+                    metaOnly.add(VideoSceneHistoryMemory.buildHistoryMetaEntry(m, idx++, this::signMediaUrl));
                 }
             }
             copy.put("codeHistory", metaOnly);

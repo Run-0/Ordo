@@ -1,23 +1,25 @@
 # Ordo v2 交接卡（HANDOFF）
 
-> 更新日期：2026-12-30 | 分支：`main`（未提交改动停留在本地工作区，待用户审阅后提交）
+> 更新日期：2026-12-30 | 分支：`main`（本轮安全护栏改动已提交 `1c13644`，视频零模型直改与质检引导改动随本次提交落本地 `main`，均暂未推送远端）
 
 ## 当前状态
-1. **Ordo 安全与费用护栏 15 条 P1 + 5 条同文件强耦合 P2 全部修复（`audit-guard-llm` 审计闭环）**：
-   - **Java 并发锁、超时与执行器**：`AiConcurrencyLockService` 新增 `tryAcquireAsync` 避免误打断回收 Tomcat 线程、`cancelActiveForUser` 原子声明释放防 `cancelledReleasedTokens` 泄漏、`tryAcquire` 先删旧 `metaKey` 并在写失败时回滚+补偿解锁、`releaseRedisLock` 隔离 Redis 异常并保存/恢复中断标志；`VideoExecutionSupport` 单幕锁租期 `600s → 930s` 覆盖 `PythonVideoClient.RENDER_TIMEOUT_MS(900s)`；`PythonWorkflowClient.postSse` 补硬总截止时间（`155s`）+ 空闲超时（`90s`）；`AsyncConfig.aiSseExecutor` 切 `CallerRunsPolicy` + 优雅停机 + 恢复调用方 MDC，`AiStreamingService` 补拒绝兜底；`PythonRagClient.indexSource` 超时 `15s → 120s` 并做错误脱敏（不漏内网 URL）。
-   - **日预算账本与截断计费**：`AiDailyBudgetService` `SETTLE_SCRIPT` 遇缺 key 不再写 `"0"`、`PRE_DEDUCT_SCRIPT` 取 `max(redis, dbBaseline)`、新增 `preDeductForDay` 消除跨北京时间零点竞态；HTTP 200 截断（`length`/`content_filter`）保持 `status='failed'`，记录真实已计费 token/费用并计入当日 ¥5 预算（同步更新 `client.py`/`types.py`、`AiStreamingService`、`AiWorkflowService`、`VideoExecutionSupport` 与 `ConnectionRepository`）。
-   - **Python LLM 安全、OOM 防护与协议完备性**：拆出 `agent-python/app/llm/adapters/base.py` 彻底消除 `adapters/__init__.py` 循环依赖 Warning；`security.py` 实现 `SsrfPinnedAsyncTransport`（异步非阻塞 fail-closed DNS + 连接层 IP 绑定防重绑定，保留 TLS SNI），并与 Java `SsrfGuard` 同步封堵尾点域名、单标签主机、简写/八进制/十六进制 IPv4 及非法端口；`chat_completions.py` / `responses_api.py` / `_check_deepseek_balance` 强制响应字节上限（错误体 `8KB`、正文/SSE 流 `4MB`）并拦截 3xx 重定向；`dialects.py` + `client.py` 对远端错误与 `ai_usage_logs` 做 BYOK 密钥脱敏；修复流内 `error`、缺 `[DONE]` 提前断开、`response.cancelled`、空 `error.message` 与 VLM 兜底 token 估算（改用 `vlm_text_bytes`）。
-2. **Ordo CI 与 `.veriloop/` 配置收口**：
-   - `.github/workflows/ci.yml` 保持 `arch-check.mjs --strict` 与 `Run-0/veriloop@v0`（`v0.2.2`）双跑并更新版本注释；沉淀 `PIT-0005` / `PIT-0006` 坑卡、扩展 `cross-layer-contracts.md`（契约 #6/#7）与 `_index.yaml` 标签；清理 `.veriloop/reports/bench-video-audit` 与 `audit-bundle.json`。
+1. **已提交前置工作区（`1c13644`）**：`audit-guard-llm` 15 条 P1 + 5 条 P2 护栏修复与 CI/veriloop 规则收口已按 `[guardrail-update]` 规范提交至本地 `main` 分支（未推送）。
+2. **新增 0-Token「文字与布局」无代码直改并本地重渲染**：
+   - **后端**：新增 `VideoSceneDirectTweakService.java` 与 `POST /api/video/scenes/{sceneId}/direct-tweak`（经 `VideoController` / `VideoRenderOrchestrator` / `VideoService` 接线），不调大模型、不扣每日预算；支持按节点精确替换画面文字/数字（倒序按 `occurrence` 替换防索引漂移、HTML 转义与危险脚本拦截）、全局查找替换（同步覆盖 `<script>` 内字面量与独立数字），以及可逆 `<style id="ordo-user-layout-tweak">` 舞台缩放/上下左右微移（支持整段或按 `[data-ordo-cue="N"]` 分句，不碰底部字幕与原有动画）；调用 Python `preview-only` 时启用 `versioned=true`（`agent-python/app/video/router.py`），自动归档旧版进 `codeHistory` 并支持一键撤销与全片拼接。
+   - **前端**：右栏升级为 `AI 微调 | 文字与布局 | 分镜剧本` 三标签页（新增 `VideoDirectTweakTab.vue` 与 `videoDirectTweakUtils.js`，全程不露任何源码）；提供顶部一键查找替换（实时命中数）、按分句分组且随播放进度高亮的画面文字直改卡片、以及 3 项布局滑块（缩放 80%–120%、上下/左右微移 ±120px，支持整段或单句与一键还原）。
+3. **新增「一键按清单修复」未收敛智能引导换「整段重新生成」**：
+   - **后端**：将 `codeHistory` 元数据构建抽入 `VideoSceneHistoryMemory.buildHistoryMetaEntry`（同步将 `VideoExecutionSupport.java` 净减 23 行），暴露 `qcIssueCount` 与 `isChecklistFix`（零表结构改动，刷新页面不丢状态）；`VideoSceneCodeService` 标记 `isChecklistFix`；扩展 `collectNegativeMemory` 覆盖 `TEXT_OVERLAP`、`SAFE_AREA_OVERFLOW`、`SUBTITLE_BAND_POLLUTION`、`SLOW_FRAME_PERF` 与 VLM 审片缺陷。
+   - **前端**：`useVideoSceneCuesAndQc.js` 实时推导连续按清单修复趋势（如 `2 → 3`、`2 → 3 → 3`）；当告警持平/反增或连修 ≥ 2 次未清零时，`VideoStagePane.vue` 质检条自动高亮趋势并将「整段重新生成」（丢弃旧代码 + 自动附带避坑提示）升为主按钮，同时保留「撤回上一版」与「继续按清单修」。
 
 ## 验证证据（全部 ¥0）
-- `backend-java` Maven 单测：**156 / 156 PASS**（新增 17 项回归测试覆盖锁、预算、SSE 截止、RAG 脱敏、SSRF、截断计费与线程池）。
-- `agent-python` pytest：**100 / 100 PASS**（新增 7 项回归测试覆盖异步 SSRF IP 绑定、密钥脱敏、响应上限、流错误/取消、VLM token 估算与截断计费）。
-- `node scripts/arch-check.mjs --strict`：**PASS**（203 源码文件，25 历史超限文件零增长，0 违例）。
-- `veriloop check --full --base HEAD`：`gate-1-architecture` **0 error / 0 warning**（历史 2 条循环依赖 Warning 已清零）、`gate-5-rules` **0 error / 0 warning**、`gate-3-scope` 0 棘轮违例；仅 `gate-2-integrity` 提示未提交的受保护文件 `.github/workflows/ci.yml` 与 `.veriloop/rules/_index.yaml`（提交时带 `[guardrail-update]` 即可通过）。
+- `backend-java` Maven 单测：**160 / 160 PASS**（新增 `VideoDirectTweakAndQcTrendTest` 4 项测试，覆盖文字/脚本直改、危险注入拦截、布局注入与重置、版本历史告警计数与避坑记忆）。
+- `agent-python` pytest：**100 / 100 PASS**（新增 `preview-only` `versioned=True` 独立版本目录断言）。
+- `render-worker-node` 测试：**6 / 6 PASS**（新增真实无头 Chromium 测试，验证 `<style id="ordo-user-layout-tweak">` 上移舞台成功消除 `SUBTITLE_BAND_POLLUTION` 且不影响底部字幕）。
+- `frontend`：`npm --prefix frontend run build` **PASS**；`videoDirectTweakUtils.js` 布局解析、匹配计数与趋势判定断言 **PASS**。
+- 门禁双跑：`node scripts/arch-check.mjs --strict` **PASS**（0 棘轮违例、0 越界）；`veriloop check --fast` **PASS**（0 error）。
 
 ## 未验证项（如实标明）
-- 本轮未改动前端与 Node 渲染器，故未重跑 `frontend` build / `ui-check.mjs` / `render-worker-node` 测试；尚未重启本地守护进程（`:8080` / `:8001`）加载新代码；未做真实付费模型调用；所有改动暂留工作区未 `git commit` / `git push`，远端 GitHub Actions 首次运行待推送后观察。
+- 本机 `:8080`（`backend-java`）与 `:8001`（`agent-python`）已重启且 `/api/health` 返回全绿（PG / Redis / Python / `:8002` 渲染服务均 `up`），但尚未对运行中站点执行 `evaluation/ui-check.mjs` 实机浏览器回归，也未触发真实付费模型调用；本地提交尚未 `git push` 至远端。
 
 ## 下一步
-- 1）审阅工作区 `git diff`，确认后使用带 `[guardrail-update]` 的 commit message 提交并按需推送以触发 GitHub Actions 5 Job 验证；2）按需重启本地 `backend-java` / `agent-python` 加载新护栏；3）后续按优先级消化剩余 15 条 P2 隐患（完整列表见 `.veriloop/reports/audit-guard-llm/aicr-latest.md`）。
+- 1）在浏览器 `http://127.0.0.1:8080/` 实测视频工作台右栏「文字与布局」直改与质检条连修引导；2）确认无误后按需执行 `git push` 触发远端 CI 验证。

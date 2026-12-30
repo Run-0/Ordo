@@ -173,6 +173,10 @@ public class VideoService {
         return renderOrchestrator.previewSceneOnly(userId, sceneId, body);
     }
 
+    public Map<String, Object> directTweakScene(long userId, String sceneId, Map<String, Object> body) {
+        return renderOrchestrator.directTweakScene(userId, sceneId, body);
+    }
+
     public Map<String, Object> generateAllScenes(long userId, String projectId, Map<String, Object> body) {
         return renderOrchestrator.generateAllScenes(userId, projectId, body);
     }

@@ -425,6 +425,26 @@ def test_refresh_timing_and_zero_token_preview_only():
     assert r_prev.json()["previewClipUrl"].startswith("/api/video/media/u_1/")
     assert len(r_prev.json()["previewFrames"]) == 6
 
+    r_prev_ver = tc.post(
+        "/internal/video/scenes/preview-only",
+        json={
+            "userId": 1,
+            "projectId": "p1",
+            "sceneId": "s1",
+            "code": code,
+            "aspectRatio": "16:9",
+            "durationSec": 1.2,
+            "beats": [0.0, 0.5, 1.0],
+            "styleMeta": {"bgStops": ["#0B1221", "#162238", "#090E1A"], "textPrimary": "#F8FAFC", "accent": "#F59E0B"},
+            "audioMode": "beat_sync",
+            "versioned": True,
+        },
+        headers=AUTH_HEADERS,
+    )
+    assert r_prev_ver.status_code == 200
+    assert "/scenes/s1/v_" in r_prev_ver.json()["previewClipUrl"]
+    assert r_prev_ver.json()["previewClipUrl"] != r_prev.json()["previewClipUrl"]
+
 
 def test_v3_16x9_cinema_concepts_storyboard_blind_vlm_and_sfx_mux(tmp_path: Path):
     tc = TestClient(app)

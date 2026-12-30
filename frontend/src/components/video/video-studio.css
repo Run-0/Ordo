@@ -729,6 +729,16 @@
   background: rgba(245, 158, 11, 0.08);
   overflow: hidden;
 }
+.vp-qc-diag-card.vp-qc-diag-stalled {
+  border-color: rgba(220, 38, 38, 0.34);
+  background: rgba(239, 68, 68, 0.08);
+}
+.vp-qc-diag-card.vp-qc-diag-stalled .vp-qc-diag-summary {
+  color: #991b1b;
+}
+.vp-qc-diag-card.vp-qc-diag-stalled .vp-qc-diag-dot {
+  background: #dc2626;
+}
 .vp-qc-diag-head {
   display: flex;
   align-items: center;
@@ -832,6 +842,129 @@
 .vp-tweak-hint {
   font-size: 12px;
   color: var(--text-secondary);
+}
+
+/* 右栏 Tab 2：零模型文字与布局直改 */
+.vp-direct-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--border-subtle, rgba(148, 163, 184, 0.22));
+  background: var(--surface-subtle, rgba(148, 163, 184, 0.06));
+}
+.vp-direct-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12.5px;
+}
+.vp-direct-match-pill {
+  font-size: 11px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: rgba(16, 185, 129, 0.16);
+  color: #059669;
+  font-weight: 600;
+}
+.vp-direct-match-pill.zero {
+  background: rgba(239, 68, 68, 0.12);
+  color: #b91c1c;
+}
+.vp-direct-find-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.vp-direct-arrow {
+  font-size: 12px;
+  color: var(--text-secondary);
+  flex-shrink: 0;
+}
+.vp-direct-groups {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.vp-direct-group {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  background: rgba(255, 255, 255, 0.45);
+}
+.vp-direct-group.playing {
+  border-color: rgba(245, 158, 11, 0.42);
+  background: rgba(245, 158, 11, 0.07);
+}
+.vp-direct-group-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.vp-direct-group-title {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+.vp-direct-entry-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.vp-direct-entry-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.vp-direct-entry-row.dirty :deep(.n-input) {
+  --n-border: 1px solid rgba(245, 158, 11, 0.65);
+}
+.vp-direct-undo-mini {
+  border: none;
+  background: transparent;
+  color: var(--accent-text, #b45309);
+  font-size: 11.5px;
+  cursor: pointer;
+  padding: 2px 4px;
+  flex-shrink: 0;
+}
+.vp-direct-undo-mini:hover { text-decoration: underline; }
+.vp-direct-empty {
+  font-size: 12px;
+  color: var(--text-secondary);
+  line-height: 1.5;
+}
+.vp-direct-scope-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.vp-direct-slider-row {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.vp-direct-slider-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+.vp-direct-slider-label {
+  font-size: 12px;
+  color: var(--text-secondary);
+  flex-shrink: 0;
+}
+.vp-direct-slider-val {
+  font-weight: 600;
+  color: var(--text-primary);
 }
 .vp-cue-list {
   display: flex;

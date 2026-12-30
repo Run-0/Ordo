@@ -252,6 +252,12 @@ final class VideoSceneCodeService {
                     ? (preserveExisting ? instruction : "整段重写: " + instruction)
                     : "初版生成";
             savedQc.put("appliedInstruction", truncateText(appliedLabel, 240));
+            boolean isChecklistFix = preserveExisting
+                    && ((body != null && Boolean.TRUE.equals(body.get("isChecklistFix")))
+                    || VideoSceneHistoryMemory.isChecklistFixInstruction(null, instruction));
+            if (isChecklistFix) {
+                savedQc.put("isChecklistFix", true);
+            }
             String previewWarning = stringVal(res.get("previewWarning")).trim();
             if (!previewWarning.isBlank()) {
                 savedQc.put("previewWarning", previewWarning);

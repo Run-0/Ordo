@@ -40,7 +40,7 @@ final class VideoPreviewAndStyleService {
         this.planningService = planningService;
     }
 
-    private static Map<String, Object> buildPreviewPayload(
+    static Map<String, Object> buildPreviewPayload(
             long userId,
             String projectId,
             Map<String, Object> project,

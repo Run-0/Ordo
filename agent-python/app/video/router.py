@@ -227,6 +227,7 @@ class PreviewSceneOnlyRequest(BaseModel):
     styleMeta: dict[str, Any] | None = None
     audioMode: str = "cinema_sfx"
     previewFps: int = 30
+    versioned: bool = False
 
 
 @router.get("/styles/builtins")
@@ -453,20 +454,15 @@ def preview_scene_only(req: PreviewSceneOnlyRequest):
                 status_code=503 if exc.is_infra_error else 422,
                 code="RENDER_WORKER_UNAVAILABLE" if exc.is_infra_error else "SCENE_PREVIEW_FAILED",
             ) from exc
+        key_prefix = f"u_{req.userId}/projects/{req.projectId}/scenes/{req.sceneId}" + (f"/v_{uuid.uuid4().hex[:8]}" if req.versioned else "")
         frame_urls: list[str] = []
         for idx, kf in enumerate(res.get("keyframes") or []):
-            saved = _save_if_file(storage, kf, f"u_{req.userId}/projects/{req.projectId}/scenes/{req.sceneId}/kf_{idx}.png")
+            saved = _save_if_file(storage, kf, f"{key_prefix}/kf_{idx}.png")
             if saved:
                 frame_urls.append(saved)
-        contact_sheet_url = _save_if_file(
-            storage, res.get("contactSheetPath"), f"u_{req.userId}/projects/{req.projectId}/scenes/{req.sceneId}/contact_sheet.png"
-        )
-        blind_contact_sheet_url = _save_if_file(
-            storage, res.get("blindContactSheetPath"), f"u_{req.userId}/projects/{req.projectId}/scenes/{req.sceneId}/blind_contact_sheet.png"
-        )
-        preview_clip_url = _save_if_file(
-            storage, preview_mp4, f"u_{req.userId}/projects/{req.projectId}/scenes/{req.sceneId}/preview_30fps.mp4"
-        )
+        contact_sheet_url = _save_if_file(storage, res.get("contactSheetPath"), f"{key_prefix}/contact_sheet.png")
+        blind_contact_sheet_url = _save_if_file(storage, res.get("blindContactSheetPath"), f"{key_prefix}/blind_contact_sheet.png")
+        preview_clip_url = _save_if_file(storage, preview_mp4, f"{key_prefix}/preview_30fps.mp4")
         return {
             "ok": True,
             "previewFrames": frame_urls,

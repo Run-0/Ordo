@@ -5,6 +5,15 @@ import {
   formatCueTag,
   normalizeSegmentVisualMode,
 } from './videoStudioConstants.js';
+import {
+  cloneLayoutValues,
+  computeQcFixTrend,
+  countCodeMatches,
+  extractSceneTextEntries,
+  isDefaultLayoutValues,
+  parseExistingLayoutSpec,
+  serializeLayoutSpec,
+} from './videoDirectTweakUtils.js';
 
 export function useVideoSceneCuesAndQc(ctx) {
   const {
@@ -36,6 +45,16 @@ export function useVideoSceneCuesAndQc(ctx) {
 
   const qcDiagExpanded = ref(false);
   const selectedQcDiagIds = ref([]);
+
+  const directTextEntries = ref([]);
+  const directFindText = ref('');
+  const directReplaceText = ref('');
+  const directLayoutScope = ref('global');
+  const directInitialLayoutJson = ref(serializeLayoutSpec(null));
+  const directLayoutDraft = reactive({
+    global: { scale: 1, offsetX: 0, offsetY: 0 },
+    cues: {},
+  });
 
   const activePreviewSnapshot = computed(() => {
     const idx = previewingHistoryIndex.value;
@@ -79,6 +98,7 @@ export function useVideoSceneCuesAndQc(ctx) {
   );
 
   const activeQcDiagItems = computed(() => buildActiveQcDiagItems(activeScene.value));
+  const qcFixTrend = computed(() => computeQcFixTrend(activeScene.value, activeQcDiagItems.value.length));
   const showCompactQcDiagBar = computed(() => {
     if (!activeScene.value || activeScenePreviewWarning.value) return false;
     if (activeScene.value.qcReport?.qcDismissed) return false;
@@ -88,10 +108,132 @@ export function useVideoSceneCuesAndQc(ctx) {
     const qc = activeScene.value?.qcReport || {};
     const attempts = Number(qc.attempts || qc.qcAttempts || 0);
     const count = activeQcDiagItems.value.length;
+    const trend = qcFixTrend.value;
+    if (trend.stalled) {
+      if (trend.worsened) return `局部修复后告警反增（${trend.trendText}），建议换整段重新生成`;
+      if (trend.consecutiveFixCount >= 2) return `已连修 ${trend.consecutiveFixCount} 次仍未清零（${trend.trendText}），建议换整段重新生成`;
+      return `局部修复后告警未减少（${trend.trendText}），建议换整段重新生成`;
+    }
     if (attempts >= 2 && count > 0) return `后台已自动修复 ${attempts} 轮，仍有 ${count} 项建议优化`;
     if (count > 0) return `质检发现 ${count} 项待优化，可直接按清单一键修复`;
     return '本段存在质检提示，可一键自动修复或忽略放行';
   });
+
+  const directFindMatchCount = computed(() =>
+    countCodeMatches(activeScene.value?.codeContent || '', directFindText.value),
+  );
+
+  const directLayoutScopeOptions = computed(() => {
+    const opts = [{ label: '整段统一微调', value: 'global' }];
+    const code = String(activeScene.value?.codeContent || '');
+    const subs = sceneEdit.subtitles || [];
+    if (code.includes('data-ordo-cue') && subs.length > 0) {
+      subs.forEach((sub, idx) => {
+        const hasCueTweak = !isDefaultLayoutValues(directLayoutDraft.cues[String(idx)]);
+        opts.push({
+          label: `仅第 ${idx + 1} 句（${formatCueRange(sub)}）${hasCueTweak ? ' · 已调' : ''}`,
+          value: `cue:${idx}`,
+        });
+      });
+    }
+    return opts;
+  });
+
+  const directActiveLayout = computed(() => {
+    if (directLayoutScope.value.startsWith('cue:')) {
+      const idx = directLayoutScope.value.slice(4);
+      return directLayoutDraft.cues[idx] || { scale: 1, offsetX: 0, offsetY: 0 };
+    }
+    return directLayoutDraft.global;
+  });
+
+  const hasAnyLayoutTweak = computed(() => !isDefaultLayoutValues(directActiveLayout.value));
+
+  const directLayoutDirty = computed(() =>
+    serializeLayoutSpec(directLayoutDraft) !== directInitialLayoutJson.value,
+  );
+
+  const directEditedTextCount = computed(() =>
+    directTextEntries.value.filter((it) => it.editedText !== it.originalText).length,
+  );
+
+  const hasDirectFindReplaceReady = computed(() => {
+    const f = directFindText.value;
+    return f.length > 0 && f !== directReplaceText.value && directFindMatchCount.value > 0;
+  });
+
+  const directTweakChangeCount = computed(() => (
+    directEditedTextCount.value
+    + (hasDirectFindReplaceReady.value ? 1 : 0)
+    + (directLayoutDirty.value ? 1 : 0)
+  ));
+
+  const hasDirectTweakChanges = computed(() => directTweakChangeCount.value > 0);
+
+  const directTextGroups = computed(() => {
+    const subs = sceneEdit.subtitles || [];
+    const byCue = new Map();
+    for (const item of directTextEntries.value) {
+      const key = item.cueIndex >= 0 ? `cue_${item.cueIndex}` : 'global';
+      if (!byCue.has(key)) {
+        const sub = item.cueIndex >= 0 && item.cueIndex < subs.length ? subs[item.cueIndex] : null;
+        byCue.set(key, {
+          key,
+          cueIndex: item.cueIndex,
+          sub,
+          label: item.cueIndex >= 0 ? `第 ${item.cueIndex + 1} 句画面文字` : '全局 / 公共画面文字',
+          items: [],
+        });
+      }
+      byCue.get(key).items.push(item);
+    }
+    return Array.from(byCue.values()).sort((a, b) => a.cueIndex - b.cueIndex);
+  });
+
+  function syncDirectTweakDraftFromScene(sc) {
+    const code = String(sc?.codeContent || '');
+    directTextEntries.value = extractSceneTextEntries(code);
+    directFindText.value = '';
+    directReplaceText.value = '';
+    directLayoutScope.value = 'global';
+    const parsed = parseExistingLayoutSpec(code);
+    directLayoutDraft.global = cloneLayoutValues(parsed.global);
+    Object.keys(directLayoutDraft.cues).forEach((k) => { delete directLayoutDraft.cues[k]; });
+    Object.entries(parsed.cues).forEach(([k, v]) => {
+      directLayoutDraft.cues[k] = cloneLayoutValues(v);
+    });
+    directInitialLayoutJson.value = serializeLayoutSpec(directLayoutDraft);
+  }
+
+  function updateDirectLayoutField(field, value) {
+    if (directLayoutScope.value.startsWith('cue:')) {
+      const idx = directLayoutScope.value.slice(4);
+      const cur = cloneLayoutValues(directLayoutDraft.cues[idx]);
+      cur[field] = value;
+      if (isDefaultLayoutValues(cur)) {
+        delete directLayoutDraft.cues[idx];
+      } else {
+        directLayoutDraft.cues[idx] = cur;
+      }
+    } else {
+      const cur = cloneLayoutValues(directLayoutDraft.global);
+      cur[field] = value;
+      directLayoutDraft.global = cur;
+    }
+  }
+
+  function resetDirectLayoutCurrentScope() {
+    if (directLayoutScope.value.startsWith('cue:')) {
+      const idx = directLayoutScope.value.slice(4);
+      delete directLayoutDraft.cues[idx];
+    } else {
+      directLayoutDraft.global = { scale: 1, offsetX: 0, offsetY: 0 };
+    }
+  }
+
+  function resetDirectTweakDraft() {
+    syncDirectTweakDraftFromScene(activeScene.value);
+  }
 
   watch(activeQcDiagItems, (items) => {
     selectedQcDiagIds.value = items.map((it) => it.id);
@@ -235,9 +377,18 @@ export function useVideoSceneCuesAndQc(ctx) {
     sceneEdit.subtitles = Array.isArray(sc.subtitles) ? sc.subtitles.map((s) => ({ ...s })) : [];
     if (switchedScene) {
       resetSceneEditorState();
+      syncDirectTweakDraftFromScene(sc);
       inspectorTab.value = sc.codeContent ? 'tweak' : 'script';
-    } else if (previewingHistoryIndex.value != null && (!Array.isArray(sc.codeHistory) || previewingHistoryIndex.value >= sc.codeHistory.length)) {
-      previewingHistoryIndex.value = null;
+    } else {
+      if (String(prevSc?.codeContent || '') !== String(sc.codeContent || '')) {
+        syncDirectTweakDraftFromScene(sc);
+      }
+      if (!sc.codeContent && inspectorTab.value === 'direct') {
+        inspectorTab.value = 'script';
+      }
+      if (previewingHistoryIndex.value != null && (!Array.isArray(sc.codeHistory) || previewingHistoryIndex.value >= sc.codeHistory.length)) {
+        previewingHistoryIndex.value = null;
+      }
     }
   });
 
@@ -297,8 +448,26 @@ export function useVideoSceneCuesAndQc(ctx) {
     activeSceneVlmDegraded,
     activeSceneVlmDegradedReason,
     activeQcDiagItems,
+    qcFixTrend,
     showCompactQcDiagBar,
     qcDiagHeadline,
+    directTextEntries,
+    directTextGroups,
+    directFindText,
+    directReplaceText,
+    directFindMatchCount,
+    directLayoutScope,
+    directLayoutScopeOptions,
+    directLayoutDraft,
+    directActiveLayout,
+    hasAnyLayoutTweak,
+    directLayoutDirty,
+    directTweakChangeCount,
+    hasDirectTweakChanges,
+    syncDirectTweakDraftFromScene,
+    updateDirectLayoutField,
+    resetDirectLayoutCurrentScope,
+    resetDirectTweakDraft,
     selectedCueItems,
     activePlayingCueIndex,
     activePlayingCue,

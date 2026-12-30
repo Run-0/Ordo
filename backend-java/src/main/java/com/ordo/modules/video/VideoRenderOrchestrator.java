@@ -16,6 +16,7 @@ public class VideoRenderOrchestrator {
     private final VideoPreviewAndStyleService previewService;
     private final VideoSceneVersionService versionService;
     private final VideoSceneCodeService sceneCodeService;
+    private final VideoSceneDirectTweakService directTweakService;
     private final VideoVlmRefineService vlmRefineService;
     private final VideoBatchAndExportService batchAndExportService;
 
@@ -28,6 +29,7 @@ public class VideoRenderOrchestrator {
         this.previewService = new VideoPreviewAndStyleService(repository, pythonVideoClient, support, planningService);
         this.versionService = new VideoSceneVersionService(repository, support, this.previewService);
         this.sceneCodeService = new VideoSceneCodeService(repository, pythonVideoClient, support, this.previewService);
+        this.directTweakService = new VideoSceneDirectTweakService(repository, pythonVideoClient, support, this.previewService);
         this.vlmRefineService = new VideoVlmRefineService(repository, pythonVideoClient, support, this.previewService);
         this.batchAndExportService = new VideoBatchAndExportService(
                 repository,
@@ -60,6 +62,10 @@ public class VideoRenderOrchestrator {
 
     public Map<String, Object> previewSceneOnly(long userId, String sceneId, Map<String, Object> body) {
         return previewService.previewSceneOnly(userId, sceneId, body);
+    }
+
+    public Map<String, Object> directTweakScene(long userId, String sceneId, Map<String, Object> body) {
+        return directTweakService.directTweakScene(userId, sceneId, body);
     }
 
     public Map<String, Object> generateAllScenes(long userId, String projectId, Map<String, Object> body) {

@@ -611,6 +611,25 @@ test('JS runtime exceptions fail QC loudly, .ordo-cue is exempted from absBottom
   const subIssues = (cueBottomRes.qcReport.issues || []).filter((i) => i.code === 'SUBTITLE_BAND_POLLUTION');
   assert.ok(subIssues.length > 0, JSON.stringify(cueBottomRes.qcReport.issues));
   assert.ok(!subIssues[0].fixHint.includes('section.ordo-cue'), subIssues[0].fixHint);
+
+  // 3. Direct layout tweak (<style id="ordo-user-layout-tweak">) shifts cue up cleanly without touching host subtitle
+  const nudgedHtml = cueBottomHtml.replace(
+    '</body>',
+    `<style id="ordo-user-layout-tweak">
+/*ORDO_LAYOUT:{"global":{"scale":1,"offsetX":0,"offsetY":-140},"cues":{}}*/
+[data-ordo-cue] { translate: 0px -140px !important; scale: 1.00 !important; transform-origin: 50% 50% !important; }
+</style></body>`,
+  );
+  const nudgedRes = await runSandboxJob({
+    mode: 'qc',
+    code: nudgedHtml,
+    width: 1920,
+    height: 1080,
+    duration: 4.0,
+    subtitles: [{ startSec: null, endSec: null, text: '底部字幕占位' }],
+  });
+  const nudgedSubIssues = (nudgedRes.qcReport.issues || []).filter((i) => i.code === 'SUBTITLE_BAND_POLLUTION');
+  assert.equal(nudgedSubIssues.length, 0, JSON.stringify(nudgedRes.qcReport.issues));
 });
 
 test('Production mode requires explicit INTERNAL_TOKEN (BUG-11)', async () => {

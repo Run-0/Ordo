@@ -10,8 +10,21 @@
           :class="{ active: s.inspectorTab === 'tweak' }"
           @click="s.inspectorTab = 'tweak'"
         >
-          画面微调
+          AI 微调
           <span v-if="s.selectedCueItems.length" class="vp-tab-count">{{ s.selectedCueItems.length }}</span>
+        </button>
+        <button
+          v-if="s.activeScene?.codeContent"
+          id="video-inspector-direct-tab"
+          type="button"
+          role="tab"
+          :aria-selected="s.inspectorTab === 'direct'"
+          class="vp-seg-tab"
+          :class="{ active: s.inspectorTab === 'direct' }"
+          @click="s.inspectorTab = 'direct'"
+        >
+          文字与布局
+          <span v-if="s.directTweakChangeCount > 0" class="vp-tab-count">{{ s.directTweakChangeCount }}</span>
         </button>
         <button
           type="button"
@@ -294,7 +307,10 @@
       </div>
     </div>
 
-    <!-- 右栏 Tab 2：分镜剧本 -->
+    <!-- 右栏 Tab 2：文字与布局（0 额度无代码直改） -->
+    <VideoDirectTweakTab v-else-if="s.activeScene && s.inspectorTab === 'direct'" :s="s" />
+
+    <!-- 右栏 Tab 3：分镜剧本 -->
     <div v-else-if="s.activeScene && s.inspectorTab === 'script'" class="vp-inspector">
       <div class="vp-field">
         <label>段落标题</label>
@@ -365,6 +381,7 @@
 
 <script setup>
 import { NButton, NCheckbox, NInput, NSelect } from 'naive-ui';
+import VideoDirectTweakTab from './VideoDirectTweakTab.vue';
 
 defineProps({
   s: { type: Object, required: true },

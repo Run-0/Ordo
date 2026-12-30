@@ -244,6 +244,15 @@ public class VideoController {
         return renderOrchestrator.previewSceneOnly(principal.userId(), sceneId, body);
     }
 
+    @PostMapping("/api/video/scenes/{sceneId}/direct-tweak")
+    public Map<String, Object> directTweakScene(
+            @AuthenticationPrincipal AuthPrincipal principal,
+            @PathVariable("sceneId") String sceneId,
+            @RequestBody(required = false) Map<String, Object> body
+    ) {
+        return renderOrchestrator.directTweakScene(principal.userId(), sceneId, body);
+    }
+
     @PostMapping("/api/video/scenes/{sceneId}/vlm-refine")
     public Map<String, Object> vlmRefineScene(
             @AuthenticationPrincipal AuthPrincipal principal,
