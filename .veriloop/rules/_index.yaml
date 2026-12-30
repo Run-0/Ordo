@@ -23,7 +23,7 @@ scopes:
     rule_files:
       - "docs/change-guardrails.md"
       - "docs/dev-and-test.md"
-    pitfall_tags: ["async", "concurrency", "cancellation", "tenant-isolation", "media", "java"]
+    pitfall_tags: ["async", "concurrency", "cancellation", "tenant-isolation", "media", "java", "redis", "budget", "timeout"]
 
   - id: python-video-and-llm
     paths:
@@ -33,7 +33,7 @@ scopes:
     rule_files:
       - "docs/change-guardrails.md"
       - "docs/dev-and-test.md"
-    pitfall_tags: ["path-traversal", "media", "video", "audio", "python"]
+    pitfall_tags: ["path-traversal", "media", "video", "audio", "python", "security", "ssrf", "streaming", "budget", "redaction"]
 
   - id: frontend-video-studio
     paths:

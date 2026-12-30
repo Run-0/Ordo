@@ -6,9 +6,38 @@ from typing import Any
 
 import httpx
 
-from app.llm.adapters import AdapterCallResult, DeltaEmitter, PreparedRequest
-from app.llm.dialects import _REASONER_RE, _apply_thinking_mode, _extract_remote_error_detail
-from app.llm.types import LlmConfig, LlmError, _resolve_timeout_sec
+from app.llm.adapters.base import (
+    AdapterCallResult,
+    DeltaEmitter,
+    PreparedRequest,
+    iter_limited_sse_lines,
+    read_limited_bytes,
+)
+from app.llm.dialects import (
+    _REASONER_RE,
+    _apply_thinking_mode,
+    _extract_error_detail_from_bytes,
+)
+from app.llm.types import (
+    MAX_ERROR_RESPONSE_BYTES,
+    MAX_RESPONSE_BODY_BYTES,
+    LlmConfig,
+    LlmError,
+    _resolve_timeout_sec,
+)
+
+
+def _extract_error_payload_message(err_val: Any, fallback: str) -> str:
+    if isinstance(err_val, dict):
+        msg = err_val.get("message")
+        if isinstance(msg, str) and msg.strip():
+            return msg.strip()[:160]
+        code = err_val.get("code")
+        if isinstance(code, str) and code.strip():
+            return code.strip()[:160]
+    elif isinstance(err_val, str) and err_val.strip():
+        return err_val.strip()[:160]
+    return fallback
 
 
 class ChatCompletionsAdapter:
@@ -125,19 +154,38 @@ class ChatCompletionsAdapter:
         endpoint: str,
         prepared: PreparedRequest,
     ) -> AdapterCallResult:
-        response = await http_client.post(endpoint, headers=prepared.headers, content=prepared.serialized_body)
-        if response.status_code >= 400:
+        async with http_client.stream(
+            "POST",
+            endpoint,
+            headers=prepared.headers,
+            content=prepared.serialized_body,
+        ) as response:
+            if response.status_code < 200 or response.status_code >= 300:
+                err_bytes = await read_limited_bytes(response, MAX_ERROR_RESPONSE_BYTES, truncate=True)
+                detail = _extract_error_detail_from_bytes(err_bytes)
+                if 300 <= response.status_code < 400 and not detail:
+                    detail = "上游返回重定向响应，已按安全策略拒绝跟随"
+                return AdapterCallResult(
+                    content="",
+                    finish_reason=None,
+                    usage=None,
+                    http_error_status=response.status_code,
+                    http_error_detail=detail,
+                )
+            raw_bytes = await read_limited_bytes(response, MAX_RESPONSE_BODY_BYTES, truncate=False)
+
+        try:
+            body = json.loads(raw_bytes.decode("utf-8"))
+        except Exception:
+            return AdapterCallResult(content="", finish_reason=None, usage=None, invalid_json=True)
+
+        if isinstance(body, dict) and body.get("error"):
             return AdapterCallResult(
                 content="",
                 finish_reason=None,
-                usage=None,
-                http_error_status=response.status_code,
-                http_error_detail=_extract_remote_error_detail(response),
+                usage=body.get("usage") if isinstance(body.get("usage"), dict) else None,
+                failed_detail=_extract_error_payload_message(body.get("error"), "模型返回错误"),
             )
-        try:
-            body = response.json()
-        except Exception:
-            return AdapterCallResult(content="", finish_reason=None, usage=None, invalid_json=True)
 
         choices = body.get("choices") if isinstance(body, dict) else None
         choice = choices[0] if isinstance(choices, list) and choices else None
@@ -164,7 +212,9 @@ class ChatCompletionsAdapter:
         full_chunks: list[str] = []
         finish_reason: str | None = None
         usage_obj: dict[str, Any] | None = None
+        failed_detail: str | None = None
         ttft_ms: int | None = None
+        saw_done = False
 
         async with http_client.stream(
             "POST",
@@ -172,23 +222,33 @@ class ChatCompletionsAdapter:
             headers=prepared.headers,
             content=prepared.serialized_body,
         ) as response:
-            if response.status_code >= 400:
-                await response.aread()
+            if response.status_code < 200 or response.status_code >= 300:
+                err_bytes = await read_limited_bytes(response, MAX_ERROR_RESPONSE_BYTES, truncate=True)
+                detail = _extract_error_detail_from_bytes(err_bytes)
+                if 300 <= response.status_code < 400 and not detail:
+                    detail = "上游返回重定向响应，已按安全策略拒绝跟随"
                 return AdapterCallResult(
                     content="",
                     finish_reason=None,
                     usage=None,
                     http_error_status=response.status_code,
-                    http_error_detail=_extract_remote_error_detail(response),
+                    http_error_detail=detail,
                 )
 
             content_type = (response.headers.get("content-type") or "").lower()
             if "application/json" in content_type and "text/event-stream" not in content_type:
-                raw_bytes = await response.aread()
+                raw_bytes = await read_limited_bytes(response, MAX_RESPONSE_BODY_BYTES, truncate=False)
                 try:
                     body = json.loads(raw_bytes.decode("utf-8"))
                 except Exception:
                     return AdapterCallResult(content="", finish_reason=None, usage=None, invalid_json=True)
+                if isinstance(body, dict) and body.get("error"):
+                    return AdapterCallResult(
+                        content="",
+                        finish_reason=None,
+                        usage=body.get("usage") if isinstance(body.get("usage"), dict) else None,
+                        failed_detail=_extract_error_payload_message(body.get("error"), "模型返回错误"),
+                    )
                 choices = body.get("choices") if isinstance(body, dict) else None
                 choice = choices[0] if isinstance(choices, list) and choices else None
                 message = choice.get("message") if isinstance(choice, dict) else None
@@ -200,12 +260,15 @@ class ChatCompletionsAdapter:
                     full_chunks.append(content_text)
                     await emit_delta(content_text, content_text)
             else:
-                async for raw_line in response.aiter_lines():
+                async for raw_line in iter_limited_sse_lines(response, MAX_RESPONSE_BODY_BYTES):
                     line = raw_line.strip()
                     if not line or line.startswith(":") or not line.startswith("data:"):
                         continue
                     data_str = line[5:].strip()
-                    if not data_str or data_str == "[DONE]":
+                    if not data_str:
+                        continue
+                    if data_str == "[DONE]":
+                        saw_done = True
                         continue
                     try:
                         chunk = json.loads(data_str)
@@ -213,6 +276,9 @@ class ChatCompletionsAdapter:
                         continue
                     if not isinstance(chunk, dict):
                         continue
+                    if chunk.get("error"):
+                        failed_detail = _extract_error_payload_message(chunk.get("error"), "模型流式返回失败")
+                        break
                     if isinstance(chunk.get("usage"), dict):
                         usage_obj = chunk["usage"]
                     choices = chunk.get("choices")
@@ -229,9 +295,13 @@ class ChatCompletionsAdapter:
                             full_chunks.append(piece)
                             await emit_delta(piece, "".join(full_chunks))
 
+                if not failed_detail and finish_reason is None and not saw_done:
+                    failed_detail = "模型流式连接在结束标记前中断"
+
         return AdapterCallResult(
             content="".join(full_chunks),
             finish_reason=finish_reason,
             usage=usage_obj,
             ttft_ms=ttft_ms,
+            failed_detail=failed_detail,
         )

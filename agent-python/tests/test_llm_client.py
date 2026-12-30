@@ -793,3 +793,253 @@ async def test_unbounded_length_truncation_without_reasoning_surfaces_provider_c
     assert "max_tokens=unbounded" in exc.value.message
     assert "已触达当前模型或中转站自身的单次输出上限" in exc.value.message
     assert "深度思考耗尽" not in exc.value.message
+    # C-034: truncated HTTP-200 billed tokens must record real prompt/total/cost while keeping status='failed'
+    rec = exc.value.usage_records[-1]
+    assert rec["status"] == "failed"
+    assert rec["promptTokens"] == 1800
+    assert rec["completionTokens"] == 8192
+    assert rec["totalTokens"] == 9992
+    assert rec["estimatedCny"] > 0.0
+
+
+def test_ssrf_blocks_trailing_dots_shorthand_octal_ports_and_dns_fail_closed(monkeypatch):
+    import socket
+
+    for bad in (
+        "https://localhost./v1",
+        "https://foo.localhost./v1",
+        "https://metadata.google.internal./v1",
+        "https://redis/v1",
+        "https://127.1/v1",
+        "https://0177.0.0.1/v1",
+        "https://0x7f.0.0.1/v1",
+        "https://api.openai.com:99999/v1",
+        "https://api.openai.com:0/v1",
+    ):
+        with pytest.raises(LlmError) as exc:
+            normalize_and_validate_base_url(bad, allow_local_http=False)
+        assert exc.value.status_code == 400
+
+    # Fail-closed on DNS OSError when resolve_dns=True (C-021)
+    def raise_dns(_host, _port, **_kw):
+        raise socket.gaierror("SERVFAIL")
+
+    monkeypatch.setattr(socket, "getaddrinfo", raise_dns)
+    with pytest.raises(LlmError) as exc_dns:
+        normalize_and_validate_base_url("https://api.example.com/v1", allow_local_http=False, resolve_dns=True)
+    assert exc_dns.value.status_code == 502
+
+    # AsyncLlmClient.__init__ must NOT synchronously block on socket.getaddrinfo (C-030)
+    client = AsyncLlmClient(
+        LlmConfig(
+            provider_id="OpenAI",
+            provider_name="OpenAI",
+            base_url="https://api.example.com/v1",
+            model="gpt-4o-mini",
+            api_key="sk-test",
+            check_balance=False,
+        )
+    )
+    assert client.clean_base_url == "https://api.example.com/v1"
+
+
+@pytest.mark.asyncio
+async def test_ssrf_pinned_network_backend_pins_ip_and_fails_closed(monkeypatch):
+    import asyncio
+    import socket
+    from app.llm.security import SsrfPinnedNetworkBackend
+
+    connected_hosts: list[tuple[str, int]] = []
+
+    class FakeInnerBackend:
+        async def connect_tcp(self, host, port, timeout=None, local_address=None, socket_options=None):
+            connected_hosts.append((host, port))
+            return "fake-stream"
+
+        async def sleep(self, seconds):
+            return None
+
+    backend = SsrfPinnedNetworkBackend(FakeInnerBackend())
+    loop = asyncio.get_running_loop()
+
+    # 1. DNS failure fails closed with 502
+    async def fail_getaddrinfo(*_args, **_kwargs):
+        raise socket.gaierror("NXDOMAIN")
+
+    monkeypatch.setattr(loop, "getaddrinfo", fail_getaddrinfo)
+    with pytest.raises(LlmError) as exc_fail:
+        await backend.connect_tcp("api.example.com", 443)
+    assert exc_fail.value.status_code == 502
+
+    # 2. Private IP resolution blocked with 400
+    async def private_getaddrinfo(*_args, **_kwargs):
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("169.254.169.254", 443))]
+
+    monkeypatch.setattr(loop, "getaddrinfo", private_getaddrinfo)
+    with pytest.raises(LlmError) as exc_priv:
+        await backend.connect_tcp("rebind.example.com", 443)
+    assert exc_priv.value.status_code == 400
+    assert connected_hosts == []
+
+    # 3. Public IP is pinned at TCP connect time (preventing DNS rebinding)
+    async def public_getaddrinfo(*_args, **_kwargs):
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", 443))]
+
+    monkeypatch.setattr(loop, "getaddrinfo", public_getaddrinfo)
+    stream = await backend.connect_tcp("api.example.com", 443)
+    assert stream == "fake-stream"
+    assert connected_hosts == [("93.184.216.34", 443)]
+
+
+@pytest.mark.asyncio
+async def test_redacts_byok_api_key_in_remote_error_and_usage_logs():
+    secret = "sk-live-supersecret987654321"
+
+    def err_handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            401,
+            json={"error": {"message": f"Incorrect API key provided: {secret} (Bearer abcdef12345678)"}},
+        )
+
+    client = AsyncLlmClient(
+        LlmConfig(
+            provider_id="OpenAI",
+            provider_name="OpenAI",
+            base_url="https://api.openai.com/v1",
+            model="gpt-4o-mini",
+            api_key=secret,
+            check_balance=False,
+        ),
+        transport=httpx.MockTransport(err_handler),
+    )
+    with pytest.raises(LlmError) as exc:
+        await client.chat([{"role": "user", "content": "hi"}], task_label="测试")
+    assert secret not in exc.value.message
+    assert "abcdef12345678" not in exc.value.message
+    assert "[REDACTED]" in exc.value.message
+    assert secret not in (exc.value.usage_records[-1]["errorMessage"] or "")
+
+
+@pytest.mark.asyncio
+async def test_chat_completions_stream_rejects_in_stream_error_and_aborted_eof():
+    def in_stream_err(_request: httpx.Request) -> httpx.Response:
+        sse = (
+            'data: {"choices":[{"delta":{"content":"partial"}}]}\n\n'
+            'data: {"error":{"message":"upstream boom"}}\n\n'
+        )
+        return httpx.Response(200, content=sse.encode("utf-8"), headers={"content-type": "text/event-stream"})
+
+    client1 = AsyncLlmClient(
+        LlmConfig("OpenAI", "OpenAI", "https://api.openai.com/v1", "gpt-4o-mini", "sk-t", check_balance=False),
+        transport=httpx.MockTransport(in_stream_err),
+    )
+    with pytest.raises(LlmError) as exc1:
+        await client1.chat_stream([{"role": "user", "content": "hi"}])
+    assert "upstream boom" in exc1.value.message
+
+    def aborted_eof(_request: httpx.Request) -> httpx.Response:
+        sse = 'data: {"choices":[{"delta":{"content":"halfway"}}]}\n\n'
+        return httpx.Response(200, content=sse.encode("utf-8"), headers={"content-type": "text/event-stream"})
+
+    client2 = AsyncLlmClient(
+        LlmConfig("OpenAI", "OpenAI", "https://api.openai.com/v1", "gpt-4o-mini", "sk-t", check_balance=False),
+        transport=httpx.MockTransport(aborted_eof),
+    )
+    with pytest.raises(LlmError) as exc2:
+        await client2.chat_stream([{"role": "user", "content": "hi"}])
+    assert "中断" in exc2.value.message
+
+
+@pytest.mark.asyncio
+async def test_responses_api_handles_cancelled_and_empty_error_message():
+    def cancelled_handler(_request: httpx.Request) -> httpx.Response:
+        sse = (
+            'data: {"type":"response.output_text.delta","delta":"partial"}\n\n'
+            'data: {"type":"response.cancelled","response":{"status":"cancelled"}}\n\n'
+        )
+        return httpx.Response(200, content=sse.encode("utf-8"), headers={"content-type": "text/event-stream"})
+
+    c1 = AsyncLlmClient(
+        LlmConfig("OpenAI", "OpenAI", "https://api.openai.com/v1", "gpt-5", "sk-t", check_balance=False, api_protocol="openai_responses"),
+        transport=httpx.MockTransport(cancelled_handler),
+    )
+    with pytest.raises(LlmError) as exc1:
+        await c1.chat([{"role": "user", "content": "hi"}])
+    assert "finish_reason=cancelled" in exc1.value.message
+
+    def empty_err_handler(_request: httpx.Request) -> httpx.Response:
+        sse = (
+            'data: {"type":"response.output_text.delta","delta":"partial"}\n\n'
+            'data: {"type":"error","error":{"code":"server_error","message":"   "}}\n\n'
+        )
+        return httpx.Response(200, content=sse.encode("utf-8"), headers={"content-type": "text/event-stream"})
+
+    c2 = AsyncLlmClient(
+        LlmConfig("OpenAI", "OpenAI", "https://api.openai.com/v1", "gpt-5", "sk-t", check_balance=False, api_protocol="openai_responses"),
+        transport=httpx.MockTransport(empty_err_handler),
+    )
+    with pytest.raises(LlmError) as exc2:
+        await c2.chat([{"role": "user", "content": "hi"}])
+    assert "模型流式返回失败" in exc2.value.message
+
+
+@pytest.mark.asyncio
+async def test_vlm_fallback_tokens_uses_text_bytes_not_base64_image():
+    fake_b64 = "A" * 600_000  # ~600 KB base64 image
+
+    def no_usage_responses(_request: httpx.Request) -> httpx.Response:
+        sse = (
+            'data: {"type":"response.output_text.delta","delta":"{\\"passed\\":true}"}\n\n'
+            'data: {"type":"response.completed","response":{"status":"completed"}}\n\n'
+        )
+        return httpx.Response(200, content=sse.encode("utf-8"), headers={"content-type": "text/event-stream"})
+
+    client = AsyncLlmClient(
+        LlmConfig("OpenAI", "OpenAI", "https://api.openai.com/v1", "gpt-5", "sk-t", check_balance=False, api_protocol="openai_responses"),
+        transport=httpx.MockTransport(no_usage_responses),
+    )
+    res = await client.chat(
+        [
+            {
+                "role": "user",
+                "content": [
+                    {"type": "text", "text": "Audit this contact sheet"},
+                    {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{fake_b64}"}},
+                ],
+            }
+        ],
+        task_label="video_vlm_qc",
+    )
+    # Must NOT divide 600KB base64 by 3 (~200,000 tokens); should be ~1100 tokens
+    assert res.usage["prompt_tokens"] < 3000
+    assert res.estimated_cny < 0.02
+
+
+@pytest.mark.asyncio
+async def test_response_size_cap_aborts_oversized_body_and_sse_stream(monkeypatch):
+    from app.llm.adapters import chat_completions as cc_mod
+
+    monkeypatch.setattr(cc_mod, "MAX_RESPONSE_BODY_BYTES", 256)
+
+    def huge_json(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, content=(b'{"choices":[{"finish_reason":"stop","message":{"content":"' + b"x" * 512 + b'"}}]}'))
+
+    c1 = AsyncLlmClient(
+        LlmConfig("OpenAI", "OpenAI", "https://api.openai.com/v1", "gpt-4o-mini", "sk-t", check_balance=False),
+        transport=httpx.MockTransport(huge_json),
+    )
+    with pytest.raises(LlmError) as exc1:
+        await c1.chat([{"role": "user", "content": "hi"}])
+    assert "超过安全上限" in exc1.value.message
+
+    def huge_sse(_request: httpx.Request) -> httpx.Response:
+        chunk = 'data: {"choices":[{"delta":{"content":"' + ("y" * 400) + '"}}]}\n\ndata: [DONE]\n\n'
+        return httpx.Response(200, content=chunk.encode("utf-8"), headers={"content-type": "text/event-stream"})
+
+    c2 = AsyncLlmClient(
+        LlmConfig("OpenAI", "OpenAI", "https://api.openai.com/v1", "gpt-4o-mini", "sk-t", check_balance=False),
+        transport=httpx.MockTransport(huge_sse),
+    )
+    with pytest.raises(LlmError) as exc2:
+        await c2.chat_stream([{"role": "user", "content": "hi"}])
+    assert "超过安全上限" in exc2.value.message

@@ -6,15 +6,27 @@ from typing import Any
 
 import httpx
 
-from app.llm.adapters import AdapterCallResult, DeltaEmitter, PreparedRequest
+from app.llm.adapters.base import (
+    AdapterCallResult,
+    DeltaEmitter,
+    PreparedRequest,
+    iter_limited_sse_lines,
+    read_limited_bytes,
+)
 from app.llm.dialects import (
     _CODEX_OR_GPT5_RE,
     _REASONER_RE,
     _RESPONSES_NO_TEMP_RE,
     _apply_responses_thinking_mode,
-    _extract_remote_error_detail,
+    _extract_error_detail_from_bytes,
 )
-from app.llm.types import LlmConfig, LlmError, _resolve_timeout_sec
+from app.llm.types import (
+    MAX_ERROR_RESPONSE_BYTES,
+    MAX_RESPONSE_BODY_BYTES,
+    LlmConfig,
+    LlmError,
+    _resolve_timeout_sec,
+)
 
 
 def _messages_to_responses_input(messages: list[dict[str, Any]]) -> tuple[str | None, list[dict[str, Any]]]:
@@ -323,19 +335,22 @@ class ResponsesApiAdapter:
             headers=prepared.headers,
             content=prepared.serialized_body,
         ) as response:
-            if response.status_code >= 400:
-                await response.aread()
+            if response.status_code < 200 or response.status_code >= 300:
+                err_bytes = await read_limited_bytes(response, MAX_ERROR_RESPONSE_BYTES, truncate=True)
+                detail = _extract_error_detail_from_bytes(err_bytes)
+                if 300 <= response.status_code < 400 and not detail:
+                    detail = "上游返回重定向响应，已按安全策略拒绝跟随"
                 return AdapterCallResult(
                     content="",
                     finish_reason=None,
                     usage=None,
                     http_error_status=response.status_code,
-                    http_error_detail=_extract_remote_error_detail(response),
+                    http_error_detail=detail,
                 )
 
             content_type = (response.headers.get("content-type") or "").lower()
             if "application/json" in content_type and "text/event-stream" not in content_type:
-                raw_bytes = await response.aread()
+                raw_bytes = await read_limited_bytes(response, MAX_RESPONSE_BODY_BYTES, truncate=False)
                 try:
                     body = json.loads(raw_bytes.decode("utf-8"))
                 except Exception:
@@ -343,7 +358,7 @@ class ResponsesApiAdapter:
                 if isinstance(body, dict) and isinstance(body.get("error"), (dict, str)) and body.get("error"):
                     err_val = body.get("error")
                     err_msg = err_val.get("message", "") if isinstance(err_val, dict) else str(err_val)
-                    failed_detail = str(err_msg or "模型返回错误").strip()[:160]
+                    failed_detail = str(err_msg or "").strip()[:160] or "模型返回错误"
                 else:
                     fr, fail_msg = _responses_status_to_finish_reason(body)
                     if fail_msg:
@@ -358,7 +373,7 @@ class ResponsesApiAdapter:
                         await emit_delta(content_text, content_text)
             else:
                 current_event = ""
-                async for raw_line in response.aiter_lines():
+                async for raw_line in iter_limited_sse_lines(response, MAX_RESPONSE_BODY_BYTES):
                     line = raw_line.strip()
                     if not line:
                         current_event = ""
@@ -396,13 +411,15 @@ class ResponsesApiAdapter:
                                     ttft_ms = max(1, round((time.perf_counter() - started) * 1000))
                                 full_chunks.append(done_text)
                                 await emit_delta(done_text, done_text)
-                    elif etype in ("response.completed", "response.incomplete", "response.done"):
+                    elif etype in ("response.completed", "response.incomplete", "response.cancelled", "response.done"):
                         resp_obj = evt.get("response") if isinstance(evt.get("response"), dict) else evt
                         fr, fail_msg = _responses_status_to_finish_reason(resp_obj)
                         if fail_msg:
                             failed_detail = fail_msg
                         elif fr:
                             finish_reason = fr
+                        elif etype == "response.cancelled":
+                            finish_reason = "cancelled"
                         normalized_u = _normalize_responses_usage(resp_obj.get("usage"))
                         if normalized_u is not None:
                             usage_obj = normalized_u
@@ -420,12 +437,14 @@ class ResponsesApiAdapter:
                             failed_detail = fail_msg
                         else:
                             err_obj = evt.get("error")
+                            raw_msg = ""
                             if isinstance(err_obj, dict) and isinstance(err_obj.get("message"), str):
-                                failed_detail = err_obj["message"].strip()[:160]
+                                raw_msg = err_obj["message"]
+                            elif isinstance(err_obj, str):
+                                raw_msg = err_obj
                             elif isinstance(evt.get("message"), str):
-                                failed_detail = evt["message"].strip()[:160]
-                            else:
-                                failed_detail = "模型流式返回失败"
+                                raw_msg = evt["message"]
+                            failed_detail = raw_msg.strip()[:160] or "模型流式返回失败"
 
         return AdapterCallResult(
             content="".join(full_chunks),

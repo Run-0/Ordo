@@ -612,7 +612,7 @@ public class VideoExecutionSupport {
         Map<String, Object> llmCfg = active != null ? toLlmPayload(active) : null;
 
         AiConcurrencyLockService.LockHandle lockHandle = (!lockHeldByBatch && lockService != null)
-                ? lockService.tryAcquire(userId, taskLabel, "video", 600L, lockMeta)
+                ? lockService.tryAcquire(userId, taskLabel, "video", 930L, lockMeta)
                 : null;
         if (lockHandle != null && cancelJobId != null && !cancelJobId.isBlank()) {
             lockService.registerCancelHook(lockHandle, () -> cancelRunningVideoJobOnly(userId, cancelJobId));
@@ -623,7 +623,7 @@ public class VideoExecutionSupport {
             if (budgetService != null && connectionRepository != null) {
                 ConnectionRepository.GuardSettingsRow guardSettings = connectionRepository.getOrCreateGuardSettings(userId);
                 BigDecimal dbTodaySpent = connectionRepository.getTodaySpentCny(userId, dayKey);
-                reservation = budgetService.preDeduct(userId, guardSettings.dailyLimitCny(), dbTodaySpent);
+                reservation = budgetService.preDeductForDay(userId, guardSettings.dailyLimitCny(), dayKey, dbTodaySpent);
             }
             Map<String, Object> response = runner.run(llmCfg, traceId);
             BigDecimal actualCny = persistVideoUsageRecords(
@@ -698,7 +698,7 @@ public class VideoExecutionSupport {
             connectionRepository.insertUsageLog(
                     userId, id, dayKey, provider, model, status, pTok, cTok, tTok, cny, err, label, traceId, null, latency
             );
-            if ("success".equals(status) && cny.signum() > 0) {
+            if (cny.signum() > 0) {
                 total = total.add(cny);
             }
         }

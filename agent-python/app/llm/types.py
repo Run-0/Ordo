@@ -9,6 +9,9 @@ MAX_REQUEST_BYTES = 12_000
 MAX_VIDEO_PLAN_REQUEST_BYTES = 24_000
 MAX_VIDEO_CODE_REQUEST_BYTES = 64_000
 MAX_VLM_IMAGE_BYTES = 1_500_000
+MAX_ERROR_RESPONSE_BYTES = 8 * 1024
+MAX_RESPONSE_BODY_BYTES = 4 * 1024 * 1024
+VLM_FALLBACK_VISION_TOKENS = 1_024
 MAX_OUTPUT_TOKENS = 1_600
 MAX_VIDEO_PLAN_OUTPUT_TOKENS = 4_096
 MAX_VIDEO_CODE_OUTPUT_TOKENS = 6_144
@@ -106,6 +109,41 @@ def _resolve_timeout_sec(task_label: str, *, is_reasoner: bool, thinking_enabled
 def _normalize_api_protocol(raw: str | None) -> str:
     val = str(raw or "openai_chat").strip().lower()
     return val if val in VALID_API_PROTOCOLS else "openai_chat"
+
+
+def estimate_fallback_prompt_tokens(payload_bytes: int, vlm_text_bytes: int | None) -> int:
+    if vlm_text_bytes is not None:
+        return max(1, vlm_text_bytes // 3) + VLM_FALLBACK_VISION_TOKENS
+    return max(1, payload_bytes // 3)
+
+
+def compute_truncated_billing(
+    provider: str,
+    model: str,
+    usage_obj: Any,
+    *,
+    payload_bytes: int,
+    vlm_text_bytes: int | None,
+    full_content: str,
+) -> tuple[int, int, int, float]:
+    """Returns (prompt_tokens, completion_tokens, total_tokens, estimated_cny) for a truncated HTTP-200 response."""
+    c_raw = usage_obj.get("completion_tokens") if isinstance(usage_obj, dict) else None
+    p_raw = usage_obj.get("prompt_tokens") if isinstance(usage_obj, dict) else None
+    has_p = isinstance(p_raw, int) and not isinstance(p_raw, bool) and p_raw >= 0
+    has_c = isinstance(c_raw, int) and not isinstance(c_raw, bool) and c_raw >= 0
+    if has_p and has_c:
+        t_raw = usage_obj.get("total_tokens") if isinstance(usage_obj, dict) else None
+        t_tok = t_raw if isinstance(t_raw, int) and not isinstance(t_raw, bool) and t_raw >= 0 else (p_raw + c_raw)
+        billed = dict(usage_obj or {})
+        billed.update({"prompt_tokens": p_raw, "completion_tokens": c_raw, "total_tokens": t_tok})
+        return p_raw, c_raw, t_tok, estimate_usage_cny(provider, model, billed)
+    rec_c = c_raw if has_c else 0
+    if rec_c > 0 or len(full_content) > 0:
+        p_tok = estimate_fallback_prompt_tokens(payload_bytes, vlm_text_bytes)
+        c_tok = rec_c if rec_c > 0 else max(1, len(full_content.encode("utf-8")) // 3)
+        t_tok = p_tok + c_tok
+        return p_tok, c_tok, t_tok, estimate_usage_cny(provider, model, {"prompt_tokens": p_tok, "completion_tokens": c_tok, "total_tokens": t_tok})
+    return 0, 0, 0, 0.0
 
 
 def estimate_usage_cny(provider: str, _model: str, usage: dict[str, Any] | None) -> float:

@@ -1508,7 +1508,7 @@ class VideoServiceTest {
                 )
         );
         com.ordo.guard.AiConcurrencyLockService.LockHandle handle = org.mockito.Mockito.mock(com.ordo.guard.AiConcurrencyLockService.LockHandle.class);
-        when(lockSvc.tryAcquire(eq(1L), anyString(), eq("video"), anyLong(), anyMap())).thenReturn(handle);
+        when(lockSvc.tryAcquire(eq(1L), anyString(), eq("video"), eq(930L), anyMap())).thenReturn(handle);
         when(budgetSvc.currentDbDayKey()).thenReturn("2026-12-25");
         when(connRepo.getOrCreateGuardSettings(1L)).thenReturn(
                 new com.ordo.modules.connection.service.ConnectionRepository.GuardSettingsRow(
@@ -1518,7 +1518,7 @@ class VideoServiceTest {
         when(connRepo.getTodaySpentCny(1L, "2026-12-25")).thenReturn(java.math.BigDecimal.ZERO);
         com.ordo.guard.AiDailyBudgetService.BudgetReservation reservation =
                 new com.ordo.guard.AiDailyBudgetService.BudgetReservation(1L, "k", "2026-12-25", 100L);
-        when(budgetSvc.preDeduct(eq(1L), any(), any())).thenReturn(reservation);
+        when(budgetSvc.preDeductForDay(eq(1L), any(), eq("2026-12-25"), any())).thenReturn(reservation);
 
         Map<String, Object> vlmScene = new LinkedHashMap<>();
         vlmScene.put("id", "vsc_vlm_guard");
@@ -1550,8 +1550,8 @@ class VideoServiceTest {
                 "vlmProviderId", "vlm_prov",
                 "vlmModel", "gpt-4o"
         ));
-        verify(lockSvc).tryAcquire(eq(1L), eq("视频VLM看图精修"), eq("video"), anyLong(), anyMap());
-        verify(budgetSvc).preDeduct(eq(1L), any(), any());
+        verify(lockSvc).tryAcquire(eq(1L), eq("视频VLM看图精修"), eq("video"), eq(930L), anyMap());
+        verify(budgetSvc).preDeductForDay(eq(1L), any(), eq("2026-12-25"), any());
         verify(budgetSvc).settle(eq(reservation), any());
         verify(connRepo).insertUsageLog(eq(1L), anyString(), eq("2026-12-25"), eq("vlm_prov"), eq("gpt-4o"), eq("success"), anyInt(), anyInt(), anyInt(), any(), any(), anyString(), anyString(), any(), any());
         verify(lockSvc).release(handle);

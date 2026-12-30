@@ -22,3 +22,11 @@ Shared constraints verified across PostgreSQL Flyway migrations, `backend-java`,
 
 ### 5. Media URL Cache Busting (`&v=`)
 - Java (`backend-java/src/main/java/com/ordo/modules/video/VideoMediaFileHelper.java`) appends `&v=` version signatures; Frontend (`frontend/src/composables/useVideoStudio.js`) consumes versioned URLs verbatim without stripping query params.
+
+### 6. Truncated HTTP-200 Provider-Billed Usage & Daily Budget Settlement
+- Python (`agent-python/app/llm/client.py`, `agent-python/app/llm/types.py`): HTTP-200 responses terminated with `finish_reason='length'` or `'content_filter'` remain `status='failed'` while recording real provider-billed `promptTokens`, `completionTokens`, `totalTokens`, and `estimatedCny > 0`.
+- Java (`backend-java/src/main/java/com/ordo/modules/ai/service/AiStreamingService.java`, `AiWorkflowService.java`, `VideoExecutionSupport.java`, `ConnectionRepository.java`): budget settlement and `getTodaySpentCny` count all non-embedding rows with `estimated_cny > 0`, while true transport/auth failures with `estimated_cny = 0` refund pre-deduction.
+
+### 7. Per-User Redisson Lock Lease vs RPC & Stream Deadlines
+- Video single-task RPC (`backend-java/src/main/java/com/ordo/gateway/PythonVideoClient.java` `RENDER_TIMEOUT_MS = 900_000`) must stay strictly below `VideoExecutionSupport.java` single-task Redisson lock lease (`930L` seconds).
+- Workflow SSE (`backend-java/src/main/java/com/ordo/gateway/PythonWorkflowClient.java` `STREAM_TIMEOUT_MS = 155_000` hard wall-clock deadline) must stay strictly below `AiConcurrencyLockService.java` `DEFAULT_LEASE_SECONDS = 180L`.

@@ -46,10 +46,10 @@ jobs:
       - name: Dual-run legacy arch-check (--strict)
         run: node scripts/arch-check.mjs --base "${{ steps.base.outputs.ref }}" --strict
 
-      # NOTE: Requires Run-0/veriloop v0.2.0 (and floating tag v0) pushed on GitHub before pushing this workflow.
-      # For push-to-main runs, keep bracket tags ([guardrail-update] / [append-only-override]) in commit messages.
+      # NOTE: Uses Run-0/veriloop@v0 (floating major tag, currently v0.2.2) in dual-run mode alongside legacy arch-check.mjs.
+      # For push-to-main runs touching protected policy/CI files, keep bracket tags ([guardrail-update] / [append-only-override]) in commit messages.
       - name: Dual-run veriloop guardrails (--full)
-        uses: Run-0/veriloop@v0 # or pin exact release tag: Run-0/veriloop@v0.2.0
+        uses: Run-0/veriloop@v0 # or pin exact release tag: Run-0/veriloop@v0.2.2
         with:
           mode: full
           base: ${{ steps.base.outputs.ref }}

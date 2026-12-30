@@ -80,7 +80,7 @@ class AiWorkflowServiceTest {
         when(lockService.tryAcquire(eq(userId), anyString(), anyString())).thenReturn(
                 new AiConcurrencyLockService.LockHandle(userId, 1001L, "tok-1", "2026-12-17T00:00:00Z")
         );
-        when(budgetService.preDeduct(eq(userId), any(), any())).thenReturn(
+        when(budgetService.preDeductForDay(eq(userId), any(), eq("2026-12-17"), any())).thenReturn(
                 new AiDailyBudgetService.BudgetReservation(userId, "20261217", "2026-12-17", 500L)
         );
     }

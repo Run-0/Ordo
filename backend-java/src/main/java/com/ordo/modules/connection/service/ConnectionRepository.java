@@ -186,7 +186,7 @@ public class ConnectionRepository {
         Map<String, Object> todayRow = jdbcTemplate.queryForMap(
                 """
                 SELECT
-                    COALESCE(SUM(CASE WHEN status = 'success' AND COALESCE(task_label, '') NOT LIKE 'embedding_%' THEN estimated_cny ELSE 0 END), 0) AS spent,
+                    COALESCE(SUM(CASE WHEN estimated_cny > 0 AND COALESCE(task_label, '') NOT LIKE 'embedding_%' THEN estimated_cny ELSE 0 END), 0) AS spent,
                     COUNT(*) AS attempts,
                     COALESCE(SUM(total_tokens), 0) AS tokens
                 FROM ai_usage_logs
@@ -197,7 +197,7 @@ public class ConnectionRepository {
         Map<String, Object> totalRow = jdbcTemplate.queryForMap(
                 """
                 SELECT
-                    COALESCE(SUM(CASE WHEN status = 'success' THEN estimated_cny ELSE 0 END), 0) AS spent,
+                    COALESCE(SUM(CASE WHEN estimated_cny > 0 THEN estimated_cny ELSE 0 END), 0) AS spent,
                     COUNT(*) AS attempts,
                     COALESCE(SUM(total_tokens), 0) AS tokens
                 FROM ai_usage_logs
@@ -230,7 +230,7 @@ public class ConnectionRepository {
 
     public BigDecimal getTodaySpentCny(long userId, String dayKey) {
         BigDecimal val = jdbcTemplate.queryForObject(
-                "SELECT COALESCE(SUM(CASE WHEN status = 'success' AND COALESCE(task_label, '') NOT LIKE 'embedding_%' THEN estimated_cny ELSE 0 END), 0) FROM ai_usage_logs WHERE user_id = ? AND day_key = ?",
+                "SELECT COALESCE(SUM(CASE WHEN estimated_cny > 0 AND COALESCE(task_label, '') NOT LIKE 'embedding_%' THEN estimated_cny ELSE 0 END), 0) FROM ai_usage_logs WHERE user_id = ? AND day_key = ?",
                 BigDecimal.class,
                 userId, dayKey
         );

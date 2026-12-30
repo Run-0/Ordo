@@ -48,12 +48,12 @@ public class AiDailyBudgetService {
                 local ttlSec = tonumber(ARGV[4])
 
                 local raw = redis.call('GET', key)
-                local current = 0
+                local baseline = math.max(0, dbBaselineHao)
+                local current = baseline
                 if not raw then
-                    current = math.max(0, dbBaselineHao)
                     redis.call('SET', key, tostring(current), 'EX', ttlSec)
                 else
-                    current = math.max(0, tonumber(raw) or 0)
+                    current = math.max(tonumber(raw) or 0, baseline)
                 end
 
                 if limitHao >= 0 and current >= limitHao then
@@ -88,7 +88,11 @@ public class AiDailyBudgetService {
                 local ttlSec = tonumber(ARGV[3])
 
                 local raw = redis.call('GET', key)
-                local current = raw and tonumber(raw) or 0
+                if not raw then
+                    -- Key was evicted/lost (e.g. Redis restart); keep it absent so next preDeduct re-hydrates from PostgreSQL.
+                    return 0
+                end
+                local current = tonumber(raw) or 0
                 local nextVal = current - reservedHao + actualHao
                 if nextVal < 0 then
                     nextVal = 0
@@ -116,9 +120,31 @@ public class AiDailyBudgetService {
     }
 
     public BudgetReservation preDeduct(long userId, BigDecimal dailyLimitCny, BigDecimal dbTodaySpentCny, long reserveHao) {
-        ZonedDateTime now = ZonedDateTime.now(zoneId);
-        String redisDay = now.format(REDIS_DAY_FMT);
-        String dbDay = now.format(DB_DAY_FMT);
+        String dbDay = currentDbDayKey();
+        return preDeductForDay(userId, dailyLimitCny, dbDay, dbTodaySpentCny, reserveHao);
+    }
+
+    public BudgetReservation preDeductForDay(long userId, BigDecimal dailyLimitCny, String dbDayKey, BigDecimal dbTodaySpentCny) {
+        return preDeductForDay(userId, dailyLimitCny, dbDayKey, dbTodaySpentCny, defaultReserveHao);
+    }
+
+    public BudgetReservation preDeductForDay(
+            long userId,
+            BigDecimal dailyLimitCny,
+            String dbDayKey,
+            BigDecimal dbTodaySpentCny,
+            long reserveHao
+    ) {
+        String dbDay;
+        String redisDay;
+        if (dbDayKey != null && dbDayKey.matches("\\d{4}-\\d{2}-\\d{2}")) {
+            dbDay = dbDayKey;
+            redisDay = dbDayKey.replace("-", "");
+        } else {
+            ZonedDateTime now = ZonedDateTime.now(zoneId);
+            dbDay = now.format(DB_DAY_FMT);
+            redisDay = now.format(REDIS_DAY_FMT);
+        }
         String key = BUDGET_PREFIX + userId + ":" + redisDay;
 
         long limitHao = dailyLimitCny == null ? -1L : cnyToHao(dailyLimitCny);

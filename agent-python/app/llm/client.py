@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import inspect
+import json
 import logging
 import re
 import time
@@ -10,7 +11,7 @@ import uuid
 import httpx
 
 from app.config import settings
-from app.llm.adapters import PreparedRequest, get_protocol_adapter
+from app.llm.adapters import PreparedRequest, get_protocol_adapter, read_limited_bytes
 from app.llm.adapters.responses_api import (
     _extract_responses_text,
     _map_response_format_to_responses_text,
@@ -25,13 +26,16 @@ from app.llm.dialects import (
     _RESPONSES_NO_TEMP_RE,
     _apply_responses_thinking_mode,
     _apply_thinking_mode,
+    _extract_error_detail_from_bytes,
     _extract_reasoning_tokens,
     _extract_remote_error_detail,
     _format_reasoning_exhausted_hint,
     _format_thinking_error_hint,
     _infer_thinking_dialect,
+    redact_secrets,
 )
 from app.llm.security import (
+    SsrfPinnedAsyncTransport,
     _is_forbidden_ip,
     _parse_decimal,
     _verify_deepseek_balance,
@@ -39,6 +43,7 @@ from app.llm.security import (
     normalize_and_validate_base_url,
 )
 from app.llm.types import (
+    MAX_ERROR_RESPONSE_BYTES,
     MAX_OUTPUT_TOKENS,
     MAX_REQUEST_BYTES,
     MAX_VIDEO_CODE_OUTPUT_TOKENS,
@@ -50,6 +55,7 @@ from app.llm.types import (
     VALID_API_PROTOCOLS,
     VALID_THINKING_DIALECTS,
     VALID_THINKING_MODES,
+    VLM_FALLBACK_VISION_TOKENS,
     LlmChatResult,
     LlmConfig,
     LlmError,
@@ -59,6 +65,8 @@ from app.llm.types import (
     _resolve_allowed_max_tokens,
     _resolve_max_request_bytes,
     _resolve_timeout_sec,
+    compute_truncated_billing,
+    estimate_fallback_prompt_tokens,
     estimate_usage_cny,
 )
 
@@ -131,10 +139,12 @@ class AsyncLlmClient:
         self._transport = transport
         self.usage_records: list[dict[str, Any]] = []
         self._allow_local = bool(config.allow_local_http or settings.allow_local_http)
+        # Keep __init__ non-blocking on the FastAPI event loop; in multi-tenant mode,
+        # async fail-closed DNS + IP pinning runs at TCP connect time via SsrfPinnedAsyncTransport.
         self.clean_base_url = normalize_and_validate_base_url(
             config.base_url,
             allow_local_http=self._allow_local,
-            resolve_dns=(transport is None and not self._allow_local),
+            resolve_dns=False,
         )
 
     def _build_client(self, timeout_sec: float, *, stream_mode: bool = False) -> httpx.AsyncClient:
@@ -149,6 +159,9 @@ class AsyncLlmClient:
         }
         if self._transport is not None:
             kwargs["transport"] = self._transport
+        elif not self._allow_local:
+            kwargs["transport"] = SsrfPinnedAsyncTransport()
+            kwargs["trust_env"] = False
         return httpx.AsyncClient(**kwargs)
 
     async def _check_deepseek_balance(self) -> None:
@@ -159,17 +172,27 @@ class AsyncLlmClient:
             headers["Authorization"] = f"Bearer {self.config.api_key}"
         try:
             async with self._build_client(15.0) as client:
-                resp = await client.get(f"{self.clean_base_url}/user/balance", headers=headers)
+                async with client.stream("GET", f"{self.clean_base_url}/user/balance", headers=headers) as resp:
+                    status_code = resp.status_code
+                    if status_code < 200 or status_code >= 300:
+                        err_bytes = await read_limited_bytes(resp, MAX_ERROR_RESPONSE_BYTES, truncate=True)
+                        raw_detail = _extract_error_detail_from_bytes(err_bytes)
+                        if 300 <= status_code < 400 and not raw_detail:
+                            raw_detail = "上游返回重定向响应，已按安全策略拒绝跟随"
+                        detail = redact_secrets(raw_detail, self.config.api_key)
+                        suffix = f" · {detail}" if detail else ""
+                        raise LlmError(f"模型余额检查失败（HTTP {status_code}{suffix}），未发起生成。", status_code=400)
+                    raw_body = await read_limited_bytes(resp, 64 * 1024, truncate=False)
+        except LlmError:
+            raise
+        except httpx.InvalidURL as exc:
+            raise LlmError("接口地址格式无效，请检查 Base URL 设置。", status_code=400) from exc
         except httpx.TimeoutException as exc:
             raise LlmError("查询模型账户余额超时，已暂停调用（未自动重试）。", status_code=503) from exc
         except httpx.HTTPError as exc:
-            raise LlmError(f"查询模型账户余额失败：{exc}", status_code=502) from exc
-        if resp.status_code >= 400:
-            detail = _extract_remote_error_detail(resp)
-            suffix = f" · {detail}" if detail else ""
-            raise LlmError(f"模型余额检查失败（HTTP {resp.status_code}{suffix}），未发起生成。", status_code=400)
+            raise LlmError(f"查询模型账户余额失败（{type(exc).__name__}）。", status_code=502) from exc
         try:
-            data = resp.json()
+            data = json.loads(raw_body.decode("utf-8"))
         except Exception as exc:
             raise LlmError("模型余额返回不是有效 JSON，已暂停调用。", status_code=502) from exc
         _verify_deepseek_balance(data)
@@ -269,6 +292,7 @@ class AsyncLlmClient:
         latency_ms: int,
         ttft_ms: int | None,
     ) -> None:
+        safe_err = redact_secrets(error_message, self.config.api_key)[:300] if error_message else None
         self.usage_records.append(
             {
                 "requestId": request_id,
@@ -280,7 +304,7 @@ class AsyncLlmClient:
                 "totalTokens": total_tokens,
                 "estimatedCny": estimated_cny,
                 "taskLabel": task_label,
-                "errorMessage": error_message[:300] if error_message else None,
+                "errorMessage": safe_err,
                 "latencyMs": latency_ms,
                 "ttftMs": ttft_ms,
             }
@@ -326,22 +350,31 @@ class AsyncLlmClient:
         endpoint = f"{self.clean_base_url}{prepared.endpoint_path}"
         observed_ttft: list[int | None] = [None]
 
-        def _fail(error_msg: str, *, status_code: int, completion_tokens: int = 0) -> None:
+        def _fail(
+            error_msg: str,
+            *,
+            status_code: int,
+            prompt_tokens: int = 0,
+            completion_tokens: int = 0,
+            total_tokens: int = 0,
+            estimated_cny: float = 0.0,
+        ) -> None:
+            safe_msg = redact_secrets(error_msg, self.config.api_key)
             latency = max(1, round((time.perf_counter() - started) * 1000))
             self._record_usage(
                 request_id=request_id,
                 model=prepared.effective_model,
                 status="failed",
-                prompt_tokens=0,
+                prompt_tokens=prompt_tokens,
                 completion_tokens=completion_tokens,
-                total_tokens=0,
-                estimated_cny=0.0,
+                total_tokens=total_tokens,
+                estimated_cny=estimated_cny,
                 task_label=task_label,
-                error_message=error_msg,
+                error_message=safe_msg,
                 latency_ms=latency,
                 ttft_ms=observed_ttft[0] if is_stream_caller else None,
             )
-            raise LlmError(error_msg, status_code=status_code, usage_records=self.usage_records)
+            raise LlmError(safe_msg, status_code=status_code, usage_records=self.usage_records)
 
         async def _emit_delta(piece: str, full_text: str) -> None:
             if observed_ttft[0] is None:
@@ -361,8 +394,12 @@ class AsyncLlmClient:
                     started=started,
                     emit_delta=_emit_delta,
                 )
-        except LlmError:
-            raise
+        except LlmError as exc:
+            _fail(exc.message, status_code=exc.status_code)
+            raise exc  # unreachable
+        except httpx.InvalidURL as exc:
+            _fail("接口地址格式无效，请检查 Base URL 设置。", status_code=400)
+            raise exc  # unreachable
         except httpx.TimeoutException as exc:
             msg = (
                 "模型流式请求超时。没有自动重试，也没有覆盖或替换原稿。"
@@ -384,8 +421,9 @@ class AsyncLlmClient:
             observed_ttft[0] = res.ttft_ms
 
         if res.http_error_status is not None:
-            suffix = f" · {res.http_error_detail}" if res.http_error_detail else ""
-            hint = _format_thinking_error_hint(res.http_error_status, res.http_error_detail, prepared.protocol)
+            safe_detail = redact_secrets(res.http_error_detail, self.config.api_key)
+            suffix = f" · {safe_detail}" if safe_detail else ""
+            hint = _format_thinking_error_hint(res.http_error_status, safe_detail, prepared.protocol)
             msg = f"模型生成未成功（HTTP {res.http_error_status}{suffix}）。{hint}没有自动重试，也没有覆盖或替换原稿。"
             _fail(msg, status_code=502 if res.http_error_status >= 500 else 400)
 
@@ -393,7 +431,8 @@ class AsyncLlmClient:
             _fail("模型返回内容不是有效 JSON，未保存生成结果。", status_code=502)
 
         if res.failed_detail:
-            _fail(f"模型生成未成功（{res.failed_detail}）。没有自动重试，也没有覆盖或替换原稿。", status_code=502)
+            safe_fail = redact_secrets(res.failed_detail, self.config.api_key)
+            _fail(f"模型生成未成功（{safe_fail}）。没有自动重试，也没有覆盖或替换原稿。", status_code=502)
 
         latency_ms = max(1, round((time.perf_counter() - started) * 1000))
         full_content = res.content
@@ -436,8 +475,22 @@ class AsyncLlmClient:
                 f"{prepared.truncation_label}（finish_reason={finish_reason}, "
                 f"completion_tokens={c_tok_raw}{reasoning_part}, max_tokens={max_tokens_display}），未保存为草稿。{reason_hint}"
             )
-            recorded_c_tok = c_tok_raw if isinstance(c_tok_raw, int) and not isinstance(c_tok_raw, bool) and c_tok_raw >= 0 else 0
-            _fail(msg, status_code=502, completion_tokens=recorded_c_tok)
+            billed_p, billed_c, billed_t, billed_cny = compute_truncated_billing(
+                self.config.provider_id,
+                prepared.effective_model,
+                usage_obj,
+                payload_bytes=prepared.payload_bytes,
+                vlm_text_bytes=prepared.vlm_text_bytes,
+                full_content=full_content,
+            )
+            _fail(
+                msg,
+                status_code=502,
+                prompt_tokens=billed_p,
+                completion_tokens=billed_c,
+                total_tokens=billed_t,
+                estimated_cny=billed_cny,
+            )
 
         if finish_reason is None:
             finish_reason = "stop"
@@ -467,7 +520,7 @@ class AsyncLlmClient:
             _fail("模型没有返回可核对的用量信息，未保存生成结果。", status_code=502)
             raise AssertionError("unreachable")
         else:
-            p_tok = max(1, prepared.payload_bytes // 3)
+            p_tok = estimate_fallback_prompt_tokens(prepared.payload_bytes, prepared.vlm_text_bytes)
             c_tok = max(1, len(full_content.encode("utf-8")) // 3)
             t_tok = p_tok + c_tok
             effective_usage = {

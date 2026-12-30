@@ -380,7 +380,7 @@ public class AiWorkflowService {
         AiConcurrencyLockService.LockHandle lockHandle = lockService.tryAcquire(userId, taskLabel, page);
         AiDailyBudgetService.BudgetReservation reservation = null;
         try {
-            reservation = budgetService.preDeduct(userId, guardSettings.dailyLimitCny(), dbTodaySpent);
+            reservation = budgetService.preDeductForDay(userId, guardSettings.dailyLimitCny(), dayKey, dbTodaySpent);
 
             Map<String, Object> llmConfig = new LinkedHashMap<>();
             llmConfig.put("providerId", active.providerId());
@@ -477,7 +477,7 @@ public class AiWorkflowService {
                     latencyMs
             );
             boolean isEmbeddingLog = label != null && label.startsWith("embedding_");
-            if (!isEmbeddingLog && "success".equals(status) && estCny.signum() > 0) {
+            if (!isEmbeddingLog && estCny.signum() > 0) {
                 totalSuccessCny = totalSuccessCny.add(estCny);
             }
         }

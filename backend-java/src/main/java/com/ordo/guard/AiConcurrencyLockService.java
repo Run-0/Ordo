@@ -35,7 +35,8 @@ public class AiConcurrencyLockService {
     private final AtomicLong ownerIdSeq = new AtomicLong(1000L);
     private final ConcurrentHashMap<Long, String> localActiveTokens = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<Long, ActiveExecution> localExecutions = new ConcurrentHashMap<>();
-    private final java.util.Set<String> cancelledReleasedTokens = ConcurrentHashMap.newKeySet();
+    private final ConcurrentHashMap<String, Long> cancelledReleasedTokens = new ConcurrentHashMap<>();
+    private static final long CANCELLED_TOKEN_RETENTION_MS = 3_600_000L;
 
     public AiConcurrencyLockService(RedissonClient redissonClient, StringRedisTemplate redisTemplate) {
         this.redissonClient = redissonClient;
@@ -58,7 +59,22 @@ public class AiConcurrencyLockService {
         return tryAcquire(userId, taskLabel, page, leaseSeconds, null);
     }
 
+    public LockHandle tryAcquireAsync(long userId, String taskLabel, String page) {
+        return tryAcquireInternal(userId, taskLabel, page, DEFAULT_LEASE_SECONDS, null, false);
+    }
+
     public LockHandle tryAcquire(long userId, String taskLabel, String page, long leaseSeconds, Map<String, String> extraMeta) {
+        return tryAcquireInternal(userId, taskLabel, page, leaseSeconds, extraMeta, true);
+    }
+
+    private LockHandle tryAcquireInternal(
+            long userId,
+            String taskLabel,
+            String page,
+            long leaseSeconds,
+            Map<String, String> extraMeta,
+            boolean bindCurrentThread
+    ) {
         String lockKey = LOCK_PREFIX + userId;
         RLock lock = redissonClient.getLock(lockKey);
         long ownerThreadId = ownerIdSeq.incrementAndGet();
@@ -84,8 +100,9 @@ public class AiConcurrencyLockService {
         String safeTaskLabel = (taskLabel == null || taskLabel.isBlank()) ? "AI 任务" : taskLabel.trim();
         String resolvedPage = (page != null && !page.isBlank()) ? page.trim() : inferPageFromTaskLabel(safeTaskLabel);
         LockHandle handle = new LockHandle(userId, ownerThreadId, token, startedAt);
+        ActiveExecution exec = new ActiveExecution(handle, bindCurrentThread ? Thread.currentThread() : null);
         localActiveTokens.put(userId, token);
-        localExecutions.put(userId, new ActiveExecution(handle, Thread.currentThread()));
+        localExecutions.put(userId, exec);
 
         String metaKey = META_PREFIX + userId;
         Map<String, String> meta = new LinkedHashMap<>();
@@ -102,8 +119,18 @@ public class AiConcurrencyLockService {
                 }
             }
         }
-        redisTemplate.opsForHash().putAll(metaKey, meta);
-        redisTemplate.expire(metaKey, Duration.ofSeconds(leaseSeconds + 5));
+        try {
+            // Clear any surviving hash fields from an expired lock before writing fresh metadata.
+            redisTemplate.delete(metaKey);
+            redisTemplate.opsForHash().putAll(metaKey, meta);
+            redisTemplate.expire(metaKey, Duration.ofSeconds(leaseSeconds + 5));
+        } catch (Exception ex) {
+            log.error("Failed to persist Redis AI lock metadata for user={}: {}", userId, ex.getMessage());
+            localExecutions.remove(userId, exec);
+            localActiveTokens.remove(userId, token);
+            unlockRedissonSafely(userId, ownerThreadId);
+            throw new ApiException(HttpStatus.SERVICE_UNAVAILABLE, "并发保护锁服务暂不可用，请稍后重试。");
+        }
 
         return handle;
     }
@@ -144,6 +171,14 @@ public class AiConcurrencyLockService {
             if (exec.cancelled.get()) {
                 runCancelHookSafe(exec);
             }
+            return;
+        }
+        if (cancelledReleasedTokens.containsKey(handle.token())) {
+            try {
+                hook.run();
+            } catch (Exception ex) {
+                log.warn("AI cancel hook warning for user={}: {}", handle.userId(), ex.getMessage());
+            }
         }
     }
 
@@ -161,14 +196,29 @@ public class AiConcurrencyLockService {
             return false;
         }
         exec.cancelled.set(true);
+        // Atomically claim release before interrupting or recording token so we never interrupt a recycled
+        // worker thread or leak cancelledReleasedTokens when releaseExecution finishes concurrently.
+        if (!exec.released.compareAndSet(false, true)) {
+            return false;
+        }
+        localExecutions.remove(userId, exec);
+        recordCancelledToken(exec.handle.token());
         runCancelHookSafe(exec);
         if (exec.thread != null && exec.thread != Thread.currentThread()) {
             exec.thread.interrupt();
         }
         // Release Redis lock immediately (idempotent with worker's finally release) so user can retry right away
-        cancelledReleasedTokens.add(exec.handle.token());
-        releaseExecution(exec);
+        releaseRedisLock(exec.handle);
         return true;
+    }
+
+    private void recordCancelledToken(String token) {
+        long now = System.currentTimeMillis();
+        if (cancelledReleasedTokens.size() >= 64) {
+            long cutoff = now - CANCELLED_TOKEN_RETENTION_MS;
+            cancelledReleasedTokens.entrySet().removeIf(e -> e.getValue() < cutoff);
+        }
+        cancelledReleasedTokens.put(token, now);
     }
 
     private void runCancelHookSafe(ActiveExecution exec) {
@@ -186,7 +236,7 @@ public class AiConcurrencyLockService {
         if (handle == null) {
             return;
         }
-        if (cancelledReleasedTokens.remove(handle.token())) {
+        if (cancelledReleasedTokens.remove(handle.token()) != null) {
             return;
         }
         ActiveExecution exec = localExecutions.get(handle.userId());
@@ -209,15 +259,30 @@ public class AiConcurrencyLockService {
         long userId = handle.userId();
         localActiveTokens.remove(userId, handle.token());
 
-        String metaKey = META_PREFIX + userId;
-        Object currentToken = redisTemplate.opsForHash().get(metaKey, "token");
-        if (handle.token().equals(currentToken)) {
-            redisTemplate.delete(metaKey);
+        // Clear interrupt status during Redis/Redisson cleanup so Lettuce/Redisson unlock doesn't abort early.
+        boolean wasInterrupted = Thread.interrupted();
+        try {
+            try {
+                String metaKey = META_PREFIX + userId;
+                Object currentToken = redisTemplate.opsForHash().get(metaKey, "token");
+                if (handle.token().equals(currentToken)) {
+                    redisTemplate.delete(metaKey);
+                }
+            } catch (Exception ex) {
+                log.warn("Release AI lock metadata warning for user={}: {}", userId, ex.getMessage());
+            }
+            unlockRedissonSafely(userId, handle.ownerThreadId());
+        } finally {
+            if (wasInterrupted) {
+                Thread.currentThread().interrupt();
+            }
         }
+    }
 
+    private void unlockRedissonSafely(long userId, long ownerThreadId) {
         RLock lock = redissonClient.getLock(LOCK_PREFIX + userId);
         try {
-            lock.unlockAsync(handle.ownerThreadId()).toCompletableFuture().get(3, TimeUnit.SECONDS);
+            lock.unlockAsync(ownerThreadId).toCompletableFuture().get(3, TimeUnit.SECONDS);
         } catch (Exception ex) {
             log.warn("Release AI lock warning for user={}: {}", userId, ex.getMessage());
         }

@@ -11,6 +11,7 @@ import org.springframework.scheduling.concurrent.ThreadPoolTaskExecutor;
 
 import java.util.Map;
 import java.util.concurrent.Executor;
+import java.util.concurrent.ThreadPoolExecutor;
 
 @Configuration
 @EnableAsync
@@ -41,6 +42,10 @@ public class AsyncConfig {
         executor.setQueueCapacity(64);
         executor.setThreadNamePrefix("ai-sse-");
         executor.setTaskDecorator(mdcTaskDecorator());
+        // Never drop SSE settlement/unlock callbacks on saturation or graceful shutdown.
+        executor.setRejectedExecutionHandler(new ThreadPoolExecutor.CallerRunsPolicy());
+        executor.setWaitForTasksToCompleteOnShutdown(true);
+        executor.setAwaitTerminationSeconds(30);
         executor.initialize();
         return executor;
     }
@@ -49,6 +54,7 @@ public class AsyncConfig {
         return runnable -> {
             Map<String, String> contextMap = MDC.getCopyOfContextMap();
             return () -> {
+                Map<String, String> previous = MDC.getCopyOfContextMap();
                 if (contextMap != null) {
                     MDC.setContextMap(contextMap);
                 } else {
@@ -57,7 +63,11 @@ public class AsyncConfig {
                 try {
                     runnable.run();
                 } finally {
-                    MDC.clear();
+                    if (previous != null) {
+                        MDC.setContextMap(previous);
+                    } else {
+                        MDC.clear();
+                    }
                 }
             };
         };

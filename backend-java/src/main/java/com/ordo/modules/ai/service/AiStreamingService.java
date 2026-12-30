@@ -115,7 +115,7 @@ public class AiStreamingService {
         String originalSourcesJson = ItemService.sourcesFingerprint(beforeState.get("sources"), objectMapper);
         String originalProfileJson = writeJsonSafe(beforeState.get("profile"));
 
-        GuardedSession session = acquireGuardedSession(userId, "AI 资料起草", "studio");
+        GuardedSession session = acquireGuardedSession(userId, "AI 资料起草", "studio", sseRequested);
         Map<String, Object> payload = new LinkedHashMap<>();
         payload.put("userId", userId);
         payload.put("syncDb", true);
@@ -196,7 +196,7 @@ public class AiStreamingService {
         String originalSourcesJson = ItemService.sourcesFingerprint(beforeState.get("sources"), objectMapper);
         String originalProfileJson = writeJsonSafe(beforeState.get("profile"));
 
-        GuardedSession session = acquireGuardedSession(userId, "AI 局部微调", "studio");
+        GuardedSession session = acquireGuardedSession(userId, "AI 局部微调", "studio", sseRequested);
         Map<String, Object> payload = new LinkedHashMap<>();
         payload.put("userId", userId);
         payload.put("llmConfig", session.llmConfigMap());
@@ -249,7 +249,7 @@ public class AiStreamingService {
                 d.dispose();
             }
             if (!session.isSettled()) {
-                aiSseExecutor.execute(() -> session.settleAndReleaseOnce(List.of()));
+                runSseTaskSafe(() -> session.settleAndReleaseOnce(List.of()));
             }
         };
 
@@ -302,7 +302,7 @@ public class AiStreamingService {
                         }
                         Map<String, Object> parsed = parseJsonObjectSafe(rawData);
                         List<Map<String, Object>> usageRecords = extractUsageRecords(parsed);
-                        aiSseExecutor.execute(() -> {
+                        runSseTaskSafe(() -> {
                             try {
                                 session.settleUsageOnce(usageRecords);
                                 Map<String, Object> donePayload = onResult.apply(parsed);
@@ -327,52 +327,49 @@ public class AiStreamingService {
                             return;
                         }
                         Map<String, Object> parsed = parseJsonObjectSafe(rawData);
-                        List<Map<String, Object>> usageRecords = extractUsageRecords(parsed);
-                        aiSseExecutor.execute(() -> {
-                            try {
-                                session.settleAndReleaseOnce(usageRecords);
-                                sendSseErrorAndComplete(emitter, stripInternalErrorFields(parsed, fallbackError));
-                            } finally {
-                                session.settleAndReleaseOnce(List.of());
-                            }
-                        });
+                        finishSseWithError(session, emitter, extractUsageRecords(parsed), stripInternalErrorFields(parsed, fallbackError));
                     }
                 },
                 err -> {
                     if (terminalHandled.compareAndSet(false, true)) {
                         log.warn("Upstream Python SSE stream failed: {}", err.getMessage());
-                        aiSseExecutor.execute(() -> {
-                            try {
-                                session.settleAndReleaseOnce(List.of());
-                                sendSseErrorAndComplete(emitter, Map.of(
-                                        "error", "AI 智能体流式连接中断，已保留原稿。",
-                                        "status", 503
-                                ));
-                            } finally {
-                                session.settleAndReleaseOnce(List.of());
-                            }
-                        });
+                        finishSseWithError(session, emitter, List.of(), Map.of("error", "AI 智能体流式连接中断，已保留原稿。", "status", 503));
                     }
                 },
                 () -> {
                     if (terminalHandled.compareAndSet(false, true)) {
-                        aiSseExecutor.execute(() -> {
-                            try {
-                                session.settleAndReleaseOnce(List.of());
-                                sendSseErrorAndComplete(emitter, Map.of(
-                                        "error", "流式连接意外结束，已保留原稿。",
-                                        "status", 502
-                                ));
-                            } finally {
-                                session.settleAndReleaseOnce(List.of());
-                            }
-                        });
+                        finishSseWithError(session, emitter, List.of(), Map.of("error", "流式连接意外结束，已保留原稿。", "status", 502));
                     }
                 }
         );
 
         subRef.set(disposable);
         return emitter;
+    }
+
+    private void finishSseWithError(
+            GuardedSession session,
+            SseEmitter emitter,
+            List<Map<String, Object>> usageRecords,
+            Map<String, Object> errorPayload
+    ) {
+        runSseTaskSafe(() -> {
+            try {
+                session.settleAndReleaseOnce(usageRecords);
+                sendSseErrorAndComplete(emitter, errorPayload);
+            } finally {
+                session.settleAndReleaseOnce(List.of());
+            }
+        });
+    }
+
+    private void runSseTaskSafe(Runnable task) {
+        try {
+            aiSseExecutor.execute(task);
+        } catch (RuntimeException ex) {
+            log.warn("aiSseExecutor rejected cleanup task, running inline fallback: {}", ex.getMessage());
+            task.run();
+        }
     }
 
     @SuppressWarnings("unchecked")
@@ -422,17 +419,19 @@ public class AiStreamingService {
         }
     }
 
-    private GuardedSession acquireGuardedSession(long userId, String taskLabel, String page) {
+    private GuardedSession acquireGuardedSession(long userId, String taskLabel, String page, boolean sseRequested) {
         ConnectionService.ResolvedLlmConfig active = connectionService.resolveActiveLlmConfig(userId);
         ConnectionRepository.GuardSettingsRow guardSettings = connectionRepository.getOrCreateGuardSettings(userId);
         String dayKey = budgetService.currentDbDayKey();
         BigDecimal dbTodaySpent = connectionRepository.getTodaySpentCny(userId, dayKey);
         String traceId = currentTraceId();
 
-        AiConcurrencyLockService.LockHandle lockHandle = lockService.tryAcquire(userId, taskLabel, page);
+        AiConcurrencyLockService.LockHandle lockHandle = sseRequested
+                ? lockService.tryAcquireAsync(userId, taskLabel, page)
+                : lockService.tryAcquire(userId, taskLabel, page);
         AiDailyBudgetService.BudgetReservation reservation;
         try {
-            reservation = budgetService.preDeduct(userId, guardSettings.dailyLimitCny(), dbTodaySpent);
+            reservation = budgetService.preDeductForDay(userId, guardSettings.dailyLimitCny(), dayKey, dbTodaySpent);
         } catch (RuntimeException ex) {
             lockService.release(lockHandle);
             throw ex;
@@ -590,7 +589,7 @@ public class AiStreamingService {
                     latencyMs
             );
             boolean isEmbeddingLog = label != null && label.startsWith("embedding_");
-            if (!isEmbeddingLog && "success".equals(status) && estCny.signum() > 0) {
+            if (!isEmbeddingLog && estCny.signum() > 0) {
                 totalSuccessCny = totalSuccessCny.add(estCny);
             }
         }

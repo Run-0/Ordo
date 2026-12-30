@@ -20,6 +20,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -201,5 +202,132 @@ class AiGuardServicesTest {
                 .thenReturn(1_080L);
         long after = budget.settle(res, new BigDecimal("0.0080"));
         assertThat(after).isEqualTo(1_080L);
+    }
+
+    @Test
+    void tryAcquireRollsBackAndClearsStaleMetaOnRedisFailureAndReleaseSurvivesInterrupt() {
+        AtomicBoolean held = new AtomicBoolean(false);
+        RLock mockLock = mockLockWithHeldFlag(held);
+        when(redissonClient.getLock("lock:ai:88")).thenReturn(mockLock);
+
+        // C-012: stale jobId left in metaKey before a new non-video lock must be cleared
+        hashStore.put("lock:ai:meta:88", new HashMap<>(Map.of("jobId", "stale_job", "token", "old")));
+        AiConcurrencyLockService svc = new AiConcurrencyLockService(redissonClient, redisTemplate);
+        AiConcurrencyLockService.LockHandle h1 = svc.tryAcquire(88L, "AI 资料起草");
+        Map<String, Object> info1 = svc.inspectLock(88L);
+        assertThat(info1).isNotNull();
+        assertThat(info1).doesNotContainKey("jobId");
+
+        // C-014: release still unlocks Redisson even when thread is already interrupted and metadata lookup throws
+        HashOperations<String, Object, Object> hashOps = redisTemplate.opsForHash();
+        when(hashOps.get("lock:ai:meta:88", "token")).thenThrow(new RuntimeException("Lettuce interrupted"));
+        Thread.currentThread().interrupt();
+        try {
+            svc.release(h1);
+            assertThat(held.get()).isFalse();
+            assertThat(Thread.currentThread().isInterrupted()).isTrue();
+        } finally {
+            Thread.interrupted(); // clear test thread interrupt flag
+        }
+
+        // C-012: metadata write failure must roll back local state and unlock Redisson
+        doAnswer(inv -> {
+            throw new RuntimeException("Redis OOM");
+        }).when(hashOps).putAll(anyString(), anyMap());
+        assertThatThrownBy(() -> svc.tryAcquire(88L, "AI 资料起草"))
+                .isInstanceOf(ApiException.class)
+                .extracting(e -> ((ApiException) e).getStatus())
+                .isEqualTo(HttpStatus.SERVICE_UNAVAILABLE);
+        assertThat(held.get()).isFalse();
+        assertThat(svc.inspectLock(88L)).isNull();
+    }
+
+    @Test
+    void asyncSseLockDoesNotInterruptAcquiringThreadOnCancel() {
+        AtomicBoolean held = new AtomicBoolean(false);
+        RLock mockLock = mockLockWithHeldFlag(held);
+        when(redissonClient.getLock("lock:ai:99")).thenReturn(mockLock);
+
+        AiConcurrencyLockService svc = new AiConcurrencyLockService(redissonClient, redisTemplate);
+        AtomicReference<AiConcurrencyLockService.LockHandle> holder = new AtomicReference<>();
+        AtomicBoolean acquiringThreadInterrupted = new AtomicBoolean(false);
+        Thread simulatedTomcatThread = new Thread(() -> {
+            holder.set(svc.tryAcquireAsync(99L, "AI 资料起草", "studio"));
+            try {
+                Thread.sleep(250);
+            } catch (InterruptedException ex) {
+                acquiringThreadInterrupted.set(true);
+            }
+        });
+        simulatedTomcatThread.start();
+        while (holder.get() == null) {
+            Thread.yield();
+        }
+        AtomicBoolean hookCalled = new AtomicBoolean(false);
+        svc.registerCancelHook(holder.get(), () -> hookCalled.set(true));
+        assertThat(svc.cancelActiveForUser(99L)).isTrue();
+        assertThat(hookCalled.get()).isTrue();
+        assertThat(held.get()).isFalse();
+        try {
+            simulatedTomcatThread.join(1000);
+        } catch (InterruptedException ignored) {
+            Thread.currentThread().interrupt();
+        }
+        assertThat(acquiringThreadInterrupted.get()).isFalse();
+        // Second cancel after release is a no-op
+        assertThat(svc.cancelActiveForUser(99L)).isFalse();
+        svc.release(holder.get());
+    }
+
+    @Test
+    void preDeductForDayPinsRedisKeyToSuppliedDbDayAndSettlePreservesAbsentKey() {
+        OrdoProperties props = new OrdoProperties("tok", null, null, null, null);
+        AiDailyBudgetService budget = new AiDailyBudgetService(redisTemplate, props);
+
+        AtomicReference<List<String>> capturedKeys = new AtomicReference<>();
+        AtomicReference<RedisScript<?>> capturedScript = new AtomicReference<>();
+        when(redisTemplate.execute(any(RedisScript.class), anyList(), any(), any(), any(), any())).thenAnswer(inv -> {
+            capturedScript.set(inv.getArgument(0));
+            capturedKeys.set(inv.getArgument(1));
+            return List.of(1L, 500L, 500L);
+        });
+
+        AiDailyBudgetService.BudgetReservation res = budget.preDeductForDay(
+                12L,
+                new BigDecimal("5.00"),
+                "2026-12-31",
+                new BigDecimal("0.00")
+        );
+        assertThat(res.dbDayKey()).isEqualTo("2026-12-31");
+        assertThat(res.redisDayKey()).isEqualTo("20261231");
+        assertThat(capturedKeys.get()).containsExactly("budget:ai:12:20261231");
+        assertThat(capturedScript.get().getScriptAsString()).contains("math.max(tonumber(raw) or 0, baseline)");
+
+        AtomicReference<RedisScript<?>> settleScript = new AtomicReference<>();
+        when(redisTemplate.execute(any(RedisScript.class), anyList(), any(), any(), any())).thenAnswer(inv -> {
+            settleScript.set(inv.getArgument(0));
+            return 0L;
+        });
+        budget.settle(res, new BigDecimal("0.05"));
+        assertThat(settleScript.get().getScriptAsString()).contains("if not raw then");
+    }
+
+    @SuppressWarnings("unchecked")
+    private RLock mockLockWithHeldFlag(AtomicBoolean held) {
+        RLock mockLock = mock(RLock.class);
+        when(mockLock.isLocked()).thenAnswer(inv -> held.get());
+        when(mockLock.tryLockAsync(anyLong(), anyLong(), any(TimeUnit.class), anyLong())).thenAnswer(inv -> {
+            RFuture<Boolean> f = mock(RFuture.class);
+            boolean ok = held.compareAndSet(false, true);
+            when(f.toCompletableFuture()).thenReturn(CompletableFuture.completedFuture(ok));
+            return f;
+        });
+        when(mockLock.unlockAsync(anyLong())).thenAnswer(inv -> {
+            held.set(false);
+            RFuture<Void> f = mock(RFuture.class);
+            when(f.toCompletableFuture()).thenReturn(CompletableFuture.completedFuture(null));
+            return f;
+        });
+        return mockLock;
     }
 }

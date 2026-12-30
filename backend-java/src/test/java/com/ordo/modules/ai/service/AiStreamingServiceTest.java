@@ -85,7 +85,7 @@ class AiStreamingServiceTest {
         reservation = new AiDailyBudgetService.BudgetReservation(1L, "20261217", "2026-12-17", 500L);
     }
 
-    private void stubGuardSuccess() {
+    private void stubGuardSuccess(boolean sseRequested) {
         when(connectionService.resolveActiveLlmConfig(1L)).thenReturn(
                 new ConnectionService.ResolvedLlmConfig(
                         "CustomOpenAI",
@@ -100,8 +100,12 @@ class AiStreamingServiceTest {
         );
         when(budgetService.currentDbDayKey()).thenReturn("2026-12-17");
         when(connectionRepository.getTodaySpentCny(1L, "2026-12-17")).thenReturn(BigDecimal.ZERO);
-        when(lockService.tryAcquire(eq(1L), anyString(), anyString())).thenReturn(lockHandle);
-        when(budgetService.preDeduct(eq(1L), any(), any())).thenReturn(reservation);
+        if (sseRequested) {
+            when(lockService.tryAcquireAsync(eq(1L), anyString(), anyString())).thenReturn(lockHandle);
+        } else {
+            when(lockService.tryAcquire(eq(1L), anyString(), anyString())).thenReturn(lockHandle);
+        }
+        when(budgetService.preDeductForDay(eq(1L), any(), eq("2026-12-17"), any())).thenReturn(reservation);
     }
 
     private Map<String, Object> sampleState() {
@@ -121,7 +125,7 @@ class AiStreamingServiceTest {
     @Test
     void draftSyncPre422ErrorStillBillsQueryExpansionUsageAndReleasesLock() throws Exception {
         when(workspaceRepository.loadState(1L)).thenReturn(sampleState());
-        stubGuardSuccess();
+        stubGuardSuccess(false);
 
         String errJson = objectMapper.writeValueAsString(Map.of(
                 "error", "资料相关性偏弱，已暂停起草。",
@@ -182,7 +186,7 @@ class AiStreamingServiceTest {
     @Test
     void draftSyncAntiDirtyWriteConflictStillBillsUsageAndReleasesLock() throws Exception {
         when(workspaceRepository.loadState(1L)).thenReturn(sampleState());
-        stubGuardSuccess();
+        stubGuardSuccess(false);
 
         String resJson = objectMapper.writeValueAsString(Map.of(
                 "title", "新草稿标题",
@@ -220,7 +224,7 @@ class AiStreamingServiceTest {
     @Test
     void refineSseModeCompletesAndReleasesGuardOnStreamResult() throws Exception {
         when(workspaceRepository.loadState(1L)).thenReturn(sampleState());
-        stubGuardSuccess();
+        stubGuardSuccess(true);
 
         Sinks.Many<ServerSentEvent<String>> sink = Sinks.many().unicast().onBackpressureBuffer();
         when(pythonWorkflowClient.streamRefineWorkflow(anyMap(), anyString())).thenReturn(sink.asFlux());
@@ -274,7 +278,7 @@ class AiStreamingServiceTest {
     @Test
     void sseUpstreamFailureSettlesZeroAndReleasesLockOnce() {
         when(workspaceRepository.loadState(1L)).thenReturn(sampleState());
-        stubGuardSuccess();
+        stubGuardSuccess(true);
 
         when(pythonWorkflowClient.streamDraftWorkflow(anyMap(), anyString()))
                 .thenReturn(Flux.error(new RuntimeException("connection reset")));
@@ -282,6 +286,65 @@ class AiStreamingServiceTest {
         Object out = service.handleAiDraft(1L, "item-1", Map.of(), true);
         assertInstanceOf(SseEmitter.class, out);
 
+        verify(budgetService, times(1)).settle(eq(reservation), eq(BigDecimal.ZERO));
+        verify(lockService, times(1)).release(eq(lockHandle));
+    }
+
+    @Test
+    void truncatedFailedRecordWithBilledCostStillCountsTowardDailyBudget() throws Exception {
+        when(workspaceRepository.loadState(1L)).thenReturn(sampleState());
+        stubGuardSuccess(false);
+
+        String errJson = objectMapper.writeValueAsString(Map.of(
+                "error", "模型返回内容不完整或被截断（finish_reason=length）",
+                "status", 502,
+                "usageRecords", List.of(Map.of(
+                        "requestId", "req-trunc-1",
+                        "provider", "CustomOpenAI",
+                        "model", "gpt-4o-mini",
+                        "status", "failed",
+                        "promptTokens", 1000,
+                        "completionTokens", 1600,
+                        "totalTokens", 2600,
+                        "estimatedCny", 0.0148,
+                        "taskLabel", "AI 资料起草",
+                        "latencyMs", 900
+                ))
+        ));
+        when(pythonWorkflowClient.streamDraftWorkflow(anyMap(), anyString())).thenReturn(
+                Flux.just(ServerSentEvent.<String>builder().event("error").data(errJson).build())
+        );
+
+        assertThrows(ApiException.class, () -> service.handleAiDraft(1L, "item-1", Map.of(), false));
+        verify(budgetService, times(1)).settle(eq(reservation), eq(new BigDecimal("0.014800")));
+        verify(lockService, times(1)).release(eq(lockHandle));
+    }
+
+    @Test
+    void sseCleanupFallsBackInlineWhenExecutorRejects() {
+        OrdoProperties props = new OrdoProperties("dev-token", null, null, null, null);
+        Executor rejectingExecutor = r -> {
+            throw new java.util.concurrent.RejectedExecutionException("pool saturated");
+        };
+        AiStreamingService rejectingService = new AiStreamingService(
+                connectionService,
+                connectionRepository,
+                lockService,
+                budgetService,
+                pythonWorkflowClient,
+                workspaceRepository,
+                itemService,
+                props,
+                objectMapper,
+                rejectingExecutor
+        );
+        when(workspaceRepository.loadState(1L)).thenReturn(sampleState());
+        stubGuardSuccess(true);
+        when(pythonWorkflowClient.streamDraftWorkflow(anyMap(), anyString()))
+                .thenReturn(Flux.error(new RuntimeException("boom")));
+
+        Object out = rejectingService.handleAiDraft(1L, "item-1", Map.of(), true);
+        assertInstanceOf(SseEmitter.class, out);
         verify(budgetService, times(1)).settle(eq(reservation), eq(BigDecimal.ZERO));
         verify(lockService, times(1)).release(eq(lockHandle));
     }

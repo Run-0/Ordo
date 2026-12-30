@@ -16,6 +16,7 @@ import java.util.regex.Pattern;
 public class SsrfGuard {
 
     private static final Pattern OBFUSCATED_IPV4 = Pattern.compile("^(?:\\d+|0x[0-9a-f]+)$", Pattern.CASE_INSENSITIVE);
+    private static final Pattern NUMERIC_IPV4_LABEL = Pattern.compile("^(?:0x[0-9a-f]+|0[0-7]*|[1-9]\\d*)$", Pattern.CASE_INSENSITIVE);
     private static final Pattern IPV4_LITERAL = Pattern.compile("^(\\d{1,3})\\.(\\d{1,3})\\.(\\d{1,3})\\.(\\d{1,3})$");
     private static final Set<String> BLOCKED_INTERNAL_HOSTS = Set.of(
             "localhost", "agent-python", "backend-java", "postgres", "redis", "caddy",
@@ -48,8 +49,12 @@ public class SsrfGuard {
         if (uri.getRawUserInfo() != null || uri.getRawQuery() != null || uri.getRawFragment() != null) {
             throw new ApiException(HttpStatus.BAD_REQUEST, "接口地址不能包含账号密码、查询参数或锚点。");
         }
+        int port = uri.getPort();
+        if (port != -1 && (port < 1 || port > 65535)) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, "接口地址端口号无效，必须为 1–65535。");
+        }
 
-        String normalizedHost = host.trim().toLowerCase(Locale.ROOT).replaceAll("^\\[|\\]$", "");
+        String normalizedHost = host.trim().toLowerCase(Locale.ROOT).replaceAll("^\\[|\\]$", "").replaceAll("\\.+$", "");
         boolean isLoopbackLiteral = "localhost".equals(normalizedHost)
                 || "127.0.0.1".equals(normalizedHost)
                 || "::1".equals(normalizedHost);
@@ -95,7 +100,7 @@ public class SsrfGuard {
 
     public boolean isPrivateOrLocalHostname(String rawHost) {
         if (rawHost == null) return true;
-        String host = rawHost.trim().toLowerCase(Locale.ROOT).replaceAll("^\\[|\\]$", "");
+        String host = rawHost.trim().toLowerCase(Locale.ROOT).replaceAll("^\\[|\\]$", "").replaceAll("\\.+$", "");
         if (host.isEmpty()) return true;
 
         if (BLOCKED_INTERNAL_HOSTS.contains(host)
@@ -109,6 +114,25 @@ public class SsrfGuard {
         // Reject decimal/hex obfuscated IPv4 literals (e.g. 2130706433, 0x7f000001)
         if (OBFUSCATED_IPV4.matcher(host).matches()) {
             return true;
+        }
+
+        // Reject dotted shorthand/octal/hex IPv4 literals (e.g. 127.1, 0177.0.0.1, 0x7f.0.0.1)
+        String[] labels = host.split("\\.", -1);
+        if (labels.length >= 2 && labels.length <= 4) {
+            boolean allNumeric = true;
+            boolean anyNonStandard = labels.length != 4;
+            for (String label : labels) {
+                if (!NUMERIC_IPV4_LABEL.matcher(label).matches()) {
+                    allNumeric = false;
+                    break;
+                }
+                if ((label.length() > 1 && label.startsWith("0")) || label.startsWith("0x")) {
+                    anyNonStandard = true;
+                }
+            }
+            if (allNumeric && anyNonStandard) {
+                return true;
+            }
         }
 
         // Check IPv4 literal

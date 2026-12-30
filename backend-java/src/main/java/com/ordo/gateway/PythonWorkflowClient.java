@@ -12,11 +12,13 @@ import org.springframework.stereotype.Component;
 import org.springframework.web.reactive.function.client.WebClient;
 import org.springframework.web.reactive.function.client.WebClientResponseException;
 import reactor.core.publisher.Flux;
+import reactor.core.publisher.Mono;
 
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.TimeoutException;
 
 @Component
 public class PythonWorkflowClient {
@@ -24,6 +26,7 @@ public class PythonWorkflowClient {
     private static final int TTS_TIMEOUT_MS = 25_000;
     private static final int WORKFLOW_TIMEOUT_MS = 130_000;
     private static final int STREAM_TIMEOUT_MS = 155_000;
+    private static final int STREAM_IDLE_TIMEOUT_MS = 90_000;
     private static final TypeReference<Map<String, Object>> MAP_TYPE = new TypeReference<>() {};
     private static final ParameterizedTypeReference<ServerSentEvent<String>> SSE_TYPE =
             new ParameterizedTypeReference<>() {};
@@ -75,7 +78,7 @@ public class PythonWorkflowClient {
     }
 
     private Flux<ServerSentEvent<String>> postSse(String uri, Map<String, Object> payload, String traceId, int timeoutMs) {
-        return webClient.post()
+        Flux<ServerSentEvent<String>> source = webClient.post()
                 .uri(uri)
                 .contentType(MediaType.APPLICATION_JSON)
                 .accept(MediaType.TEXT_EVENT_STREAM)
@@ -83,8 +86,24 @@ public class PythonWorkflowClient {
                 .header(TraceIdFilter.TRACE_ID_HEADER, traceId)
                 .bodyValue(payload)
                 .retrieve()
-                .bodyToFlux(SSE_TYPE)
-                .timeout(Duration.ofMillis(timeoutMs));
+                .bodyToFlux(SSE_TYPE);
+        Duration totalDeadline = Duration.ofMillis(timeoutMs);
+        Duration idleTimeout = Duration.ofMillis(Math.min(timeoutMs, STREAM_IDLE_TIMEOUT_MS));
+        return applyStreamDeadlines(source, idleTimeout, totalDeadline);
+    }
+
+    static Flux<ServerSentEvent<String>> applyStreamDeadlines(
+            Flux<ServerSentEvent<String>> source,
+            Duration idleTimeout,
+            Duration totalDeadline
+    ) {
+        return Flux.defer(() -> {
+            Mono<ServerSentEvent<String>> deadlineError = Mono.delay(totalDeadline)
+                    .then(Mono.error(new TimeoutException("SSE stream exceeded total deadline of " + totalDeadline.toMillis() + "ms")));
+            return source
+                    .timeout(idleTimeout)
+                    .takeUntilOther(deadlineError);
+        });
     }
 
     private Map<String, Object> getJson(String uri, String traceId, int timeoutMs) {

@@ -1,10 +1,14 @@
 from __future__ import annotations
 
+import json
 import re
 from typing import Any
 from urllib.parse import urlparse
 
 import httpx
+
+_BEARER_SECRET_RE = re.compile(r"(?i)(Bearer\s+)[A-Za-z0-9._\-+/=]{8,}")
+_API_KEY_SECRET_RE = re.compile(r"\b(?:sk-(?:proj-|ant-)?[A-Za-z0-9_\-]{8,}|key-[A-Za-z0-9_\-]{8,}|AIza[0-9A-Za-z_\-]{16,}|ghp_[A-Za-z0-9]{16,})\b")
 
 _REASONER_RE = re.compile(r"reasoner|r1|qwq|^o[134]", re.IGNORECASE)
 _PURE_REASONING_MODEL_RE = re.compile(
@@ -118,21 +122,46 @@ def _extract_reasoning_tokens(usage: Any) -> int | None:
     return None
 
 
-def _extract_remote_error_detail(response: httpx.Response) -> str:
+def redact_secrets(text: str, api_key: str = "") -> str:
+    """Scrubs exact BYOK API keys, Bearer tokens, and known secret key patterns before logging or persisting."""
+    if not text:
+        return ""
+    cleaned = str(text)
+    key = (api_key or "").strip()
+    if len(key) >= 4:
+        cleaned = cleaned.replace(key, "[REDACTED]")
+    cleaned = _BEARER_SECRET_RE.sub(r"\1[REDACTED]", cleaned)
+    cleaned = _API_KEY_SECRET_RE.sub("[REDACTED]", cleaned)
+    return cleaned
+
+
+def _extract_error_detail_from_bytes(raw_bytes: bytes) -> str:
+    if not raw_bytes:
+        return ""
+    text = raw_bytes.decode("utf-8", errors="replace").strip()
+    if not text:
+        return ""
     try:
-        data = response.json()
+        data = json.loads(text)
         if isinstance(data, dict):
             err = data.get("error")
-            if isinstance(err, dict) and isinstance(err.get("message"), str):
+            if isinstance(err, dict) and isinstance(err.get("message"), str) and err["message"].strip():
                 return err["message"].strip()[:160]
-            if isinstance(err, str):
+            if isinstance(err, str) and err.strip():
                 return err.strip()[:160]
-            if isinstance(data.get("message"), str):
+            if isinstance(data.get("message"), str) and data["message"].strip():
                 return data["message"].strip()[:160]
     except Exception:
         pass
-    text = (response.text or "").strip()
-    return text[:160] if text else ""
+    return text[:160]
+
+
+def _extract_remote_error_detail(response: httpx.Response) -> str:
+    try:
+        return _extract_error_detail_from_bytes(response.content[:8192])
+    except Exception:
+        text = (response.text or "").strip()
+        return text[:160] if text else ""
 
 
 def _format_reasoning_exhausted_hint(
