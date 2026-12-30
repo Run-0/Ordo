@@ -254,6 +254,31 @@
           </div>
         </div>
 
+        <div
+          v-if="s.activeProject?.knowledgeMode === 'KB' && (s.kbCitations.length || s.kbEvidenceGrade === 'weak')"
+          id="video-studio-kb-bar"
+          class="vp-kb-evidence-strip vp-kb-evidence-bar ios-card"
+        >
+          <span
+            v-if="s.kbEvidenceGrade === 'weak'"
+            class="vp-kb-grade-pill weak"
+            :title="s.kbEvidenceWarnings[0] || '知识库仅弱命中相关片段，部分细节将结合通用知识补充'"
+          >
+            知识库仅弱命中 · 部分内容结合通用知识补充
+          </span>
+          <template v-if="s.kbCitations.length">
+            <span class="vp-kb-cite-label">知识库引用：</span>
+            <span
+              v-for="cite in s.kbCitations"
+              :key="cite.title"
+              class="vp-kb-citation-chip"
+              :title="cite.claims.length ? `${cite.title}：\n${cite.claims.join('；')}` : cite.title"
+            >
+              {{ cite.title }}
+            </span>
+          </template>
+        </div>
+
         <div v-if="s.activeVisualBible && s.visualBibleExpanded" class="vp-visual-bible-drawer ios-card">
           <div class="vp-visual-bible-text">
             <strong>{{ s.activeStyleName || '视觉基调' }}：</strong>

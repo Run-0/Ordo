@@ -172,7 +172,7 @@ export function useVideoConcepts(ctx) {
     }
   }
 
-  async function runGenerateConcepts() {
+  async function runGenerateConcepts(overrideKnowledgeMode = '') {
     if (!activeProject.value || busy.value) return;
     errorMsg.value = '';
     busyAction.value = 'concepts';
@@ -214,10 +214,13 @@ export function useVideoConcepts(ctx) {
         label: '视频结构规划',
         projectId: activeProject.value.id,
       });
+      const effectiveKnowledgeMode = typeof overrideKnowledgeMode === 'string' && overrideKnowledgeMode
+        ? overrideKnowledgeMode
+        : activeProject.value.knowledgeMode;
       const res = await wb.request(`/api/video/projects/${activeProject.value.id}/concepts`, {
         method: 'POST',
         body: {
-          knowledgeMode: activeProject.value.knowledgeMode,
+          knowledgeMode: effectiveKnowledgeMode,
           directionHint: hint,
           targetDurationSec: conceptsTargetDurationSec.value,
           lockedMetaphors: lockedCards,

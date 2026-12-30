@@ -158,16 +158,22 @@ def reciprocal_rank_fusion(
 def _build_filter_clauses(
     user_id: int,
     source_ids: Sequence[str] | None,
-    kind: str | None,
+    kind: str | Sequence[str] | None,
 ) -> tuple[list[str], list[object]]:
     clauses = ["c.user_id = %s", "c.chunk_type = 'child'"]
     params: list[object] = [user_id]
     if source_ids:
         clauses.append("c.source_id = ANY(%s)")
         params.append(list(source_ids))
-    if kind:
-        clauses.append("s.kind = %s")
-        params.append(kind)
+    if isinstance(kind, str):
+        if kind.strip():
+            clauses.append("s.kind = %s")
+            params.append(kind.strip())
+    elif kind is not None:
+        kinds = [str(k).strip() for k in kind if str(k).strip()]
+        if kinds:
+            clauses.append("s.kind = ANY(%s)")
+            params.append(kinds)
     return clauses, params
 
 
@@ -177,7 +183,7 @@ def _search_bm25_children(
     tsquery_expr: str,
     *,
     source_ids: Sequence[str] | None,
-    kind: str | None,
+    kind: str | Sequence[str] | None,
     limit: int,
 ) -> list[ChildCandidate]:
     if not tsquery_expr:
@@ -228,7 +234,7 @@ def _search_vector_children(
     query_vector: Sequence[float],
     *,
     source_ids: Sequence[str] | None,
-    kind: str | None,
+    kind: str | Sequence[str] | None,
     limit: int,
     embedding_model: str | None = None,
     embedding_dim: int | None = None,
@@ -334,7 +340,7 @@ def hybrid_search(
     query: str,
     *,
     source_ids: list[str] | None = None,
-    kind: str | None = None,
+    kind: str | Sequence[str] | None = None,
     top_k: int = 8,
     candidate_k: int = 20,
     ensure_indexed: bool = False,

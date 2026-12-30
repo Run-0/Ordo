@@ -412,7 +412,8 @@
 .vp-create-title-row { display: flex; align-items: center; gap: 10px; }
 .vp-create-title { margin: 0; font-size: 17px; font-weight: 650; }
 .vp-create-head-actions { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; }
-.vp-kb-switch { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; font-weight: 500; color: var(--text-primary); cursor: pointer; }
+.vp-kb-switch { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; font-weight: 500; color: var(--text-primary); cursor: pointer; user-select: none; }
+.vp-kb-switch.disabled { cursor: not-allowed; opacity: 0.65; }
 .vp-kb-count { font-size: 12px; padding: 2px 8px; border-radius: 999px; background: var(--accent-soft, rgba(245, 158, 11, 0.14)); color: var(--accent-text, #b45309); }
 .vp-kb-count.empty { background: rgba(239, 68, 68, 0.14); color: #dc2626; }
 .vp-create-grid { display: grid; grid-template-columns: minmax(0, 1.55fr) minmax(300px, 1fr); gap: 24px; align-items: start; }
@@ -937,7 +938,7 @@
   align-items: center;
   gap: 6px;
 }
-.vp-direct-entry-row.dirty :deep(.n-input) {
+.vp-direct-entry-row.dirty .n-input {
   --n-border: 1px solid rgba(245, 158, 11, 0.65);
 }
 .vp-direct-undo-mini {
@@ -1463,6 +1464,50 @@
 .vp-adapt-box { padding: 8px 12px; border-radius: 10px; background: rgba(245, 158, 11, 0.12); font-size: 12px; line-height: 1.5; }
 .vp-tryon-preview { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; }
 .vp-tryon-img, .vp-tryon-video { width: 220px; aspect-ratio: 16 / 9; border-radius: 10px; object-fit: cover; background: #0b1120; }
+
+.vp-kb-evidence-strip {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 6px;
+  font-size: 12px;
+}
+.vp-kb-evidence-bar {
+  margin-top: 0;
+  padding: 6px 12px;
+  border-radius: 12px;
+}
+.vp-kb-cite-label {
+  color: var(--text-secondary);
+  font-weight: 500;
+}
+.vp-kb-citation-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 550;
+  color: var(--accent, #2563eb);
+  background: rgba(37, 99, 235, 0.1);
+  border: 1px solid rgba(37, 99, 235, 0.2);
+  max-width: 240px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.vp-kb-grade-pill.weak {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 9px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: #b45309;
+  background: rgba(245, 158, 11, 0.14);
+  border: 1px solid rgba(245, 158, 11, 0.32);
+}
 
 @media (max-width: 1080px) {
   .vp-create-grid, .vp-studio-dual, .vp-settings-grid {

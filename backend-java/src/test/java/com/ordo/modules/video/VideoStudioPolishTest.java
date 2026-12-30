@@ -5,7 +5,9 @@ import com.ordo.common.GlobalExceptionHandler;
 import com.ordo.common.OrdoProperties;
 import com.ordo.gateway.PythonVideoClient;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 import org.mockito.Mockito;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.web.context.request.async.AsyncRequestNotUsableException;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 
@@ -16,8 +18,10 @@ import java.util.Map;
 import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyInt;
@@ -66,6 +70,24 @@ class VideoStudioPolishTest {
         } finally {
             hub.shutdown();
         }
+    }
+
+    @Test
+    void countKnowledgeSourcesIncludesUserAndLegacyKnowledgeButExcludesBuiltinAndPublished() {
+        JdbcTemplate jdbc = Mockito.mock(JdbcTemplate.class);
+        when(jdbc.queryForObject(anyString(), eq(Integer.class), eq(42L))).thenReturn(18);
+        VideoRepository repo = new VideoRepository(jdbc, new ObjectMapper());
+
+        assertEquals(18, repo.countKnowledgeSources(42L));
+
+        ArgumentCaptor<String> sqlCaptor = ArgumentCaptor.forClass(String.class);
+        verify(jdbc).queryForObject(sqlCaptor.capture(), eq(Integer.class), eq(42L));
+        String sql = sqlCaptor.getValue();
+        assertTrue(sql.contains("user_id = ?"));
+        assertTrue(sql.contains("'user'"));
+        assertTrue(sql.contains("'knowledge'"));
+        assertTrue(sql.contains("'published'"));
+        assertFalse(sql.contains("'builtin'"));
     }
 
     @Test

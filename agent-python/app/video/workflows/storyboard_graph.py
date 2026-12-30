@@ -144,12 +144,21 @@ def _run_layer0_facts(state: StoryboardState, rag_retriever: RagRetrieverFn | No
     if state.get("kb_sources") is not None:
         ctx["kbSources"] = state["kb_sources"]
     bundle = provider.build_facts(state.get("topic") or "", ctx)
-    if state.get("knowledge_mode") == "KB" and not bundle.facts:
+    if state.get("knowledge_mode") == "KB" and (not bundle.facts or bundle.evidence_grade == "none"):
+        err_msg = (
+            str(bundle.warnings[0])
+            if bundle.warnings
+            else "当前工作区知识库无可用资料或未命中相关证据，请先上传资料或改选「独立创作」模式。"
+        )
         raise WorkflowError(
-            "当前工作区知识库无可用资料或未命中相关证据，请先上传资料或改选「独立创作」模式。",
+            err_msg,
             status_code=422,
             code="EMPTY_KNOWLEDGE_BASE",
-            details={"warnings": list(bundle.warnings)},
+            details={
+                "evidenceGrade": "none",
+                "warnings": list(bundle.warnings),
+                "missingTerms": list((bundle.meta or {}).get("missingTerms") or []),
+            },
         )
     return bundle.to_dict()
 

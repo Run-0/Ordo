@@ -28,7 +28,7 @@ public class VideoRepository {
 
     public int countKnowledgeSources(long userId) {
         Integer n = jdbcTemplate.queryForObject(
-                "SELECT COUNT(*) FROM sources WHERE user_id = ? AND kind = 'knowledge'",
+                "SELECT COUNT(*) FROM sources WHERE user_id = ? AND kind IN ('user', 'knowledge') AND COALESCE(source_type, '') <> 'published'",
                 Integer.class,
                 userId
         );

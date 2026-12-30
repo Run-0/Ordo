@@ -27,6 +27,7 @@ from app.video.workflows.scene_code_patch import (
     _resolve_effective_visual_mode,
     _resolve_focus_sample_times,
     _resolve_theme_tone,
+    resolve_full_scene_sample_times,
 )
 from app.video.workflows.scene_code_prompts import (
     _fit_scene_messages_to_byte_budget,

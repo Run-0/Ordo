@@ -108,15 +108,39 @@ function verifyToken(req) {
   return a.length === b.length && crypto.timingSafeEqual(a, b);
 }
 
-function assertSafePath(targetPath) {
-  if (!targetPath) return '';
-  const resolved = path.resolve(targetPath);
-  const base = path.resolve(VIDEO_TMP_DIR);
-  const rel = path.relative(base, resolved);
-  if (rel.startsWith('..') || path.isAbsolute(rel)) {
-    throw new Error(`输出路径超出允许的共享临时目录边界: ${VIDEO_TMP_DIR}`);
+function canonicalizeExistingPrefix(p) {
+  const abs = path.resolve(p);
+  const parts = [];
+  let cur = abs;
+  while (true) {
+    try {
+      const real = fs.realpathSync.native ? fs.realpathSync.native(cur) : fs.realpathSync(cur);
+      return parts.length ? path.join(real, ...parts.reverse()) : real;
+    } catch {
+      const parent = path.dirname(cur);
+      if (parent === cur) return abs;
+      parts.push(path.basename(cur));
+      cur = parent;
+    }
   }
-  return resolved;
+}
+
+export function assertSafePath(targetPath, baseDir = VIDEO_TMP_DIR) {
+  if (!targetPath) return '';
+  const resolved = path.resolve(String(targetPath));
+  const base = path.resolve(String(baseDir));
+  const resolvedCanon = canonicalizeExistingPrefix(resolved);
+  const baseCanon = canonicalizeExistingPrefix(base);
+  const isWin = process.platform === 'win32';
+  const rel = path.relative(
+    isWin ? baseCanon.toLowerCase() : baseCanon,
+    isWin ? resolvedCanon.toLowerCase() : resolvedCanon,
+  );
+  if (rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) {
+    console.warn(`[ordo-render-worker-node] WARN: rejected path outside tmp boundary: target=${resolved} (canon=${resolvedCanon}), base=${base} (canon=${baseCanon})`);
+    throw new Error(`输出路径超出允许的共享临时目录边界: ${base}`);
+  }
+  return resolvedCanon;
 }
 
 export function isInfraRenderError(err) {

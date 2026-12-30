@@ -9,6 +9,30 @@
           </span>
         </div>
         <p v-if="s.conceptsMeta.oneLineThesis" class="vp-thesis-line">{{ s.conceptsMeta.oneLineThesis }}</p>
+        <div
+          v-if="s.activeProject?.knowledgeMode === 'KB' && (s.kbCitations.length || s.kbEvidenceGrade === 'weak')"
+          id="video-concepts-kb-bar"
+          class="vp-kb-evidence-strip"
+        >
+          <span
+            v-if="s.kbEvidenceGrade === 'weak'"
+            class="vp-kb-grade-pill weak"
+            :title="s.kbEvidenceWarnings[0] || '知识库仅弱命中相关片段，部分细节将结合通用知识补充'"
+          >
+            知识库仅弱命中 · 部分内容结合通用知识补充
+          </span>
+          <template v-if="s.kbCitations.length">
+            <span class="vp-kb-cite-label">引用自：</span>
+            <span
+              v-for="cite in s.kbCitations"
+              :key="cite.title"
+              class="vp-kb-citation-chip"
+              :title="cite.claims.length ? `${cite.title}：\n${cite.claims.join('；')}` : cite.title"
+            >
+              {{ cite.title }}
+            </span>
+          </template>
+        </div>
       </div>
       <div class="vp-concepts-actions">
         <n-select

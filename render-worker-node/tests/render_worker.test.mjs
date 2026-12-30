@@ -14,7 +14,7 @@ import {
   resolveRenderTmpDir,
   validateHtmlSceneSafety,
 } from '../core/html_runner.mjs';
-import { runIsolatedChild, sweepStaleRenderTempDirs } from '../server.mjs';
+import { assertSafePath, runIsolatedChild, sweepStaleRenderTempDirs } from '../server.mjs';
 
 test('HTML+CSS+SVG engine detection, offline security validator, and legacy Canvas 2D rejection', async () => {
   assert.equal(isHtmlSceneCode('<!doctype html><html><body>hi</body></html>'), true);
@@ -719,4 +719,24 @@ test('Batch 2 P2/P3 guards: infra error classification, POSIX ordo-s sweep, CdpC
   });
   const missingSubIssues = (blankSubRes.qcReport.issues || []).filter((i) => i.code === 'SUBTITLE_MISSING');
   assert.equal(missingSubIssues.length, 0, JSON.stringify(blankSubRes.qcReport.issues));
+});
+
+test('assertSafePath allows nested non-existent tmp paths, normalizes case on win32, and blocks traversal', () => {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'ordo-safe-path-'));
+  try {
+    const nested = path.join(base, 'p_vproj_1', 's_vsc_1_abcd1234', 'attempt_1');
+    const okPath = assertSafePath(nested, base);
+    assert.ok(okPath.endsWith(path.join('p_vproj_1', 's_vsc_1_abcd1234', 'attempt_1')));
+
+    if (process.platform === 'win32' && /^[A-Za-z]:/.test(base)) {
+      const toggledBase = (base[0] === base[0].toLowerCase() ? base[0].toUpperCase() : base[0].toLowerCase()) + base.slice(1);
+      const okCase = assertSafePath(nested, toggledBase);
+      assert.ok(okCase.toLowerCase().startsWith(fs.realpathSync(base).toLowerCase()));
+    }
+
+    const outside = path.resolve(base, '..', 'escape_target');
+    assert.throws(() => assertSafePath(outside, base), /共享临时目录边界/);
+  } finally {
+    fs.rmSync(base, { recursive: true, force: true });
+  }
 });

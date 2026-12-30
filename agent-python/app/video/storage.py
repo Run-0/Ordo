@@ -52,6 +52,6 @@ def get_default_storage() -> LocalVolumeStorage:
 
 def get_video_tmp_dir() -> Path:
     default_tmp = Path(__file__).resolve().parents[3] / ".local" / "video_tmp"
-    tmp_dir = Path(os.environ.get("VIDEO_TMP_DIR") or str(default_tmp))
+    tmp_dir = Path(os.environ.get("VIDEO_TMP_DIR") or str(default_tmp)).resolve()
     tmp_dir.mkdir(parents=True, exist_ok=True)
     return tmp_dir

@@ -16,13 +16,17 @@
             :placeholder="wb.l('从已有文章带入', 'Import from article')"
             @update:value="s.onImportArticle"
           />
-          <label class="vp-kb-switch" for="video-kb-toggle">
+          <div
+            class="vp-kb-switch"
+            :class="{ disabled: s.busy }"
+            @click="onToggleKnowledgeBase"
+          >
             <n-switch id="video-kb-toggle" v-model:value="s.useKnowledgeBase" size="small" :disabled="s.busy" />
             <span>{{ wb.l('关联知识库', 'Use KB') }}</span>
             <span v-if="s.useKnowledgeBase" class="vp-kb-count" :class="{ empty: s.knowledgeSourceCount === 0 }">
               {{ s.knowledgeSourceCount === 0 ? '资料库为空' : `${s.knowledgeSourceCount} 篇` }}
             </span>
-          </label>
+          </div>
         </div>
       </div>
 
@@ -231,8 +235,14 @@
 <script setup>
 import { NButton, NInput, NSelect, NSwitch } from 'naive-ui';
 
-defineProps({
+const props = defineProps({
   wb: { type: Object, required: true },
   s: { type: Object, required: true },
 });
+
+function onToggleKnowledgeBase(event) {
+  if (props.s.busy) return;
+  if (event?.target?.closest?.('.n-switch')) return;
+  props.s.useKnowledgeBase = !props.s.useKnowledgeBase;
+}
 </script>

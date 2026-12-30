@@ -19,6 +19,7 @@ from app.video.workflows.scene_code_patch import (
     _extract_html_code_block,
     _resolve_effective_visual_mode,
     _resolve_theme_tone,
+    decode_html_unicode_escapes,
 )
 from app.video.workflows.scene_code_prompts import (
     _fit_scene_messages_to_byte_budget,
@@ -239,7 +240,7 @@ def generate_scene_code_step(state: dict[str, Any]) -> dict[str, Any]:
         if used_existing and not force_whole and _SR_MARKER_RE.search(cleaned):
             patched, patch_err = _apply_search_replace_blocks(base_code, cleaned)
             if patched is not None:
-                return {"attempt": attempt, "code": patched, "patch_error": "", "force_whole_output": False, "usage_records": usage_records}
+                return {"attempt": attempt, "code": decode_html_unicode_escapes(patched), "patch_error": "", "force_whole_output": False, "usage_records": usage_records}
             return {
                 "attempt": attempt,
                 "code": base_code,
@@ -260,7 +261,7 @@ def generate_scene_code_step(state: dict[str, Any]) -> dict[str, Any]:
                 "feedback": lock_err,
                 "usage_records": usage_records,
             }
-        code = normalize_generated_cue_document(_extract_html_code_block(cleaned))
+        code = decode_html_unicode_escapes(normalize_generated_cue_document(_extract_html_code_block(cleaned)))
         return {"attempt": attempt, "code": code, "patch_error": "", "force_whole_output": force_whole, "usage_records": usage_records}
 
     code = generate_deterministic_cinema_16x9_code(

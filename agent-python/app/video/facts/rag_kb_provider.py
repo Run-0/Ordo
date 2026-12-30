@@ -61,5 +61,9 @@ class RagKbFactProvider:
             facts=tuple(facts),
             warnings=tuple(warnings),
             evidence_grade=grade,
-            meta={"hitCount": len(hits)},
+            meta={
+                "hitCount": len(hits),
+                "missingTerms": list(rag_result.get("missingTerms") or [])[:6],
+                "reason": str(rag_result.get("reason") or ""),
+            },
         )

@@ -74,6 +74,32 @@ export function useVideoStudio(wb) {
     return styles.value.find((s) => s.id === sid)?.name || '';
   });
 
+  const kbEvidenceGrade = computed(() => {
+    if (activeProject.value?.knowledgeMode !== 'KB') return '';
+    return String(activeProject.value?.factBundle?.evidenceGrade || '').trim().toLowerCase();
+  });
+
+  const kbEvidenceWarnings = computed(() => {
+    if (activeProject.value?.knowledgeMode !== 'KB') return [];
+    const list = activeProject.value?.factBundle?.warnings;
+    return Array.isArray(list) ? list.map((w) => String(w || '').trim()).filter(Boolean) : [];
+  });
+
+  const kbCitations = computed(() => {
+    if (activeProject.value?.knowledgeMode !== 'KB') return [];
+    const facts = activeProject.value?.factBundle?.facts;
+    if (!Array.isArray(facts) || !facts.length) return [];
+    const byTitle = new Map();
+    for (const f of facts) {
+      const title = String(f?.citation || '').trim();
+      if (!title) continue;
+      if (!byTitle.has(title)) byTitle.set(title, { title, claims: [] });
+      const claim = String(f?.claim || '').trim();
+      if (claim && byTitle.get(title).claims.length < 3) byTitle.get(title).claims.push(claim);
+    }
+    return Array.from(byTitle.values());
+  });
+
   const kbBlocked = computed(() => useKnowledgeBase.value && knowledgeSourceCount.value === 0);
   const canCreateProject = computed(() => !kbBlocked.value && createForm.topic.trim().length > 0);
   const articleOptions = computed(() =>
@@ -200,7 +226,12 @@ export function useVideoStudio(wb) {
     const isRenderTimeout = /渲染超时|熔断|SLOW_FRAME_PERF|单帧绘制耗时|渲染服务暂时不可用/i.test(msg);
     const isCodeOrPatchFail = /补丁|运行期错误|JS 执行失败|上下文超出|64KB/i.test(msg);
     const isBudgetCap = /每日防刷上限|DAILY_LIMIT_REACHED/i.test(msg);
+    const isKbMiss = /知识库未命中|EMPTY_KNOWLEDGE_BASE|无可用资料或未命中|知识库资料为\s*0/i.test(msg);
 
+    if (isKbMiss) {
+      actions.push({ key: 'switch_to_standalone', label: '改用独立创作并重新规划', primary: true });
+      actions.push({ key: 'goto_sources', label: '去知识库补充资料', primary: false });
+    }
     if (isBudgetCap) actions.push({ key: 'open_ai_settings', label: '去系统设置调整预算', primary: true });
     if (isRenderTimeout && hasCode) {
       actions.push({ key: 'optimize_perf', label: '精简绘制开销', primary: true });
@@ -219,6 +250,27 @@ export function useVideoStudio(wb) {
   });
 
   async function runRecoveryAction(actionKey) {
+    if (actionKey === 'switch_to_standalone') {
+      const prevTopic = activeProject.value?.topic || createForm.topic;
+      const prevRef = activeProject.value?.referenceText || createForm.referenceText;
+      clearErrorState();
+      useKnowledgeBase.value = false;
+      if (!activeProject.value || (concepts.conceptMetaphorsDraft.value.length === 0 && scenes.value.length === 0)) {
+        startNewProject();
+        if (prevTopic) createForm.topic = prevTopic;
+        if (prevRef) createForm.referenceText = prevRef;
+        await concepts.createAndFindConcepts();
+      } else {
+        await concepts.runGenerateConcepts('NONE');
+      }
+      return;
+    }
+    if (actionKey === 'goto_sources') {
+      clearErrorState();
+      if (typeof wb.setPage === 'function') wb.setPage('sources');
+      else if (wb.page && 'value' in wb.page) wb.page.value = 'sources';
+      return;
+    }
     if (actionKey === 'open_ai_settings') wb.openSettings?.('ai');
     else if (actionKey === 'open_settings') settingsDrawerOpen.value = true;
     else if (actionKey === 'optimize_perf') await sceneEditor.runOptimizeScenePerformance();
@@ -425,6 +477,9 @@ export function useVideoStudio(wb) {
     activeVisualBible,
     customStyles,
     activeStyleName,
+    kbEvidenceGrade,
+    kbEvidenceWarnings,
+    kbCitations,
     vlmSelectOptions,
     buildVlmBodyFields,
     errorRecoveryActions,

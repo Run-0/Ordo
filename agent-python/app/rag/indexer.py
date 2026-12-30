@@ -3,6 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 import logging
 import time
+from typing import Sequence
 
 from psycopg import Connection
 
@@ -255,7 +256,7 @@ def ensure_sources_indexed(
     user_id: int,
     *,
     source_ids: list[str] | None = None,
-    kind: str | None = None,
+    kind: str | Sequence[str] | None = None,
     provider: EmbeddingProvider | None = None,
     max_count: int | None = None,
 ) -> list[str]:
@@ -270,9 +271,15 @@ def ensure_sources_indexed(
     if source_ids:
         clauses.append("id = ANY(%s)")
         params.append(list(source_ids))
-    if kind:
-        clauses.append("kind = %s")
-        params.append(kind)
+    if isinstance(kind, str):
+        if kind.strip():
+            clauses.append("kind = %s")
+            params.append(kind.strip())
+    elif kind is not None:
+        kinds = [str(k).strip() for k in kind if str(k).strip()]
+        if kinds:
+            clauses.append("kind = ANY(%s)")
+            params.append(kinds)
 
     effective_limit = max_count if max_count is not None else (5 if is_external_api else None)
     limit_sql = f" LIMIT {int(effective_limit)}" if effective_limit and effective_limit > 0 else ""

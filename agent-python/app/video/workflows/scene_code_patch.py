@@ -5,6 +5,7 @@ from typing import Any
 
 from app.video.workflows.shot_recipes import CONCRETE_VISUAL_MODES
 from app.video.workflows.storyboard_graph import _safe_float
+from app.video.workflows.storyboard_normalize import compute_cinema_sample_times
 
 _THINK_BLOCK_RE = re.compile(r"<think>[\s\S]*?</think>", re.IGNORECASE)
 _SR_MARKER_RE = re.compile(r"<<<<<<<\s*SEARCH\b")
@@ -12,7 +13,73 @@ _SR_BLOCK_RE = re.compile(
     r"<<<<<<<\s*SEARCH\s*\n([\s\S]*?)\n=======\s*\n([\s\S]*?)(?:\n)?>>>>>>>\s*REPLACE",
     re.MULTILINE,
 )
-_INTERVAL_RE = re.compile(r"(\d+(?:\.\d+)?)\s*(?:s|秒)?\s*[-–~至到]\s*(\d+(?:\.\d+)?)\s*(?:s|秒)?", re.IGNORECASE)
+# Require explicit time unit ('s' or '秒') on at least one endpoint so frame indices, font sizes,
+# or math intervals like "帧1-3" or "[0,1]" are never misparsed as seconds.
+_INTERVAL_RE = re.compile(
+    r"(?<![帧第\d])(?:(\d+(?:\.\d+)?)\s*(?:s|秒)\s*[-–~至到]\s*(\d+(?:\.\d+)?)\s*(?:s|秒)?|(\d+(?:\.\d+)?)\s*[-–~至到]\s*(\d+(?:\.\d+)?)\s*(?:s|秒))",
+    re.IGNORECASE,
+)
+_SCRIPT_OR_STYLE_RE = re.compile(r"(<script\b[^>]*>[\s\S]*?</script>|<style\b[^>]*>[\s\S]*?</style>)", re.IGNORECASE)
+_UNICODE_SURROGATE_RE = re.compile(r"\\u([dD][89aAbB][0-9a-fA-F]{2})\\u([dD][c-fC-F][0-9a-fA-F]{2})")
+_UNICODE_BMP_RE = re.compile(r"\\u([0-9a-fA-F]{4})")
+
+
+def decode_html_unicode_escapes(code: str) -> str:
+    """
+    Decodes accidental JSON/JS-style non-ASCII \\uXXXX escapes emitted by LLMs inside HTML markup
+    (e.g., '\\u222b' -> '∫', '\\u5206\\u90e8' -> '分部') while keeping <script>/<style> and ASCII
+    metacharacters (<, >, &, quotes) untouched.
+    """
+    raw = str(code or "")
+    if "\\u" not in raw:
+        return raw
+
+    def _decode_chunk(chunk: str) -> str:
+        if "\\u" not in chunk:
+            return chunk
+
+        def _repl_surrogate(m: re.Match[str]) -> str:
+            hi = int(m.group(1), 16)
+            lo = int(m.group(2), 16)
+            cp = 0x10000 + ((hi - 0xD800) << 10) + (lo - 0xDC00)
+            return chr(cp)
+
+        def _repl_bmp(m: re.Match[str]) -> str:
+            cp = int(m.group(1), 16)
+            # Only decode non-ASCII printable Unicode (>= 0x00A0, excluding lone surrogates)
+            if cp >= 0x00A0 and not (0xD800 <= cp <= 0xDFFF):
+                return chr(cp)
+            return m.group(0)
+
+        out = _UNICODE_SURROGATE_RE.sub(_repl_surrogate, chunk)
+        return _UNICODE_BMP_RE.sub(_repl_bmp, out)
+
+    parts = _SCRIPT_OR_STYLE_RE.split(raw)
+    for idx in range(0, len(parts), 2):
+        parts[idx] = _decode_chunk(parts[idx])
+    return "".join(parts)
+
+
+def resolve_full_scene_sample_times(scene: dict[str, Any]) -> list[float] | None:
+    """
+    Returns full-duration 6-frame timestamps when `scene.sampleTimes` is provided.
+    Auto-heals stale short-window sampleTimes (e.g. only covering the first ~7s of a 20s scene);
+    returns None when `sampleTimes` is unset so the renderer uses its full-duration 12%..92% grid.
+    """
+    raw_list = list(scene.get("sampleTimes") or [])
+    if not raw_list:
+        return None
+    duration = _safe_float(scene.get("durationSec"), 0.0)
+    raw = [round(_safe_float(v, -1.0), 3) for v in raw_list]
+    valid = sorted(v for v in raw if v >= 0.0 and (duration <= 0.2 or v <= duration))
+    if duration > 0.2:
+        if len(valid) >= 4 and max(valid) >= duration * 0.62 and (max(valid) - min(valid)) >= duration * 0.45:
+            return valid[:6]
+        subs = list(scene.get("subtitles") or [])
+        if subs:
+            return compute_cinema_sample_times(subs, duration)
+        return [round(max(0.05, min(duration - 0.05, duration * frac)), 3) for frac in (0.12, 0.28, 0.45, 0.62, 0.78, 0.92)]
+    return valid[:6] if valid else None
 
 
 def _apply_search_replace_blocks(base_code: str, raw_output: str) -> tuple[str | None, str]:
@@ -44,15 +111,17 @@ def _apply_search_replace_blocks(base_code: str, raw_output: str) -> tuple[str |
 
 
 def _resolve_focus_sample_times(scene: dict[str, Any], instruction: str) -> list[float] | None:
-    base_samples = list(scene.get("sampleTimes") or []) or None
+    base_samples = resolve_full_scene_sample_times(scene)
     duration = _safe_float(scene.get("durationSec"), 0.0)
     if duration <= 0.2 or not str(instruction or "").strip():
         return base_samples
 
     intervals: list[tuple[float, float]] = []
     for m in _INTERVAL_RE.finditer(str(instruction)):
-        lo = max(0.05, min(duration - 0.05, _safe_float(m.group(1), 0.0)))
-        hi = max(0.05, min(duration - 0.05, _safe_float(m.group(2), 0.0)))
+        raw_lo = m.group(1) if m.group(1) is not None else m.group(3)
+        raw_hi = m.group(2) if m.group(2) is not None else m.group(4)
+        lo = max(0.05, min(duration - 0.05, _safe_float(raw_lo, 0.0)))
+        hi = max(0.05, min(duration - 0.05, _safe_float(raw_hi, 0.0)))
         if hi <= lo + 0.05:
             continue
         intervals.append((lo, hi))
@@ -94,8 +163,18 @@ def _resolve_focus_sample_times(scene: dict[str, Any], instruction: str) -> list
         c for c in candidates
         if all(c < lo - 0.15 or c > hi + 0.15 for lo, hi in deduped)
     ]
+    # Evenly spread outside anchors across the full scene duration instead of front-loading early frames
+    slots_left = max(0, 6 - len(focus_pts))
+    if slots_left > 0 and len(outside) > slots_left:
+        if slots_left == 1:
+            spread_outside = [outside[-1]]
+        else:
+            step = (len(outside) - 1) / float(slots_left - 1)
+            spread_outside = [outside[round(i * step)] for i in range(slots_left)]
+    else:
+        spread_outside = outside
     selected: list[float] = []
-    for pt in [*focus_pts, *outside, *candidates]:
+    for pt in [*focus_pts, *spread_outside, *outside, *candidates]:
         if len(selected) >= 6:
             break
         if all(abs(pt - existing) >= 0.05 for existing in selected):
