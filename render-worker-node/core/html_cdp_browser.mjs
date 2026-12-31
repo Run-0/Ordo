@@ -132,8 +132,10 @@ function findFreePort() {
   });
 }
 
-async function waitForPageWs(port, timeoutMs = 15000, proc = null, getSpawnErr = null, getStderrTail = null) {
-  const deadline = Date.now() + timeoutMs;
+async function waitForPageWs(port, timeoutMs = 25000, proc = null, getSpawnErr = null, getStderrTail = null) {
+  const startedAt = Date.now();
+  const deadline = startedAt + timeoutMs;
+  let triedNewTarget = false;
   while (Date.now() < deadline) {
     const spawnErr = typeof getSpawnErr === 'function' ? getSpawnErr() : null;
     if (spawnErr) {
@@ -153,11 +155,25 @@ async function waitForPageWs(port, timeoutMs = 15000, proc = null, getSpawnErr =
         const list = await res.json();
         const page = list.find((t) => t.type === 'page' && t.webSocketDebuggerUrl);
         if (page) return page.webSocketDebuggerUrl;
+        if (!triedNewTarget && Date.now() - startedAt > 1500) {
+          triedNewTarget = true;
+          try {
+            const created = await fetch(`http://127.0.0.1:${port}/json/new?about:blank`, {
+              method: 'PUT',
+              signal: typeof AbortSignal.timeout === 'function' ? AbortSignal.timeout(2000) : undefined,
+            });
+            if (created.ok) {
+              const target = await created.json();
+              if (target?.webSocketDebuggerUrl) return target.webSocketDebuggerUrl;
+            }
+          } catch {}
+        }
       }
     } catch {}
     await new Promise((r) => setTimeout(r, 100));
   }
-  throw new Error(`无头浏览器 CDP 端口连接超时 (port=${port})`);
+  const tail = typeof getStderrTail === 'function' ? getStderrTail().trim().slice(-240) : '';
+  throw new Error(`无头浏览器 CDP 端口连接超时 (port=${port})${tail ? `: ${tail}` : ''}`);
 }
 
 export class CdpClient {
@@ -414,43 +430,67 @@ export async function withHeadlessPage(htmlContent, { width, height }, fn) {
       }
     }
 
-    const port = await findFreePort();
-    proc = spawn(
-      browserBin,
-      [
-        ...LEAN_HEADLESS_BROWSER_FLAGS,
-        `--remote-debugging-port=${port}`,
-        `--window-size=${width},${height}`,
-        `--user-data-dir=${profileDir}`,
-        'about:blank',
-      ],
-      {
-        stdio: ['ignore', 'ignore', 'pipe'],
-        windowsHide: true,
-        detached: process.platform !== 'win32',
-        env: {
-          ...process.env,
-          TEMP: browserTmpEnv,
-          TMP: browserTmpEnv,
-          TMPDIR: browserTmpEnv,
-          XDG_CONFIG_HOME: tmpBase,
-          XDG_CACHE_HOME: tmpBase,
-        },
-      },
+    const cdpReadyTimeoutMs = Math.max(
+      5000,
+      Math.min(45000, Number(process.env.RENDER_CDP_READY_TIMEOUT_MS) || 25000),
     );
-    let browserSpawnErr = null;
-    let browserStderrTail = '';
-    proc.on('error', (err) => {
-      browserSpawnErr = err;
-    });
-    if (proc.stderr) {
-      proc.stderr.setEncoding('utf8');
-      proc.stderr.on('data', (chunk) => {
-        browserStderrTail = (browserStderrTail + chunk).slice(-8000);
+    const launchAndWaitCdp = async (attempt) => {
+      const attemptProfile = attempt === 1 ? profileDir : path.join(tmpBase, `p${attempt}`);
+      fs.mkdirSync(attemptProfile, { recursive: true });
+      const port = await findFreePort();
+      const child = spawn(
+        browserBin,
+        [
+          ...LEAN_HEADLESS_BROWSER_FLAGS,
+          '--remote-debugging-address=127.0.0.1',
+          `--remote-debugging-port=${port}`,
+          `--window-size=${width},${height}`,
+          `--user-data-dir=${attemptProfile}`,
+          'about:blank',
+        ],
+        {
+          stdio: ['ignore', 'ignore', 'pipe'],
+          windowsHide: true,
+          detached: process.platform !== 'win32',
+          env: {
+            ...process.env,
+            TEMP: browserTmpEnv,
+            TMP: browserTmpEnv,
+            TMPDIR: browserTmpEnv,
+            XDG_CONFIG_HOME: tmpBase,
+            XDG_CACHE_HOME: tmpBase,
+          },
+        },
+      );
+      let browserSpawnErr = null;
+      let browserStderrTail = '';
+      child.on('error', (err) => {
+        browserSpawnErr = err;
       });
-    }
+      if (child.stderr) {
+        child.stderr.setEncoding('utf8');
+        child.stderr.on('data', (chunk) => {
+          browserStderrTail = (browserStderrTail + chunk).slice(-8000);
+        });
+      }
+      proc = child;
+      return waitForPageWs(port, cdpReadyTimeoutMs, child, () => browserSpawnErr, () => browserStderrTail);
+    };
 
-    const wsUrl = await waitForPageWs(port, 15000, proc, () => browserSpawnErr, () => browserStderrTail);
+    let wsUrl;
+    try {
+      wsUrl = await launchAndWaitCdp(1);
+    } catch (firstErr) {
+      if (!String(firstErr?.message || '').includes('CDP 端口连接超时')) {
+        throw firstErr;
+      }
+      if (proc) {
+        killBrowserTree(proc);
+        await waitForProcessExit(proc, 2000);
+        proc = null;
+      }
+      wsUrl = await launchAndWaitCdp(2);
+    }
     cdp = new CdpClient(wsUrl);
     await cdp.open();
 
