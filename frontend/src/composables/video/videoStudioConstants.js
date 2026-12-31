@@ -25,6 +25,25 @@ export const voicePresetOptions = [
   { label: '云扬 · 播音男声', value: 'zh-CN-YunyangNeural' },
 ];
 
+export const cameraPresetOptions = [
+  { label: '智能电影感（默认）', value: 'auto' },
+  { label: '缓推聚焦', value: 'slow_push' },
+  { label: '缓拉全景', value: 'slow_pull' },
+  { label: '左移视差', value: 'drift_left' },
+  { label: '右移视差', value: 'drift_right' },
+  { label: '虚实拉焦', value: 'focus_pull' },
+  { label: '节拍轻震', value: 'beat_pulse' },
+  { label: '呼吸微晃', value: 'handheld_calm' },
+  { label: '静止锁定', value: 'static' },
+];
+
+export const cueTransitionOptions = [
+  { label: '柔焦溶入（默认）', value: 'blur_dissolve' },
+  { label: '轻滑切入', value: 'soft_slide' },
+  { label: '推镜切入', value: 'zoom_through' },
+  { label: '干脆直切', value: 'cut' },
+];
+
 export const segmentVisualModeOptions = [
   {
     type: 'group',

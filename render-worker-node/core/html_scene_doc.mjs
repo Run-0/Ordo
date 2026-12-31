@@ -9,6 +9,7 @@ import { fileURLToPath } from 'node:url';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const MOTION_RUNTIME_SOURCE = fs.readFileSync(path.join(__dirname, 'motion_runtime.js'), 'utf8');
 const MOTION_VFX_SOURCE = fs.readFileSync(path.join(__dirname, 'motion_vfx_primitives.js'), 'utf8');
+const MOTION_CAMERA_RIG_SOURCE = fs.readFileSync(path.join(__dirname, 'motion_camera_rig.js'), 'utf8');
 
 const VALID_SUBTITLE_STYLES = new Set(['cinematic_serif', 'clean_sans', 'pill', 'none']);
 
@@ -192,6 +193,7 @@ window.__ORDO_DURATION__ = ${Number(duration) || 12};
 window.__ORDO_BEATS__ = ${safeJsonForScript(Array.isArray(beats) ? beats : [])};
 ${MOTION_RUNTIME_SOURCE}
 ${MOTION_VFX_SOURCE}
+${MOTION_CAMERA_RIG_SOURCE}
 </script>`;
 
   const sharedBlock = sharedSrc ? `\n<!-- @ordo-shared-visual-start -->\n${sharedSrc}\n<!-- @ordo-shared-visual-end -->\n` : '';

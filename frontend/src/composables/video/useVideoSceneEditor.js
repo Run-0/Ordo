@@ -42,6 +42,8 @@ export function useVideoSceneEditor(ctx) {
     directFindMatchCount,
     directLayoutDraft,
     directLayoutDirty,
+    directCameraDraft,
+    directCameraDirty,
     hasDirectTweakChanges,
     syncDirectTweakDraftFromScene,
   } = cuesAndQc;
@@ -209,6 +211,15 @@ export function useVideoSceneEditor(ctx) {
           Object.entries(directLayoutDraft.cues).map(([k, v]) => [k, { ...v }]),
         ),
       };
+    }
+    if (directCameraDirty.value) {
+      body.cameraTweaks = directCameraDraft.value
+        .filter((it) => it.cameraPreset !== it.origPreset || it.cueTransition !== it.origTransition)
+        .map((it) => ({
+          cueIndex: it.cueIndex,
+          cameraPreset: it.cameraPreset,
+          cueTransition: it.cueTransition,
+        }));
     }
     clearErrorState();
     busyAction.value = 'direct_tweak';

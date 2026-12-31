@@ -28,6 +28,24 @@ final class VideoCinemaOptions {
             "zh-CN-YunyangNeural"
     );
     static final String DEFAULT_VOICE_ID = "zh-CN-XiaoxiaoNeural";
+    static final Set<String> VALID_CAMERA_PRESETS = Set.of(
+            "auto", "slow_push", "slow_pull", "drift_left", "drift_right",
+            "focus_pull", "beat_pulse", "handheld_calm", "static"
+    );
+    static final Set<String> VALID_CUE_TRANSITIONS = Set.of(
+            "blur_dissolve", "soft_slide", "zoom_through", "cut"
+    );
+    static final Map<String, String> CAMERA_LABELS = Map.of(
+            "auto", "智能电影感",
+            "slow_push", "缓推聚焦",
+            "slow_pull", "缓拉全景",
+            "drift_left", "左移视差",
+            "drift_right", "右移视差",
+            "focus_pull", "虚实拉焦",
+            "beat_pulse", "节拍轻震",
+            "handheld_calm", "呼吸微晃",
+            "static", "静止锁定"
+    );
     private static final Pattern HEX_COLOR_PATTERN = Pattern.compile("#[0-9a-fA-F]{6}\\b");
     private static final List<String> VFX_PRIMITIVE_TOKENS = List.of(
             "mountAtmosphere", "drawSmokeRibbon", "createParticleField", "drawParticles",
@@ -148,5 +166,54 @@ final class VideoCinemaOptions {
         String status = stringVal(project.get("status")).isBlank() ? "STORYBOARD_READY" : stringVal(project.get("status"));
         repository.updateProjectFactsAndStatus(userId, projectId, factBundle, status);
         return anchor;
+    }
+
+    static String normalizeCameraPreset(Object raw) {
+        String clean = stringVal(raw).trim().toLowerCase();
+        return VALID_CAMERA_PRESETS.contains(clean) ? clean : "auto";
+    }
+
+    static String normalizeCueTransition(Object raw) {
+        String clean = stringVal(raw).trim().toLowerCase();
+        return VALID_CUE_TRANSITIONS.contains(clean) ? clean : "blur_dissolve";
+    }
+
+    record CameraTweakResult(boolean changed, List<Map<String, Object>> subtitles, String summary) {}
+
+    @SuppressWarnings("unchecked")
+    static CameraTweakResult applyCameraTweaksToSubtitles(Object rawSubtitles, Object rawCameraTweaks) {
+        if (!(rawSubtitles instanceof List<?> subList) || subList.isEmpty() || !(rawCameraTweaks instanceof List<?> tweakList) || tweakList.isEmpty()) {
+            return new CameraTweakResult(false, List.of(), "");
+        }
+        List<Map<String, Object>> nextSubs = new ArrayList<>();
+        for (Object item : subList) {
+            if (item instanceof Map<?, ?> m) {
+                nextSubs.add(new LinkedHashMap<>((Map<String, Object>) m));
+            }
+        }
+        if (nextSubs.isEmpty()) {
+            return new CameraTweakResult(false, List.of(), "");
+        }
+        boolean changed = false;
+        List<String> desc = new ArrayList<>();
+        for (Object tObj : tweakList) {
+            if (!(tObj instanceof Map<?, ?> tm)) continue;
+            int idx = tm.get("cueIndex") instanceof Number n ? n.intValue() : -1;
+            if (idx < 0 || idx >= nextSubs.size()) continue;
+            Map<String, Object> cue = nextSubs.get(idx);
+            String oldPreset = normalizeCameraPreset(cue.get("cameraPreset"));
+            String oldTrans = normalizeCueTransition(cue.get("cueTransition"));
+            String nextPreset = tm.containsKey("cameraPreset") ? normalizeCameraPreset(tm.get("cameraPreset")) : oldPreset;
+            String nextTrans = tm.containsKey("cueTransition") ? normalizeCueTransition(tm.get("cueTransition")) : oldTrans;
+            if (!nextPreset.equals(oldPreset) || !nextTrans.equals(oldTrans)) {
+                cue.put("cameraPreset", nextPreset);
+                cue.put("cueTransition", nextTrans);
+                changed = true;
+                if (desc.size() < 3) {
+                    desc.add("第" + (idx + 1) + "句运镜:" + CAMERA_LABELS.getOrDefault(nextPreset, nextPreset));
+                }
+            }
+        }
+        return new CameraTweakResult(changed, nextSubs, String.join("、", desc));
     }
 }

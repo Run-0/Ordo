@@ -9,7 +9,7 @@
   },
   "scripts": {
     "start": "node server.mjs",
-    "test": "node --test tests/render_worker.test.mjs"
+    "test": "node --test tests/*.test.mjs"
   },
   "dependencies": {},
   "devDependencies": {

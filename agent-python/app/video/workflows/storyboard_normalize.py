@@ -243,6 +243,15 @@ def _normalize_cinema_segments(
                 draw_mode = raw_draw if raw_draw in VALID_DRAW_MODES else "concrete_action"
                 raw_mode = str(s.get("mode") or ("center_blank" if draw_mode == "blank" else "bottom")).strip().lower()
                 mode = "center_blank" if raw_mode == "center_blank" else "bottom"
+                raw_cam_preset = str(s.get("cameraPreset") or "auto").strip().lower()
+                cam_preset = raw_cam_preset if raw_cam_preset in (
+                    "auto", "slow_push", "slow_pull", "drift_left", "drift_right",
+                    "focus_pull", "beat_pulse", "handheld_calm", "static",
+                ) else "auto"
+                raw_cue_trans = str(s.get("cueTransition") or "blur_dissolve").strip().lower()
+                cue_trans = raw_cue_trans if raw_cue_trans in (
+                    "blur_dissolve", "soft_slide", "zoom_through", "cut",
+                ) else "blur_dissolve"
                 subs.append(
                     {
                         "index": len(subs) + 1,
@@ -254,6 +263,8 @@ def _normalize_cinema_segments(
                         "subject": str(s.get("subject") or "")[:64],
                         "verb": str(s.get("verb") or "")[:120],
                         "camera": str(s.get("camera") or "稳态推进")[:64],
+                        "cameraPreset": cam_preset,
+                        "cueTransition": cue_trans,
                         "sfxHint": str(s.get("sfxHint") or "click")[:40],
                     }
                 )

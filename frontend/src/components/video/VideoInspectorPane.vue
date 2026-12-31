@@ -23,7 +23,7 @@
           :class="{ active: s.inspectorTab === 'direct' }"
           @click="s.inspectorTab = 'direct'"
         >
-          文字与布局
+          文字与运镜
           <span v-if="s.directTweakChangeCount > 0" class="vp-tab-count">{{ s.directTweakChangeCount }}</span>
         </button>
         <button
@@ -249,6 +249,14 @@
             :disabled="s.busy"
             :placeholder="s.commonInstructionPlaceholder"
           />
+
+          <div
+            v-if="s.activeScene?.sceneOrder === 1 && !s.selectedVlmKey"
+            class="vp-tweak-hint"
+            style="font-size:11.5px;line-height:1.45;padding:4px 2px;"
+          >
+            提示：首段建议在右上角「设置」中开启一次「看图审片模型」精修细节，后续段落会自动继承首段锚点，最省额度。
+          </div>
 
           <div class="vp-scene-edit-actions">
             <n-button

@@ -91,6 +91,65 @@
         </div>
       </div>
 
+      <!-- 2.5 分句运镜与切幕（物理弹簧解耦层，零模型重渲不改 HTML） -->
+      <div v-if="s.directCameraDraft.length" class="vp-direct-card">
+        <div class="vp-direct-card-head">
+          <strong>分句运镜与切幕</strong>
+          <n-button
+            v-if="s.hasAnyCustomCamera"
+            text
+            size="tiny"
+            type="primary"
+            :disabled="s.busy"
+            @click="s.resetDirectCameraDraft"
+          >
+            恢复智能默认
+          </n-button>
+          <span v-else class="vp-tweak-hint">零模型解耦 · 不改画面代码</span>
+        </div>
+
+        <div class="vp-direct-groups">
+          <div
+            v-for="item in s.directCameraDraft"
+            :key="item.cueIndex"
+            class="vp-direct-group"
+            :class="{ playing: s.activePlayingCueIndex === item.cueIndex }"
+          >
+            <div class="vp-direct-group-head">
+              <span class="vp-direct-group-title" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:175px;">
+                第 {{ item.cueIndex + 1 }} 句 · {{ item.text || '空档' }}
+              </span>
+              <button
+                type="button"
+                class="vp-cue-time-btn"
+                :title="'跳转到 ' + Number(item.sub?.startSec || 0).toFixed(1) + 's 核对'"
+                @click="s.seekToCue(item.sub)"
+              >
+                ▶ {{ s.formatCueRange(item.sub) }}
+              </button>
+            </div>
+            <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;">
+              <n-select
+                :value="item.cameraPreset"
+                size="tiny"
+                :options="s.cameraPresetOptions"
+                :disabled="s.busy"
+                aria-label="运镜预设"
+                @update:value="(v) => s.updateDirectCameraField(item.cueIndex, 'cameraPreset', v)"
+              />
+              <n-select
+                :value="item.cueTransition"
+                size="tiny"
+                :options="s.cueTransitionOptions"
+                :disabled="s.busy"
+                aria-label="切幕过渡"
+                @update:value="(v) => s.updateDirectCameraField(item.cueIndex, 'cueTransition', v)"
+              />
+            </div>
+          </div>
+        </div>
+      </div>
+
       <!-- 3. 布局微调（3 项无代码滑块） -->
       <div class="vp-direct-card">
         <div class="vp-direct-card-head">

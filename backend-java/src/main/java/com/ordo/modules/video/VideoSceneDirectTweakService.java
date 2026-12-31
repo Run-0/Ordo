@@ -90,8 +90,9 @@ final class VideoSceneDirectTweakService {
         Map<String, Object> layoutTweaks = body != null && body.get("layoutTweaks") instanceof Map<?, ?> m
                 ? (Map<String, Object>) m
                 : null;
-        if (textEdits.isEmpty() && layoutTweaks == null) {
-            throw ApiException.badRequest("请先修改至少一处画面文字或调整布局参数。");
+        Object rawCameraTweaks = body != null ? body.get("cameraTweaks") : null;
+        if (textEdits.isEmpty() && layoutTweaks == null && rawCameraTweaks == null) {
+            throw ApiException.badRequest("请先修改至少一处画面文字、布局或分句运镜参数。");
         }
 
         List<String> summaryParts = new ArrayList<>();
@@ -150,8 +151,15 @@ final class VideoSceneDirectTweakService {
             }
         }
 
-        if (patched.equals(existingCode) || (totalReplacements == 0 && !layoutChanged)) {
-            throw ApiException.badRequest("未在当前画面中找到可替换的文字，且布局参数未发生变化。");
+        VideoCinemaOptions.CameraTweakResult camRes = VideoCinemaOptions.applyCameraTweaksToSubtitles(
+                scene.get("subtitles"), rawCameraTweaks
+        );
+        if (camRes.changed() && !camRes.summary().isBlank()) {
+            summaryParts.add(camRes.summary());
+        }
+        boolean codeChanged = !patched.equals(existingCode) && (totalReplacements > 0 || layoutChanged);
+        if (!codeChanged && !camRes.changed()) {
+            throw ApiException.badRequest("未检测到有效的文字、布局或运镜修改。");
         }
         if (patched.length() > MAX_CODE_CHARS) {
             throw ApiException.badRequest("修改后的画面代码超过 64KB 安全上限，请缩短替换文字。");
@@ -168,6 +176,9 @@ final class VideoSceneDirectTweakService {
                 userId, projectId, project, scene, aspectRatio, style, previewFps
         );
         pPayload.put("code", patched);
+        if (camRes.changed()) {
+            pPayload.put("subtitles", camRes.subtitles());
+        }
         pPayload.put("versioned", true);
 
         Map<String, Object> prevRes;
@@ -177,7 +188,12 @@ final class VideoSceneDirectTweakService {
             throw new ApiException(ex.getStatus(), ex.getMessage(), ex.getCode());
         }
 
-        List<Map<String, Object>> nextHistory = prependHistorySnapshot(scene, existingCode);
+        List<Map<String, Object>> nextHistory = codeChanged
+                ? prependHistorySnapshot(scene, existingCode)
+                : (scene.get("codeHistory") instanceof List<?> oldH ? (List<Map<String, Object>>) oldH : List.of());
+        if (camRes.changed()) {
+            repository.updateSceneSubtitles(userId, sceneId, camRes.subtitles());
+        }
         Map<String, Object> freshQc = new LinkedHashMap<>(
                 prevRes.get("qcReport") instanceof Map<?, ?> m ? (Map<String, Object>) m : Map.of()
         );

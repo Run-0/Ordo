@@ -392,11 +392,13 @@
       el.style.setProperty('display', 'none', 'important');
       el.style.setProperty('visibility', 'hidden', 'important');
       el.style.opacity = '0';
+      if (el.dataset?.ordoRigFilter === '1') { el.style.filter = ''; el.dataset.ordoRigFilter = '0'; }
       el.setAttribute('aria-hidden', 'true');
     } else {
       el.style.removeProperty('display');
       el.style.visibility = 'visible';
       el.style.opacity = clamp01(envOpacity).toFixed(3);
+      if (el.dataset?.ordoRigTransform === '1') { el.style.transform = ''; el.dataset.ordoRigTransform = '0'; }
       el.removeAttribute('aria-hidden');
     }
   }
@@ -434,13 +436,7 @@
             }
           }
           const localT = clamp(safeT - activeWin.winStart, 0, activeWin.cueDur);
-          const fadeSec = Math.min(0.12, activeWin.cueDur * 0.1);
-          const fadeIn = activeWin.isFirst || fadeSec <= 0.01 ? 1 : lerp(0.18, 1, easeOutCubic(seg(localT, 0, fadeSec)));
-          const fadeOut = activeWin.isLast || fadeSec <= 0.01 ? 1 : lerp(1, 0.18, easeInQuad(seg(localT, Math.max(fadeSec, activeWin.cueDur - fadeSec), activeWin.cueDur)));
-          const envOpacity = clamp01(Math.min(fadeIn, fadeOut));
-          for (let i = 0; i < activeEls.length; i++) {
-            _setCueContainerState(activeEls[i], true, envOpacity);
-          }
+          for (let i = 0; i < activeEls.length; i++) _setCueContainerState(activeEls[i], true, 1);
           const primaryEl = activeEls.find((el) => el.tagName === 'SECTION') || activeEls[0] || null;
           const entry = _cueRegistry.get(activeWin.index);
           if (entry && typeof entry.render === 'function') {
@@ -452,6 +448,9 @@
               cueStart: activeWin.winStart,
               cueEnd: activeWin.winEnd,
             });
+          }
+          if (typeof window.__ORDO_APPLY_CUE_RIG__ === 'function') {
+            window.__ORDO_APPLY_CUE_RIG__(activeEls, activeWin, localT, safeT, dur, baseCtx);
           }
         }
         updateHostSubtitle(safeT, dur);

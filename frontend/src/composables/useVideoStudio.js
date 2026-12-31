@@ -2,6 +2,8 @@ import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue';
 import {
   aspectRatioOptions,
   audioModeOptions,
+  cameraPresetOptions,
+  cueTransitionOptions,
   extractStartSecFromInstruction,
   formatCueRange,
   formatCueTag,
@@ -485,6 +487,8 @@ export function useVideoStudio(wb) {
     subtitleStyleOptions,
     audioModeOptions,
     voicePresetOptions,
+    cameraPresetOptions,
+    cueTransitionOptions,
     segmentVisualModeOptions,
     visualModeOptions,
     targetDurationOptions,

@@ -55,6 +55,7 @@ export function useVideoSceneCuesAndQc(ctx) {
     global: { scale: 1, offsetX: 0, offsetY: 0 },
     cues: {},
   });
+  const directCameraDraft = ref([]);
 
   const activePreviewSnapshot = computed(() => {
     const idx = previewingHistoryIndex.value;
@@ -162,10 +163,21 @@ export function useVideoSceneCuesAndQc(ctx) {
     return f.length > 0 && f !== directReplaceText.value && directFindMatchCount.value > 0;
   });
 
+  const directCameraDirtyCount = computed(() =>
+    directCameraDraft.value.filter(
+      (it) => it.cameraPreset !== it.origPreset || it.cueTransition !== it.origTransition,
+    ).length,
+  );
+  const directCameraDirty = computed(() => directCameraDirtyCount.value > 0);
+  const hasAnyCustomCamera = computed(() =>
+    directCameraDraft.value.some((it) => it.cameraPreset !== 'auto' || it.cueTransition !== 'blur_dissolve'),
+  );
+
   const directTweakChangeCount = computed(() => (
     directEditedTextCount.value
     + (hasDirectFindReplaceReady.value ? 1 : 0)
     + (directLayoutDirty.value ? 1 : 0)
+    + directCameraDirtyCount.value
   ));
 
   const hasDirectTweakChanges = computed(() => directTweakChangeCount.value > 0);
@@ -203,6 +215,33 @@ export function useVideoSceneCuesAndQc(ctx) {
       directLayoutDraft.cues[k] = cloneLayoutValues(v);
     });
     directInitialLayoutJson.value = serializeLayoutSpec(directLayoutDraft);
+    const subs = Array.isArray(sc?.subtitles) ? sc.subtitles : [];
+    directCameraDraft.value = subs.map((sub, idx) => {
+      const preset = String(sub?.cameraPreset || 'auto').trim().toLowerCase() || 'auto';
+      const trans = String(sub?.cueTransition || 'blur_dissolve').trim().toLowerCase() || 'blur_dissolve';
+      return {
+        cueIndex: idx,
+        sub,
+        text: String(sub?.text || '').trim(),
+        cameraPreset: preset,
+        cueTransition: trans,
+        origPreset: preset,
+        origTransition: trans,
+      };
+    });
+  }
+
+  function updateDirectCameraField(cueIndex, field, value) {
+    const item = directCameraDraft.value[cueIndex];
+    if (!item) return;
+    item[field] = value;
+  }
+
+  function resetDirectCameraDraft() {
+    directCameraDraft.value.forEach((item) => {
+      item.cameraPreset = 'auto';
+      item.cueTransition = 'blur_dissolve';
+    });
   }
 
   function updateDirectLayoutField(field, value) {
@@ -462,10 +501,15 @@ export function useVideoSceneCuesAndQc(ctx) {
     directActiveLayout,
     hasAnyLayoutTweak,
     directLayoutDirty,
+    directCameraDraft,
+    directCameraDirty,
+    hasAnyCustomCamera,
     directTweakChangeCount,
     hasDirectTweakChanges,
     syncDirectTweakDraftFromScene,
     updateDirectLayoutField,
+    updateDirectCameraField,
+    resetDirectCameraDraft,
     resetDirectLayoutCurrentScope,
     resetDirectTweakDraft,
     selectedCueItems,
