@@ -6,22 +6,10 @@
  * subtitle rendering, and SFX registration for HTML + CSS + SVG scenes.
  */
 (function () {
-  function clamp(v, lo, hi) {
-    return v < lo ? lo : v > hi ? hi : v;
-  }
-
-  function clamp01(v) {
-    return clamp(v, 0, 1);
-  }
-
-  function lerp(a, b, p) {
-    return a + (b - a) * p;
-  }
-
-  function invLerp(a, b, v) {
-    if (b === a) return 0;
-    return clamp01((v - a) / (b - a));
-  }
+  function clamp(v, lo, hi) { return v < lo ? lo : v > hi ? hi : v; }
+  function clamp01(v) { return clamp(v, 0, 1); }
+  function lerp(a, b, p) { return a + (b - a) * p; }
+  function invLerp(a, b, v) { return b === a ? 0 : clamp01((v - a) / (b - a)); }
 
   function remap(v, inMin, inMax, outMin, outMax) {
     return lerp(outMin, outMax, invLerp(inMin, inMax, v));
@@ -177,6 +165,7 @@
     root.setProperty('--sub-bg', isLight ? 'rgba(28,25,23,0.86)' : 'rgba(4,8,18,0.88)');
     root.setProperty('--sub-ink', '#F8FAFC');
     root.setProperty('--font-sans', fontSans);
+    root.setProperty('--font-serif', fontSerif);
     root.setProperty('--font-display', fontDisplay);
     root.setProperty('--font-mono', '"JetBrains Mono","Cascadia Code","Consolas","Noto Sans SC",monospace');
     return { isLight, bgStops, accent, ink, muted, dim, surface, border, grid, radius, fontDisplay, ok, warn, danger };
@@ -257,12 +246,14 @@
     if (!active) {
       active = time >= safeDur ? cues[cues.length - 1] : cues[0];
     }
+    if (typeof window.__ORDO_RENDER_SUBTITLE__ === 'function') {
+      window.__ORDO_RENDER_SUBTITLE__(zone, pill, active, time, safeDur);
+      return;
+    }
     zone.style.display = 'flex';
     pill.textContent = active.text;
     const fadeIn = easeOutCubic(seg(time, active.effStart, active.effStart + 0.16));
-    const fadeOut = active.isLast
-      ? 1 - easeInQuad(seg(time, Math.max(active.effStart + 0.3, safeDur - 0.18), safeDur))
-      : 1;
+    const fadeOut = active.isLast ? 1 - easeInQuad(seg(time, Math.max(active.effStart + 0.3, safeDur - 0.18), safeDur)) : 1;
     pill.style.opacity = String(clamp01(0.25 + 0.75 * Math.min(fadeIn, Math.max(0.2, fadeOut))).toFixed(3));
   }
 

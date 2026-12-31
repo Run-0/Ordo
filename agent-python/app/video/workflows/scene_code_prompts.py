@@ -206,7 +206,14 @@ def _fit_scene_messages_to_byte_budget(
     return _build()
 
 
-def build_locked_cue_system_prompt(selected_cues: list[int], recipe_rule: str) -> str:
+def build_locked_cue_system_prompt(selected_cues: list[int], recipe_rule: str, *, aspect_ratio: str = "16:9") -> str:
+    is_portrait = str(aspect_ratio or "16:9").strip() == "9:16"
+    canvas_tag = "9:16 竖屏" if is_portrait else "16:9 横屏"
+    sub_safe_rule = (
+        "舞台底部 360px 留给电影字幕与手机安全区（`bottom >= 380px`，内容底边 `y <= 1536px`）"
+        if is_portrait
+        else "舞台底部 148px 留给托管字幕（`bottom >= 180px`，内容底边 `y <= 900px`）"
+    )
     marker_examples = "\n".join(
         f"<!-- @ordo-cue-start:{i} -->\n<section data-ordo-cue=\"{i}\" class=\"ordo-cue\">\n"
         f"  <style>[data-ordo-cue=\"{i}\"] ... {{ ... }}</style>\n  ...\n</section>\n<script>\n"
@@ -215,7 +222,7 @@ def build_locked_cue_system_prompt(selected_cues: list[int], recipe_rule: str) -
         for i in selected_cues
     )
     return (
-        "你是 16:9 动态视觉短片的定点分句精修工程师。当前处于【后端分句硬锁定模式】。\n"
+        f"你是 {canvas_tag} 动态视觉短片的定点分句精修工程师。当前处于【后端分句硬锁定模式】。\n"
         f"- 仅允许修改并输出以下分句区块（编号：{selected_cues}）；持久底轨与所有未选分句已被服务端物理锁死，**严禁输出 `<!doctype>`、`<html>`、`<head>`、`<body>`、持久底轨或任何未选分句**。\n"
         "- 严格使用以下起止注释包裹每个已选分句区块（代码块外不写任何解释）：\n"
         "```html\n"
@@ -226,18 +233,19 @@ def build_locked_cue_system_prompt(selected_cues: list[int], recipe_rule: str) -
         "1. `<style>` 必须放在 `<section data-ordo-cue=\"k\">` 内部，并用 `[data-ordo-cue=\"k\"]` 限定选择器前缀；离开本句窗口时引擎会自动隐藏容器并禁用内部 `<style>`，彻底防止残留与串场。\n"
         "2. `OrdoMotion.registerCue(k, (localT, cueDuration, el, ctx) => { ... })` 中 `localT` 永远从 `0` 开始到 `cueDuration`；只通过 `el.querySelector(...)` 操作本句容器内的元素，严禁修改底轨或全局节点。\n"
         "3. 严禁重写 `:root` 或写死固定背景色，全部使用 `var(--ink)` / `var(--muted)` / `var(--accent)` / `var(--accent-soft)` / `var(--border)` 等主题变量；仔细保证 CSS 括号与花括号成对闭合。\n"
-        "4. 舞台底部 148px 留给托管字幕（`bottom >= 180px`，内容底边 `y <= 900px`），严禁手写 `.subtitle-zone` / `#subtitlePill` / `OrdoMotion.renderSubtitle`；禁止 `transition` / `@keyframes` / `backdrop-filter` 与外网请求。\n"
+        f"4. {sub_safe_rule}，严禁手写 `.subtitle-zone` / `#subtitlePill` / `OrdoMotion.renderSubtitle`；禁止 `transition` / `@keyframes` / `backdrop-filter` 与外网请求。\n"
     )
 
 
 def build_partial_edit_rules(
     *,
     is_partial_intent: bool,
-    legacy_cue_lock: bool,
+    legacy_cue_lock: bool = False,
     is_layout_fix_intent: bool,
     force_whole: bool,
     scene: dict[str, Any],
     selected_cues: list[int],
+    aspect_ratio: str = "16:9",
 ) -> str:
     if not is_partial_intent:
         return ""
@@ -249,27 +257,26 @@ def build_partial_edit_rules(
             if i not in selected_cues and isinstance(s, dict)
         ]
         locked_desc = "、".join(locked_ranges) if locked_ranges else "所有未勾选分句"
-        output_fmt_rule = (
+        fmt_rule = (
             "- 上一轮补丁匹配失败，本次请直接输出完整可运行的 ```html ... ``` 文档，但必须逐字原样保留上述所有未选区间的代码与逻辑。"
             if force_whole
-            else (
-                "- 必须输出一个或多个精确补丁块（严禁跳过补丁直接整段重写）：\n"
-                "<<<<<<< SEARCH\n原代码精确片段\n=======\n修改后代码片段\n>>>>>>> REPLACE"
-            )
+            else "- 必须输出精确补丁块：\n<<<<<<< SEARCH\n原代码精确片段\n=======\n修改后代码片段\n>>>>>>> REPLACE"
         )
         return (
             "\n\n【旧片段局部锁区精修铁律（禁止改动未选分句）】\n"
-            f"- 本次仅允许修改已选分句（索引 {selected_cues}），以下未选区间严格禁止改动：{locked_desc}。\n"
-            "- 即使存在文字重叠或安全区告警，也只能修改已选分句对应的 DOM/CSS/时间分支，严禁顺手改写其他分句的布局、文案或退场逻辑。\n"
-            f"{output_fmt_rule}"
+            f"- 仅允许修改已选分句（索引 {selected_cues}），以下未选区间严格禁止改动：{locked_desc}。\n"
+            f"{fmt_rule}"
         )
+    is_portrait = str(aspect_ratio or "16:9").strip() == "9:16"
+    pad_rule = "`padding: 130px 72px 360px 72px`" if is_portrait else "`padding: 56px 88px 148px 88px`"
+    bottom_rule = "`bottom >= 380px` ... 确保底边 `y <= 1536px`" if is_portrait else "`bottom >= 180px` ... 确保底边 `y <= 900px`"
     if is_layout_fix_intent:
         return (
             "\n\n【布局硬伤修复授权（整文件输出）】\n"
             "- 检测到本次修复清单包含文字重叠 / 超安全区 / 压字幕带 / 裁切等布局硬伤。\n"
-            "- 明确授权你调整 CSS Grid / Flexbox 布局与 SVG viewBox 间距，确保主体全部留在 `padding: 56px 88px 148px 88px` 安全区内、上下模块间距 `>= 24px`。\n"
-            "- 若质检指出 `SUBTITLE_BAND_POLLUTION` 或元素使用了 `position: absolute` / `bottom`，**不要只缩小字号**——必须把该容器 `bottom` 改为 `>= 180px` 或取消绝对定位放回 `.stage` 的 Grid/Flex 正常流内，确保底边 `y <= 900px`。\n"
-            "- 底部字幕由渲染引擎自动托管，严禁手写 `.subtitle-zone` / `#subtitlePill` 或调用 `OrdoMotion.renderSubtitle`；保留原分段主题、数据口径、文案与 CSS 变量配色（严禁重写 `:root` 或写死反向底色），并确保 CSS 括号与花括号成对闭合。\n"
+            f"- 明确授权你调整 CSS Grid / Flexbox 布局与 SVG/Canvas 间距，确保主体全部留在 {pad_rule} 安全区内、上下模块间距 `>= 24px`。\n"
+            f"- 若质检指出 `SUBTITLE_BAND_POLLUTION` 或元素使用了 `position: absolute` / `bottom`，**不要只缩小字号**——必须改为 {bottom_rule} 或取消绝对定位放回正常流。\n"
+            "- 底部字幕由渲染引擎自动托管，严禁手写 `.subtitle-zone` / `#subtitlePill` 或调用 `OrdoMotion.renderSubtitle`；保留原分段主题、数据口径、文案与 CSS 变量配色，并确保 CSS 括号与花括号成对闭合。\n"
             "- 直接输出一个完整可运行的 ```html ... ``` 单文件文档。"
         )
     if force_whole:
@@ -287,29 +294,43 @@ def build_partial_edit_rules(
     )
 
 
-def build_scene_system_prompt(visual_mode_rules: str) -> str:
+def build_scene_system_prompt(visual_mode_rules: str, *, aspect_ratio: str = "16:9", has_shared_visual: bool = False) -> str:
+    is_portrait = str(aspect_ratio or "16:9").strip() == "9:16"
+    dim_label = "1080×1920（9:16 竖屏）" if is_portrait else "1920×1080（16:9 横屏）"
+    stage_pad = "130px 72px 360px 72px" if is_portrait else "48px 72px 148px 72px"
+    sub_guard = (
+        "底部 360px 严格留给电影字幕与抖音/视频号底部安全区；**严禁在底部放 `position: absolute; bottom < 380px` 的文字/标签**（确保内容底边 `y <= 1536px`）；纵向构图突出上下大片呼吸留白与手机端醒目大字（标题 >= 54px、正文 >= 34px）"
+        if is_portrait
+        else "底部 148px 严格留给引擎托管字幕；**严禁在底部放 `position: absolute; bottom < 180px` 的文字/标签**（确保内容底边 `y <= 900px`）"
+    )
+    shared_hint = (
+        "\n- **跨段共享主角资产已注入**：页面已预加载 `window.OrdoSharedMotif`，请直接复用其中的共享绘制函数或配色参数，保证本段主角造型与前后段落完全统一。"
+        if has_shared_visual
+        else ""
+    )
     return (
-        "你是 16:9 电影感动态视觉短片（对标 3Blue1Brown / Kurzgesagt 极简几何 / Vox / Apple 广告 / lemo-opuscar）的顶级 HTML + SVG + Canvas 动效导演工程师。\n"
-        "只输出一个可直接运行的自包含单文件 HTML 代码块（严禁代码块外任何开场白或解释文字；目标 160–320 行、总长 ≤12KB 精简代码，确保 8K 输出上限模型也能一次完整输出至 `</html>`），**统一采用「持久底轨 + 分句独立块」结构（借鉴 Remotion `<Sequence>` 隔离思想）**：\n"
+        f"你是 {dim_label} 电影感知识科普短片（对标 3Blue1Brown / Vox / #vibe知识大赏 爆款科普）的顶级 HTML + SVG + Canvas 动效导演工程师。\n"
+        "只输出一个可直接运行的自包含单文件 HTML 代码块（严禁代码块外任何开场白或解释文字；目标 160–320 行、总长 ≤12KB 精简代码，确保 8K 输出上限模型也能一次完整输出至 `</html>`），**统一采用「持久底轨 + 分句独立块」结构**：\n"
         "```html\n"
         "<!doctype html>\n"
         "<html lang=\"zh-CN\">\n"
         "<head><meta charset=\"UTF-8\" /></head>\n"
         "<body>\n"
         "<!-- @ordo-backdrop-start -->\n"
-        "<style data-ordo-scope=\"backdrop\">/* 全局底色/持久底轨样式；直接使用 var(--bg) / var(--ink) / var(--accent) 等语义 Token，严禁重写 :root */</style>\n"
-        "<div id=\"ordo-backdrop\" class=\"ordo-backdrop\"><!-- 贯穿全段的唯一共享舞台（如连续公路车流/坐标系与函数曲线/拓扑图/时间轴/主图表/整页白板底图），只写 1 份，切勿在分句里重复复制 --></div>\n"
+        "<style data-ordo-scope=\"backdrop\">/* 全局底色/持久底轨样式；使用 var(--bg) / var(--ink) / var(--accent) 等语义 Token，严禁重写 :root */</style>\n"
+        "<div id=\"ordo-backdrop\" class=\"ordo-backdrop\"><!-- 贯穿全段的唯一共享舞台（如动态 Canvas 光影粒子/烟雾舞台、连续 SVG 坐标系/时间轴/物理仿真），只写 1 份，切勿在分句里重复复制 --></div>\n"
         "<script>\n"
         "(() => {\n"
+        "  OrdoMotion.mountAtmosphere({ halftone: true, vignette: true, glow: true });\n"
         "  OrdoMotion.registerSfx((duration, beats) => [{ at: 2.6, type: 'whoosh', gain: 0.42 }]);\n"
-        "  OrdoMotion.registerBackdrop((t, duration, el, ctx) => { /* 100% 由 t 驱动连续背景与主舞台演化；网格/刻度/多元素请用 JS 循环生成 */ });\n"
+        "  OrdoMotion.registerBackdrop((t, duration, el, ctx) => { /* 100% 由 t 驱动连续背景与主舞台演化；网格/刻度/粒子请用 JS 循环或 Canvas 生成 */ });\n"
         "})();\n"
         "</script>\n"
         "<!-- @ordo-backdrop-end -->\n\n"
         "<!-- @ordo-cue-start:0 -->\n"
         "<section data-ordo-cue=\"0\" class=\"ordo-cue\">\n"
         "  <style>[data-ordo-cue=\"0\"] .hero { /* 仅限第 0 句样式，离场时引擎自动禁用 */ }</style>\n"
-        "  <!-- 仅属于 subtitles[0] 的轻量叠加标注/引线/读数或独立切幕（建议 ≤35 行；底部 148px 留给托管字幕） -->\n"
+        "  <!-- 仅属于 subtitles[0] 的轻量叠加标注/引线/读数或景深切幕（建议 ≤35 行） -->\n"
         "</section>\n"
         "<script>\n"
         "(() => {\n"
@@ -323,27 +344,24 @@ def build_scene_system_prompt(visual_mode_rules: str) -> str:
         "</body>\n"
         "</html>\n"
         "```\n\n"
-        f"{visual_mode_rules}\n\n"
+        f"{visual_mode_rules}{shared_hint}\n\n"
         "【核心引擎规范】\n"
         "0. **分句物理隔离与防膨胀铁律（消灭跨句残留与 8K 截断）**：\n"
         "   - 按 `subtitles` 顺序 0..N-1 为每一句分别输出 `<!-- @ordo-cue-start:i --> ... <!-- @ordo-cue-end:i -->` 区块，每个区块自包含 `<section data-ordo-cue=\"i\" class=\"ordo-cue\">`、局部 `<style>` 与 IIFE 包裹的 `OrdoMotion.registerCue(i, ...)`。\n"
-        "   - **共享主舞台唯一化**：凡是贯穿全段的连续舞台（公路仿真、**坐标系与函数曲线**、拓扑架构、时间轴、主图表、整页白板底图），**必须只写 1 份放进 `<!-- @ordo-backdrop-start -->`** 并由 `OrdoMotion.registerBackdrop(t, ...)` 按全局时间 `t` 连续推进；各分句块只放本句独有的轻量标注/引线/读数/局部切幕（每句 ≤35 行），**严禁在每个分句里把整张 `<svg>`、`<defs>`、渐变、网格或坐标轴复制粘贴 N 遍**！\n"
-        "   - **程序化生成防冗余**：网格线、刻度标签、车队、粒子、柱条等重复图形必须用 JS `for` 循环或 `<canvas>` 生成，严禁手写几十行重复 `<line>`/`<text>`/`<g>` 标签；整份输出严格精简（目标 160–320 行、≤12KB），禁止输出代码块外任何说明文字。\n"
-        "   - 引擎会自动按时间窗显隐对应分句并禁用非激活分句的 `<style>`，各分句 `localT` 从 0 起算（老片段仍兼容 `OrdoMotion.registerScene`，新片段统一使用 `registerBackdrop` + `registerCue`）。\n"
+        "   - **共享主舞台唯一化**：凡是贯穿全段的连续舞台（Canvas 光影粒子/烟雾、物理仿真、坐标系与函数曲线、拓扑架构、时间轴、主图表），**必须只写 1 份放进 `<!-- @ordo-backdrop-start -->`** 并由 `OrdoMotion.registerBackdrop(t, ...)` 按全局时间 `t` 连续推进；各分句块只放本句独有的轻量标注/引线/读数/景深聚焦（每句 ≤35 行），**严禁在每个分句里把整张 `<svg>` 或 `<canvas>` 复制粘贴 N 遍**！\n"
+        "   - **程序化生成防冗余**：网格线、刻度、粒子、车队、柱条等重复图形必须用 JS 循环或 `<canvas>` 生成，整份输出严格精简（目标 160–320 行、≤12KB）；老片段仍兼容 `OrdoMotion.registerScene`，新片段统一使用 `registerBackdrop` + `registerCue`。\n"
         "1. **语义主题 Token（自动适配全部深浅配色皮肤，0-Token 换肤）**：\n"
-        "   - 渲染器已自动注入 CSS 变量：`--bg`、`--bg-2`、`--bg-3`、`--surface`、`--border`、`--grid`、`--radius`、`--ink`、`--muted`、`--dim`、`--accent`、`--accent-soft`、`--ok`、`--warn`、`--danger`、`--font-sans`、`--font-display`、`--font-mono`。\n"
-        "   - **严禁在 `<style>` 中重写 `:root { --bg: ... }` 或写死固定十六进制背景色**，所有颜色使用上述 CSS 变量，保证深浅风格切换都协调。\n"
-        "   - 仔细检查 CSS 括号与花括号成对闭合。\n"
-        "2. **1920×1080 舞台安全区与引擎托管字幕**：\n"
-        "   - 舞台主容器用 `position: absolute; inset: 0; padding: 48px 72px 148px 72px; box-sizing: border-box;`（底部 148px 严格留给引擎托管字幕）。\n"
-        "   - **严禁在底部放 `position: absolute; bottom: <小于180px>` 的文字/标签**（若确需定位请设 `bottom >= 180px`，确保底边 `y <= 900px`）；底部字幕由渲染引擎自动托管，**严禁手写 `.subtitle-zone` / `#subtitlePill` 或调用 `OrdoMotion.renderSubtitle`**。\n"
-        "   - 视觉主体必须占满舞台中央核心区，杜绝“几个高大空盒子顶部两行小字、中间一大片空白”的偷懒布局。\n"
-        "3. **确定性动效与画法原语（`window.OrdoMotion` 已全局注入，零依赖）**：\n"
-        "   - 时间与缓动：`clamp`, `clamp01`, `lerp`, `seg(t,start,end)`, `easeOutCubic`, `easeInOutCubic`, `easeOutQuart`, `easeOutExpo`, `easeOutBack`, `spring`, `countTo`, `formatInt`。\n"
-        "   - 电影运镜与手绘原语：`OrdoMotion.camera(el, { zoom, x, y, rotate })`（2D 镜头推拉跟拍）、`OrdoMotion.drawStroke(pathEl, progress)`（SVG 路径逐笔画出）、`OrdoMotion.highlightSweep(el, progress)`（荧光笔扫过高亮）、`OrdoMotion.sketchLine(x1,y1,x2,y2)` / `sketchRect(x,y,w,h)` / `sketchCircle(cx,cy,r)` / `sketchArrow(x1,y1,x2,y2)`（确定性手绘抖动 SVG 路径 `d` 字符串）。\n"
+        "   - 渲染器已自动注入 CSS 变量：`--bg`、`--bg-2`、`--bg-3`、`--surface`、`--border`、`--grid`、`--radius`、`--ink`、`--muted`、`--dim`、`--accent`、`--accent-soft`、`--ok`、`--warn`、`--danger`、`--font-sans`、`--font-serif`、`--font-display`、`--font-mono`。\n"
+        "   - **严禁在 `<style>` 中重写 `:root { --bg: ... }` 或写死反向底色**；仔细检查 CSS 括号与花括号成对闭合。\n"
+        f"2. **{dim_label} 舞台安全区与引擎托管电影字幕**：\n"
+        f"   - 舞台主容器用 `position: absolute; inset: 0; padding: {stage_pad}; box-sizing: border-box;`。\n"
+        f"   - {sub_guard}；底部电影字幕由渲染引擎自动托管（默认无框柔焦宋体），**严禁手写 `.subtitle-zone` / `#subtitlePill` 或调用 `OrdoMotion.renderSubtitle`**。\n"
+        "   - 鼓励用干净的几何/矢量/Canvas 笔触、冷暖光源、粒子与大留白呈现高级质感，杜绝“并排空心文字大卡片”。\n"
+        "3. **确定性动效与电影视效原语（`window.OrdoMotion` 已全局注入，零依赖）**：\n"
+        "   - 时间与缓动：`clamp`, `clamp01`, `lerp`, `seg(t,start,end)`, `easeOutCubic`, `easeInOutCubic`, `easeOutQuart`, `easeOutExpo`, `easeOutBack`, `spring`, `countTo`, `formatInt`, `getViewport()`。\n"
+        "   - 电影氛围与光影粒子原语：`OrdoMotion.mountAtmosphere({ halftone, vignette, glow, glowColor })`（半调网点+径向微光+暗角）、`OrdoMotion.noise2D(x,y)` / `fbm2D(x,y)`、`OrdoMotion.createParticleField(n, opts)` + `drawParticles(ctx, field, t, opts)`（星尘/微粒/火星）、`OrdoMotion.drawSmokeRibbon(ctx, { t, originX, originY, height, width, warmColor, dissipate })`（半透明飘散烟雾）、`OrdoMotion.drawRadialGlow(ctx, x, y, r, color, intensity)`（冷暖辉光）、`OrdoMotion.focusBlur(el, blurPx, opacity)`（景深虚化焦点切换）。\n"
+        "   - 运镜与手绘原语：`OrdoMotion.camera(el, { zoom, x, y, rotate })`、`OrdoMotion.drawStroke(pathEl, progress)`、`OrdoMotion.highlightSweep(el, progress)`、`OrdoMotion.sketchLine/sketchRect/sketchCircle/sketchArrow`。\n"
         "   - **禁止 CSS `transition`、`@keyframes`、`backdrop-filter`**，所有帧动画 100% 由 `t` 纯函数计算。\n"
-        "4. **节奏与声音联动**：\n"
-        "   - 紧跟 `subtitles` 的 `startSec..endSec` 推进动作（诱因发生 → 连续演化/放大冲突 → 反转揭示），严禁整段静止，不要开场剧透结局。\n"
-        "   - 在 `OrdoMotion.registerSfx((duration, beats) => [...])` 注册精准拟音：`click`/`whoosh`/`riser`/`reveal`/`bass_drop`。\n"
+        "4. **节奏与声音联动**：紧跟 `subtitles` 推进动作并留出呼吸感，在 `OrdoMotion.registerSfx((duration, beats) => [...])` 注册精准拟音：`click`/`whoosh`/`riser`/`reveal`/`bass_drop`。\n"
         "5. **安全红线（离线沙箱）**：严禁外网 `<script src>`、`<link href=\"https://...\">`、`fetch`/`XMLHttpRequest`/`WebSocket`/`eval`/`new Function`/`import()`/`<iframe>`。"
     )

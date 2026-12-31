@@ -61,8 +61,12 @@ final class VideoPreviewAndStyleService {
         payload.put("beats", scene.getOrDefault("beats", List.of()));
         payload.put("sampleTimes", scene.getOrDefault("sampleTimes", List.of()));
         payload.put("subtitles", scene.getOrDefault("subtitles", List.of()));
-        payload.put("styleMeta", style.getOrDefault("meta", Map.of()));
+        payload.put("styleMeta", VideoCinemaOptions.enrichStyleMeta(style, project));
         payload.put("audioMode", project.get("audioMode"));
+        String sharedVisualCode = VideoCinemaOptions.extractSharedVisualCode(project);
+        if (!sharedVisualCode.isBlank()) {
+            payload.put("sharedVisualCode", sharedVisualCode);
+        }
         if (previewFps != null) {
             payload.put("previewFps", previewFps);
         }
@@ -328,9 +332,8 @@ final class VideoPreviewAndStyleService {
         String audioMode = req.containsKey("audioMode") && !stringVal(req.get("audioMode")).isBlank()
                 ? stringVal(req.get("audioMode")).trim()
                 : currentAudio;
-        if ("narrated".equals(audioMode)) audioMode = "cinema_sfx";
         if (!VALID_AUDIO_MODES.contains(audioMode)) {
-            throw ApiException.badRequest("audioMode 必须为 cinema_sfx、beat_sync 或 silent。");
+            throw ApiException.badRequest("audioMode 必须为 cinema_sfx、beat_sync、narrated 或 silent。");
         }
 
         int currentFps = project.get("targetFps") instanceof Number n ? n.intValue() : 60;
@@ -339,12 +342,23 @@ final class VideoPreviewAndStyleService {
             throw ApiException.badRequest("默认导出帧率仅支持 30fps 或 60fps。");
         }
 
+        String currentVoiceId = VideoCinemaOptions.normalizeVoiceId(project.get("voiceId"));
+        String nextVoiceId = currentVoiceId;
+        if (req.containsKey("voiceId")) {
+            String rawVoice = stringVal(req.get("voiceId")).trim();
+            if (!VideoCinemaOptions.VALID_VOICE_IDS.contains(rawVoice)) {
+                throw ApiException.badRequest("不支持的配音声线。");
+            }
+            nextVoiceId = rawVoice;
+        }
+        boolean voiceChanged = !nextVoiceId.equals(currentVoiceId);
+
         String currentBgmId = stringVal(project.get("bgmId")).trim();
         String rawBgmId = req.containsKey("bgmId") ? stringVal(req.get("bgmId")).trim() : currentBgmId;
         String bgmId = (rawBgmId.isEmpty() || "none".equalsIgnoreCase(rawBgmId)) ? "" : rawBgmId;
-        if (!"beat_sync".equals(audioMode)) {
+        if ("silent".equals(audioMode) || "cinema_sfx".equals(audioMode)) {
             bgmId = "";
-        } else if (bgmId.isEmpty()) {
+        } else if ("beat_sync".equals(audioMode) && bgmId.isEmpty()) {
             bgmId = "pulse-minimal-120";
         }
         int bgmBpm = req.get("bgmBpm") instanceof Number n
@@ -361,12 +375,101 @@ final class VideoPreviewAndStyleService {
             }
         }
 
-        boolean audioChanged = !audioMode.equals(currentAudio) || !bgmId.equals(currentBgmId);
-        repository.updateProjectSettings(userId, projectId, audioMode, bgmId, bgmBpm, bgmOffset, targetFps, audioChanged);
+        String currentSubtitleStyle = VideoCinemaOptions.resolveSubtitleStyle(null, project);
+        String nextSubtitleStyle = req.containsKey("subtitleStyle")
+                ? VideoCinemaOptions.resolveSubtitleStyle(req, project)
+                : currentSubtitleStyle;
+        if (req.containsKey("subtitleStyle") && !VideoCinemaOptions.VALID_SUBTITLE_STYLES.contains(stringVal(req.get("subtitleStyle")).trim().toLowerCase())) {
+            throw ApiException.badRequest("subtitleStyle 仅支持 cinematic_serif、clean_sans、pill 或 none。");
+        }
+        boolean subtitleStyleChanged = !nextSubtitleStyle.equals(currentSubtitleStyle);
 
-        if (audioChanged) {
+        boolean audioChanged = !audioMode.equals(currentAudio) || !bgmId.equals(currentBgmId) || voiceChanged;
+        repository.updateProjectSettings(userId, projectId, audioMode, bgmId, bgmBpm, bgmOffset, targetFps, audioChanged || subtitleStyleChanged);
+        if (voiceChanged) {
+            repository.updateProjectVoice(userId, projectId, nextVoiceId);
+        }
+
+        boolean needNarrationResync = "narrated".equals(audioMode)
+                && (voiceChanged || !"narrated".equals(currentAudio));
+        if (needNarrationResync) {
+            resyncNarratedScenesTiming(userId, projectId, nextVoiceId, bgmBpm, bgmOffset);
+        }
+
+        if (subtitleStyleChanged) {
+            @SuppressWarnings("unchecked")
+            Map<String, Object> nextFactBundle = new LinkedHashMap<>(
+                    project.get("factBundle") instanceof Map<?, ?> fb ? (Map<String, Object>) fb : Map.of()
+            );
+            nextFactBundle.put("subtitleStyle", nextSubtitleStyle);
+            String projStatus = stringVal(project.get("status")).isBlank() ? "DRAFT" : stringVal(project.get("status"));
+            if ("RENDERED".equals(projStatus)) projStatus = "STORYBOARD_READY";
+            repository.updateProjectFactsAndStatus(userId, projectId, nextFactBundle, projStatus);
+            List<Map<String, Object>> allScenes = repository.listScenes(userId, projectId);
+            for (Map<String, Object> sc : allScenes) {
+                if (stringVal(sc.get("codeContent")).isBlank()) continue;
+                @SuppressWarnings("unchecked")
+                Map<String, Object> staleQc = new LinkedHashMap<>(
+                        sc.get("qcReport") instanceof Map<?, ?> m ? (Map<String, Object>) m : Map.of()
+                );
+                staleQc.put("previewStyleStale", true);
+                String scStatus = stringVal(sc.get("status")).isBlank() ? "CODE_READY" : stringVal(sc.get("status"));
+                repository.updateSceneQcStatus(userId, stringVal(sc.get("id")), scStatus, staleQc);
+            }
+        }
+
+        if (audioChanged || subtitleStyleChanged) {
             tryAutoStitchFullPreview(userId, projectId);
         }
         return planningService.getProjectDetail(userId, projectId);
+    }
+
+    @SuppressWarnings("unchecked")
+    private void resyncNarratedScenesTiming(long userId, String projectId, String voiceId, int bgmBpm, int bgmOffset) {
+        List<Map<String, Object>> scenes = repository.listScenes(userId, projectId);
+        for (Map<String, Object> sc : scenes) {
+            String scId = stringVal(sc.get("id"));
+            if (scId.isBlank()) continue;
+            try {
+                Map<String, Object> tPayload = new LinkedHashMap<>();
+                tPayload.put("userId", userId);
+                tPayload.put("projectId", projectId);
+                tPayload.put("sceneId", scId);
+                tPayload.put("audioMode", "narrated");
+                tPayload.put("narration", stringVal(sc.get("narration")));
+                tPayload.put("beatCount", sc.getOrDefault("beatCount", 8));
+                tPayload.put("bgmBpm", bgmBpm);
+                tPayload.put("bgmBeatOffsetMs", bgmOffset);
+                tPayload.put("voiceId", voiceId);
+                tPayload.put("synthesizeTts", true);
+                tPayload.put("subtitles", sc.getOrDefault("subtitles", List.of()));
+                if (sc.get("durationSec") instanceof Number dn && dn.doubleValue() > 0) {
+                    tPayload.put("durationSec", dn.doubleValue());
+                }
+                Map<String, Object> refreshed = pythonVideoClient.refreshSceneTiming(tPayload, currentTraceId());
+                if (refreshed != null && Boolean.TRUE.equals(refreshed.get("ok"))) {
+                    int durMs = refreshed.get("audioDurationMs") instanceof Number n ? n.intValue() : 14000;
+                    int bc = refreshed.get("beatCount") instanceof Number n ? Math.max(4, Math.min(64, n.intValue())) : 8;
+                    List<?> beats = refreshed.get("beats") instanceof List<?> l ? l : List.of();
+                    List<?> words = refreshed.get("audioWords") instanceof List<?> l ? l : List.of();
+                    List<?> samples = refreshed.get("sampleTimes") instanceof List<?> l && !l.isEmpty()
+                            ? l : (sc.get("sampleTimes") instanceof List<?> old ? old : List.of());
+                    repository.updateSceneTiming(userId, scId, bc, beats, stringVal(refreshed.get("audioUrl")), durMs, words, samples);
+                    if (refreshed.get("subtitles") instanceof List<?> aligned && !aligned.isEmpty()) {
+                        repository.updateSceneSubtitles(userId, scId, aligned);
+                    }
+                    if (!stringVal(sc.get("codeContent")).isBlank()) {
+                        Map<String, Object> staleQc = new LinkedHashMap<>(
+                                sc.get("qcReport") instanceof Map<?, ?> m ? (Map<String, Object>) m : Map.of()
+                        );
+                        staleQc.put("previewStyleStale", true);
+                        String st = stringVal(sc.get("status")).isBlank() ? "CODE_READY" : stringVal(sc.get("status"));
+                        repository.updateSceneQcStatus(userId, scId, st, staleQc);
+                    }
+                }
+            } catch (Exception ex) {
+                log.warn("resyncNarratedScenesTiming failed for project={} scene={}: {}", projectId, scId, ex.getMessage());
+            }
+        }
     }
 }

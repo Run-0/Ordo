@@ -9,6 +9,7 @@ from fastapi import APIRouter
 from pydantic import BaseModel, Field
 
 from app.llm.client import LlmConfig, WorkflowError
+from app.tts.edge_tts_service import VOICE_PRESETS
 from app.video.audio.bgm_catalog import BUILTIN_BGM_CATALOG, analyze_bgm_beats
 from app.video.audio.mux import mux_final_video, resolve_ffmpeg_bin
 from app.video.path_guard import make_safe_work_dir, resolve_within_media_root
@@ -65,6 +66,7 @@ class ConceptsRequest(BaseModel):
     knowledgeMode: str | None = None
     contentTrack: str = "auto"
     visualMode: str = "auto"
+    aspectRatio: str = "16:9"
     referenceText: str = ""
     kbSources: list[dict[str, Any]] | None = None
     styleName: str = ""
@@ -80,6 +82,7 @@ class ConceptsRequest(BaseModel):
 
 class StoryboardRequest(BaseModel):
     userId: int | None = None
+    projectId: str = ""
     topic: str
     knowledgeMode: str | None = None
     contentTrack: str = "auto"
@@ -112,6 +115,7 @@ class GenerateSceneCodeRequest(BaseModel):
     sceneIndex: int = 0
     totalScenes: int = 3
     aspectRatio: str = "16:9"
+    sharedVisualCode: str = ""
     contentTrack: str = "auto"
     visualMode: str = "auto"
     worldPreset: str = "nocturne"
@@ -141,6 +145,7 @@ class VlmRefineSceneRequest(BaseModel):
     sceneIndex: int = 0
     totalScenes: int = 3
     aspectRatio: str = "16:9"
+    sharedVisualCode: str = ""
     contentTrack: str = "auto"
     visualMode: str = "auto"
     worldPreset: str = "nocturne"
@@ -168,6 +173,7 @@ class RenderSceneRequest(BaseModel):
     projectId: str
     sceneId: str
     code: str
+    sharedVisualCode: str = ""
     aspectRatio: str = "16:9"
     durationSec: float = 14.0
     fps: int = 60
@@ -215,6 +221,7 @@ class PreviewSceneOnlyRequest(BaseModel):
     projectId: str
     sceneId: str
     code: str
+    sharedVisualCode: str = ""
     aspectRatio: str = "16:9"
     durationSec: float = 14.0
     beats: list[float] = Field(default_factory=list)
@@ -234,6 +241,11 @@ def list_builtin_styles():
 @router.get("/bgm/catalog")
 def list_bgm_catalog():
     return {"ok": True, "tracks": list(BUILTIN_BGM_CATALOG)}
+
+
+@router.get("/voices")
+def list_voices():
+    return {"ok": True, "voices": list(VOICE_PRESETS)}
 
 
 @router.post("/bgm/analyze")
@@ -349,22 +361,11 @@ def generate_concepts(req: ConceptsRequest):
             code="KNOWLEDGE_MODE_REQUIRED",
         )
     result = run_concepts_pipeline(
-        topic=req.topic,
-        knowledge_mode=str(req.knowledgeMode).strip().upper(),
-        content_track=req.contentTrack,
-        visual_mode=req.visualMode,
-        reference_text=req.referenceText,
-        user_id=req.userId,
-        kb_sources=req.kbSources,
-        style_name=req.styleName,
-        world_preset=req.worldPreset,
-        direction_hint=req.directionHint,
-        current_plan=req.currentPlan,
-        avoid_metaphors=req.avoidMetaphors,
-        locked_metaphors=req.lockedMetaphors,
-        regenerate_attempt=req.regenerateAttempt,
-        target_duration_sec=req.targetDurationSec,
-        llm_config=_parse_llm_config(req.llmConfig),
+        topic=req.topic, knowledge_mode=str(req.knowledgeMode).strip().upper(), content_track=req.contentTrack, visual_mode=req.visualMode,
+        aspect_ratio=req.aspectRatio, reference_text=req.referenceText, user_id=req.userId, kb_sources=req.kbSources,
+        style_name=req.styleName, world_preset=req.worldPreset, direction_hint=req.directionHint, current_plan=req.currentPlan,
+        avoid_metaphors=req.avoidMetaphors, locked_metaphors=req.lockedMetaphors, regenerate_attempt=req.regenerateAttempt,
+        target_duration_sec=req.targetDurationSec, llm_config=_parse_llm_config(req.llmConfig),
     )
     return {"ok": True, **result}
 
@@ -372,35 +373,15 @@ def generate_concepts(req: ConceptsRequest):
 @router.post("/storyboard")
 def generate_storyboard(req: StoryboardRequest):
     if str(req.knowledgeMode or "").strip().upper() not in ("NONE", "KB"):
-        raise WorkflowError(
-            "必须显式选择知识库模式（NONE 独立创作 或 KB 关联我的知识库）。",
-            status_code=400,
-            code="KNOWLEDGE_MODE_REQUIRED",
-        )
+        raise WorkflowError("必须显式选择知识库模式（NONE 独立创作 或 KB 关联我的知识库）。", status_code=400, code="KNOWLEDGE_MODE_REQUIRED")
     result = run_storyboard_pipeline(
-        topic=req.topic,
-        knowledge_mode=str(req.knowledgeMode).strip().upper(),
-        content_track=req.contentTrack,
-        visual_mode=req.visualMode,
-        audio_mode=req.audioMode,
-        aspect_ratio=req.aspectRatio,
-        world_preset=req.worldPreset,
-        concept_metaphors=req.conceptMetaphors,
-        skip_concepts=req.skipConcepts,
-        visual_bible=req.visualBible,
-        direction_hint=req.directionHint,
-        reference_text=req.referenceText,
-        user_id=req.userId,
-        kb_sources=req.kbSources,
-        bgm_id=req.bgmId,
-        bgm_bpm=req.bgmBpm,
-        bgm_beat_offset_ms=req.bgmBeatOffsetMs,
-        voice_id=req.voiceId,
-        scene_count=req.sceneCount,
-        target_duration_sec=req.targetDurationSec,
-        synthesize_tts=req.synthesizeTts,
-        style_name=req.styleName,
-        style_meta=req.styleMeta,
+        topic=req.topic, knowledge_mode=str(req.knowledgeMode).strip().upper(), content_track=req.contentTrack,
+        visual_mode=req.visualMode, audio_mode=req.audioMode, aspect_ratio=req.aspectRatio, world_preset=req.worldPreset,
+        concept_metaphors=req.conceptMetaphors, skip_concepts=req.skipConcepts, visual_bible=req.visualBible,
+        direction_hint=req.directionHint, reference_text=req.referenceText, user_id=req.userId, project_id=req.projectId,
+        kb_sources=req.kbSources, bgm_id=req.bgmId, bgm_bpm=req.bgmBpm, bgm_beat_offset_ms=req.bgmBeatOffsetMs,
+        voice_id=req.voiceId, scene_count=req.sceneCount, target_duration_sec=req.targetDurationSec,
+        synthesize_tts=req.synthesizeTts, style_name=req.styleName, style_meta=req.styleMeta,
         llm_config=_parse_llm_config(req.llmConfig),
     )
     return {"ok": True, **result}
@@ -409,15 +390,12 @@ def generate_storyboard(req: StoryboardRequest):
 @router.post("/scenes/refresh-timing")
 def refresh_timing(req: RefreshSceneTimingRequest):
     out = refresh_scene_timing(
-        audio_mode=req.audioMode,
-        narration=req.narration,
-        beat_count=req.beatCount,
-        bgm_bpm=req.bgmBpm,
-        bgm_beat_offset_ms=req.bgmBeatOffsetMs,
-        subtitles=req.subtitles,
-        duration_sec=req.durationSec,
+        audio_mode=req.audioMode, narration=req.narration, beat_count=req.beatCount, bgm_bpm=req.bgmBpm,
+        bgm_beat_offset_ms=req.bgmBeatOffsetMs, subtitles=req.subtitles, duration_sec=req.durationSec,
+        user_id=req.userId, project_id=req.projectId, scene_id=req.sceneId, voice_id=req.voiceId,
+        synthesize_tts=req.synthesizeTts,
     )
-    return {"ok": True, **out, "audioUrl": ""}
+    return {"ok": True, "audioUrl": "", **out}
 
 
 @router.post("/scenes/preview-only")
@@ -428,21 +406,14 @@ def preview_scene_only(req: PreviewSceneOnlyRequest):
     try:
         preview_mp4 = work_dir / "preview_30fps.mp4"
         safe_preview_fps = max(10, min(30, int(req.previewFps or 30)))
+        w, h = (1080, 1920) if str(req.aspectRatio or "").strip() == "9:16" else (1920, 1080)
         client = SkiaRenderClient()
         try:
             res = client.run_qc(
-                code=req.code,
-                duration=req.durationSec,
-                beats=req.beats,
-                width=1920,
-                height=1080,
-                style_meta=req.styleMeta or {},
-                sample_times=req.sampleTimes or None,
-                subtitles=req.subtitles or None,
-                output_dir=work_dir / "kf",
-                preview_output_path=preview_mp4,
-                preview_fps=safe_preview_fps,
-                force_preview=True,
+                code=req.code, duration=req.durationSec, beats=req.beats, width=w, height=h,
+                style_meta=req.styleMeta or {}, sample_times=req.sampleTimes or None, subtitles=req.subtitles or None,
+                output_dir=work_dir / "kf", preview_output_path=preview_mp4, preview_fps=safe_preview_fps,
+                force_preview=True, shared_visual_code=req.sharedVisualCode,
             )
         except RenderWorkerError as exc:
             raise WorkflowError(
@@ -477,29 +448,14 @@ def generate_scene_code(req: GenerateSceneCodeRequest):
     work_dir = make_safe_work_dir("s", project_id=req.projectId, entity_id=req.sceneId, create=False)
     try:
         result = generate_scene_code_with_qc(
-            scene=req.scene,
-            scene_index=req.sceneIndex,
-            total_scenes=req.totalScenes,
-            aspect_ratio="16:9",
-            content_track=req.contentTrack,
-            visual_mode=req.visualMode,
-            world_preset=req.worldPreset,
-            concept_metaphors=req.conceptMetaphors,
-            visual_bible=req.visualBible,
-            prev_scene_summary=req.prevSceneSummary,
-            style_slug=req.styleSlug,
-            style_markdown=req.styleMarkdown,
-            style_meta=req.styleMeta,
-            audio_mode=req.audioMode,
-            instruction=req.instruction,
-            existing_code=req.existingCode,
-            selected_cue_indices=req.selectedCueIndices,
-            edit_memory_positive=req.editMemoryPositive,
-            edit_memory_negative=req.editMemoryNegative,
-            max_retries=req.maxRetries,
-            work_dir=work_dir,
-            llm_config=_parse_llm_config(req.llmConfig),
-            vlm_config=_parse_llm_config(req.vlmConfig),
+            scene=req.scene, scene_index=req.sceneIndex, total_scenes=req.totalScenes,
+            aspect_ratio=req.aspectRatio, shared_visual_code=req.sharedVisualCode,
+            content_track=req.contentTrack, visual_mode=req.visualMode, world_preset=req.worldPreset,
+            concept_metaphors=req.conceptMetaphors, visual_bible=req.visualBible, prev_scene_summary=req.prevSceneSummary,
+            style_slug=req.styleSlug, style_markdown=req.styleMarkdown, style_meta=req.styleMeta, audio_mode=req.audioMode,
+            instruction=req.instruction, existing_code=req.existingCode, selected_cue_indices=req.selectedCueIndices,
+            edit_memory_positive=req.editMemoryPositive, edit_memory_negative=req.editMemoryNegative, max_retries=req.maxRetries,
+            work_dir=work_dir, llm_config=_parse_llm_config(req.llmConfig), vlm_config=_parse_llm_config(req.vlmConfig),
             progress_cb=make_job_progress_callback(req.progressJobId),
         )
 
@@ -542,29 +498,15 @@ def vlm_refine_scene(req: VlmRefineSceneRequest):
                 existing_sheet_path = found
 
         result = refine_scene_with_vlm_audit(
-            scene=req.scene,
-            existing_code=req.existingCode,
-            scene_index=req.sceneIndex,
-            total_scenes=req.totalScenes,
-            aspect_ratio="16:9",
-            content_track=req.contentTrack,
-            visual_mode=req.visualMode,
-            world_preset=req.worldPreset,
-            concept_metaphors=req.conceptMetaphors,
-            visual_bible=req.visualBible,
-            prev_scene_summary=req.prevSceneSummary,
-            style_slug=req.styleSlug,
-            style_markdown=req.styleMarkdown,
-            style_meta=req.styleMeta,
-            audio_mode=req.audioMode,
-            user_focus=req.userFocus,
-            selected_cue_indices=req.selectedCueIndices,
-            edit_memory_positive=req.editMemoryPositive,
-            edit_memory_negative=req.editMemoryNegative,
-            existing_blind_sheet_path=existing_sheet_path,
-            work_dir=work_dir,
-            llm_config=_parse_llm_config(req.llmConfig),
-            vlm_config=_parse_llm_config(req.vlmConfig),
+            scene=req.scene, existing_code=req.existingCode, scene_index=req.sceneIndex, total_scenes=req.totalScenes,
+            aspect_ratio=req.aspectRatio, shared_visual_code=req.sharedVisualCode,
+            content_track=req.contentTrack, visual_mode=req.visualMode, world_preset=req.worldPreset,
+            concept_metaphors=req.conceptMetaphors, visual_bible=req.visualBible, prev_scene_summary=req.prevSceneSummary,
+            style_slug=req.styleSlug, style_markdown=req.styleMarkdown, style_meta=req.styleMeta, audio_mode=req.audioMode,
+            user_focus=req.userFocus, selected_cue_indices=req.selectedCueIndices,
+            edit_memory_positive=req.editMemoryPositive, edit_memory_negative=req.editMemoryNegative,
+            existing_blind_sheet_path=existing_sheet_path, work_dir=work_dir,
+            llm_config=_parse_llm_config(req.llmConfig), vlm_config=_parse_llm_config(req.vlmConfig),
             progress_cb=make_job_progress_callback(req.progressJobId),
         )
 
@@ -620,19 +562,13 @@ def render_scene_clip(req: RenderSceneRequest):
     try:
         out_mp4 = work_dir / f"scene_{req.fps}fps.mp4"
 
+        w, h = (1080, 1920) if str(req.aspectRatio or "").strip() == "9:16" else (1920, 1080)
         client = SkiaRenderClient()
         try:
             res = client.render_scene(
-                code=req.code,
-                duration=req.durationSec,
-                output_path=out_mp4,
-                fps=req.fps,
-                beats=req.beats,
-                width=1920,
-                height=1080,
-                style_meta=req.styleMeta,
-                hide_subtitles=req.hideSubtitles,
-                subtitles=req.subtitles or None,
+                code=req.code, duration=req.durationSec, output_path=out_mp4, fps=req.fps, beats=req.beats,
+                width=w, height=h, style_meta=req.styleMeta, hide_subtitles=req.hideSubtitles,
+                subtitles=req.subtitles or None, shared_visual_code=req.sharedVisualCode,
             )
         except RenderWorkerError as exc:
             raise WorkflowError(

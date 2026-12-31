@@ -231,6 +231,7 @@ class SkiaRenderClient:
         preview_fps: int = 30,
         force_preview: bool = False,
         visual_mode: str = "auto",
+        shared_visual_code: str = "",
     ) -> dict[str, Any]:
         payload: dict[str, Any] = {
             "mode": "qc_and_preview" if preview_output_path else "qc",
@@ -246,6 +247,8 @@ class SkiaRenderClient:
             "forcePreview": force_preview,
             "visualMode": visual_mode or "auto",
         }
+        if shared_visual_code and str(shared_visual_code).strip():
+            payload["sharedVisualCode"] = str(shared_visual_code).strip()
         if sample_times:
             payload["sampleTimes"] = sample_times
         if subtitles:
@@ -283,6 +286,7 @@ class SkiaRenderClient:
         audio_words: list[dict[str, Any]] | None = None,
         subtitles: list[dict[str, Any]] | None = None,
         segment_fade_sec: float | None = None,
+        shared_visual_code: str = "",
     ) -> dict[str, Any]:
         payload: dict[str, Any] = {
             "mode": "preview",
@@ -298,6 +302,8 @@ class SkiaRenderClient:
             "fps": preview_fps,
             "previewOutputPath": str(preview_output_path.resolve()),
         }
+        if shared_visual_code and str(shared_visual_code).strip():
+            payload["sharedVisualCode"] = str(shared_visual_code).strip()
         if render_scale is not None:
             payload["renderScale"] = render_scale
         if subtitles:
@@ -326,6 +332,7 @@ class SkiaRenderClient:
         audio_words: list[dict[str, Any]] | None = None,
         subtitles: list[dict[str, Any]] | None = None,
         segment_fade_sec: float | None = None,
+        shared_visual_code: str = "",
     ) -> dict[str, Any]:
         payload: dict[str, Any] = {
             "mode": "render",
@@ -340,6 +347,8 @@ class SkiaRenderClient:
             "styleMeta": style_meta or {},
             "outputPath": str(output_path.resolve()),
         }
+        if shared_visual_code and str(shared_visual_code).strip():
+            payload["sharedVisualCode"] = str(shared_visual_code).strip()
         if hide_subtitles:
             payload["hideSubtitles"] = True
         if subtitles:

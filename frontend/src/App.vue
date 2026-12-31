@@ -5,7 +5,7 @@
     :locale="wb.isEn.value ? enUS : zhCN"
     :date-locale="wb.isEn.value ? dateEnUS : dateZhCN"
   >
-    <n-notification-provider placement="top-right" :max="4">
+    <n-notification-provider placement="bottom-right" :max="4">
       <NotificationBridge :wb="wb" />
     <!-- 仅在开启液态玻璃时挂载 @wxperia/liquid-glass-vue 按键折射滤镜 -->
     <LiquidGlassStage v-if="wb.prefs.liquidGlass" />

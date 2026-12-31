@@ -122,9 +122,35 @@
         </div>
       </div>
 
+      <!-- 首段样片验收引导条 -->
+      <div
+        v-if="s.previewTab !== 'full' && !s.activePreviewSnapshot && s.activeScene?.sceneOrder === 1 && s.firstSceneHasPreview && !s.activeProject.sampleApproved && s.scenes.length > 1"
+        id="video-pilot-approve-banner"
+        class="vp-history-preview-banner"
+      >
+        <div class="vp-history-preview-text">
+          <strong>第 1 段样片已就绪</strong>
+          <span> · 满意后放行，后续第 2–{{ s.scenes.length }} 段将自动沿用本段配色、材质与微调偏好</span>
+        </div>
+        <div class="vp-history-preview-ops">
+          <n-button size="tiny" secondary :disabled="s.busy" @click="s.inspectorTab = 'tweak'">
+            先微调本段
+          </n-button>
+          <n-button
+            size="tiny"
+            type="primary"
+            :loading="s.busyAction === 'approve_sample' || s.busyAction === 'gen_all'"
+            :disabled="s.busy"
+            @click="s.approveAndGenerateAll"
+          >
+            画风满意，生成全片
+          </n-button>
+        </div>
+      </div>
+
       <!-- Tab: 单段视频 / 整片预览 -->
       <template v-if="s.previewTab === 'scene' || s.previewTab === 'full'">
-        <div class="vp-cinema-frame">
+        <div class="vp-cinema-frame" :class="{ portrait: s.isPortraitVideo }">
           <video
             v-if="s.previewTab === 'full' && s.fullPreviewVideoUrl"
             :key="s.fullPreviewVideoUrl"
@@ -145,16 +171,26 @@
             >
               拼接整片预览
             </n-button>
-            <n-button
-              v-else-if="!s.activeProject.sampleApproved && s.scenes.length > 1"
-              size="small"
-              type="primary"
-              :loading="s.busyAction === 'gen_sample'"
-              :disabled="s.busy"
-              @click="s.runGenerateFirstSample"
-            >
-              先生成第 1 段样片验收
-            </n-button>
+            <div v-else-if="!s.activeProject.sampleApproved && s.scenes.length > 1" class="vp-stage-empty-ops">
+              <n-button
+                size="small"
+                type="primary"
+                :loading="s.busyAction === 'gen_sample'"
+                :disabled="s.busy"
+                @click="s.runGenerateFirstSample"
+              >
+                先生成第 1 段样片验收
+              </n-button>
+              <n-button
+                size="small"
+                quaternary
+                :loading="s.busyAction === 'gen_all'"
+                :disabled="s.busy"
+                @click="s.runGenerateAllScenes({ skipSampleGate: true })"
+              >
+                跳过样片直接全片
+              </n-button>
+            </div>
             <n-button
               v-else
               size="small"

@@ -47,6 +47,25 @@
           </div>
 
           <div v-if="s.activeProject" class="vp-field">
+            <label>电影字幕风格</label>
+            <div id="video-settings-subtitle-picker" class="vp-audio-seg" role="radiogroup" aria-label="电影字幕风格">
+              <button
+                v-for="opt in s.subtitleStyleOptions"
+                :key="opt.value"
+                type="button"
+                role="radio"
+                :aria-checked="s.activeSubtitleStyle === opt.value"
+                class="vp-audio-seg-btn"
+                :class="{ active: s.activeSubtitleStyle === opt.value }"
+                :disabled="s.busy"
+                @click="s.runUpdateProjectSettings({ subtitleStyle: opt.value })"
+              >
+                {{ opt.label }}
+              </button>
+            </div>
+          </div>
+
+          <div v-if="s.activeProject" class="vp-field">
             <label>背景声音</label>
             <div id="video-settings-audio-picker" class="vp-audio-seg" role="radiogroup" aria-label="项目背景声音">
               <button
@@ -65,15 +84,27 @@
             </div>
           </div>
 
-          <div v-if="s.activeProject && s.activeProject.audioMode === 'beat_sync'" class="vp-field">
-            <label>配乐曲目</label>
+          <div v-if="s.activeProject && s.activeProject.audioMode === 'narrated'" class="vp-field">
+            <label>配音声线</label>
+            <n-select
+              id="video-settings-voice-select"
+              :value="s.activeProject.voiceId || 'zh-CN-XiaoxiaoNeural'"
+              size="small"
+              :options="s.voicePresetOptions"
+              :disabled="s.busy"
+              @update:value="val => s.runUpdateProjectSettings({ audioMode: 'narrated', voiceId: val })"
+            />
+          </div>
+
+          <div v-if="s.activeProject && (s.activeProject.audioMode === 'beat_sync' || s.activeProject.audioMode === 'narrated')" class="vp-field">
+            <label>{{ s.activeProject.audioMode === 'narrated' ? '背景配乐（轻柔垫底）' : '配乐曲目' }}</label>
             <n-select
               id="video-settings-bgm-select"
-              :value="s.activeProject.bgmId || (s.bgmSelectOptions[0]?.value || '')"
+              :value="s.activeProject.audioMode === 'narrated' ? (s.activeProject.bgmId || '') : (s.activeProject.bgmId || (s.bgmSelectOptions[0]?.value || ''))"
               size="small"
-              :options="s.bgmSelectOptions"
+              :options="s.activeProject.audioMode === 'narrated' ? s.narratedBgmSelectOptions : s.bgmSelectOptions"
               :disabled="s.busy"
-              @update:value="val => s.runUpdateProjectSettings({ audioMode: 'beat_sync', bgmId: val })"
+              @update:value="val => s.runUpdateProjectSettings({ audioMode: s.activeProject.audioMode, bgmId: val })"
             />
           </div>
 

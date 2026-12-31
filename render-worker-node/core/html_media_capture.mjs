@@ -15,13 +15,13 @@ import {
 } from './html_cdp_browser.mjs';
 import { safeJsonForScript } from './html_scene_doc.mjs';
 
-const DRAW_VISUAL_ANCHORS_JS = `function drawVisualAnchors(sctx, dx, dy, dw, dh) {
+const DRAW_VISUAL_ANCHORS_JS = `function drawVisualAnchors(sctx, dx, dy, dw, dh, isPortrait) {
   sctx.save();
-  const xLeft = dx + Math.round((220 / 1920) * dw);
+  const xLeft = dx + Math.round((isPortrait ? (72 / 1080) : (220 / 1920)) * dw);
   const xMid = dx + Math.round(0.5 * dw);
-  const xRight = dx + Math.round((1700 / 1920) * dw);
-  const yMid = dy + Math.round((420 / 1080) * dh);
-  const ySubWarn = dy + Math.round((840 / 1080) * dh);
+  const xRight = dx + Math.round((isPortrait ? (1008 / 1080) : (1700 / 1920)) * dw);
+  const yMid = dy + Math.round((isPortrait ? (760 / 1920) : (420 / 1080)) * dh);
+  const ySubWarn = dy + Math.round((isPortrait ? (1536 / 1920) : (840 / 1080)) * dh);
   sctx.strokeStyle = 'rgba(59, 130, 246, 0.34)';
   sctx.lineWidth = 1;
   sctx.setLineDash([4, 4]);
@@ -42,11 +42,11 @@ const DRAW_VISUAL_ANCHORS_JS = `function drawVisualAnchors(sctx, dx, dy, dw, dh)
   sctx.setLineDash([]);
   sctx.font = '700 11px sans-serif';
   sctx.fillStyle = 'rgba(37, 99, 235, 0.85)';
-  sctx.fillText('x=220', xLeft + 3, dy + 13);
-  sctx.fillText('x=960', xMid + 3, dy + 13);
-  sctx.fillText('y=420', dx + 4, yMid - 3);
+  sctx.fillText(isPortrait ? 'x=72' : 'x=220', xLeft + 3, dy + 13);
+  sctx.fillText(isPortrait ? 'x=540' : 'x=960', xMid + 3, dy + 13);
+  sctx.fillText(isPortrait ? 'y=760' : 'y=420', dx + 4, yMid - 3);
   sctx.fillStyle = 'rgba(220, 38, 38, 0.92)';
-  sctx.fillText('y=840 字幕区红线', dx + dw - 102, ySubWarn - 4);
+  sctx.fillText(isPortrait ? 'y=1536 字幕区红线' : 'y=840 字幕区红线', dx + dw - 108, ySubWarn - 4);
   sctx.restore();
 }`;
 
@@ -226,11 +226,12 @@ export async function buildContactSheetInBrowser(cdp, frameBase64List, labels = 
     });
     const imgs = await Promise.all(frames.map(load));
     const count = Math.max(1, imgs.length);
+    const isPortraitFrames = Boolean(imgs[0] && imgs[0].height > imgs[0].width);
     const isGrid = count >= 4;
     const cols = isGrid ? 3 : count;
     const rows = isGrid ? Math.ceil(count / cols) : 1;
-    const sheetW = isGrid ? 1920 : 1080;
-    const sheetH = isGrid ? 780 : 640;
+    const sheetW = isGrid ? (isPortraitFrames ? 1200 : 1920) : 1080;
+    const sheetH = isGrid ? (isPortraitFrames ? 1420 : 780) : 640;
 
     const cv = document.createElement('canvas');
     cv.width = sheetW; cv.height = sheetH;
@@ -256,8 +257,8 @@ export async function buildContactSheetInBrowser(cdp, frameBase64List, labels = 
       const dx = cellX + Math.floor((cellW - dw) / 2);
       const dy = cellY + labelH + Math.floor((cellH - dh) / 2);
       sctx.drawImage(src, dx, dy, dw, dh);
-      if (drawAnchors && src.width > src.height) {
-        drawVisualAnchors(sctx, dx, dy, dw, dh);
+      if (drawAnchors) {
+        drawVisualAnchors(sctx, dx, dy, dw, dh, src.height > src.width);
       }
       sctx.strokeStyle = 'rgba(255,255,255,0.22)';
       sctx.lineWidth = 2;
@@ -299,11 +300,14 @@ export async function annotateContactSheet(inputPath, outputPath) {
       const sctx = cv.getContext('2d');
       sctx.drawImage(img, 0, 0, sheetW, sheetH);
       const cols = 3, rows = 2, gap = 16, labelH = 30;
+      const isPortraitSheet = sheetH > sheetW;
+      const frameW = isPortraitSheet ? 1080 : 1920;
+      const frameH = isPortraitSheet ? 1920 : 1080;
       const cellW = Math.floor((sheetW - gap * (cols + 1)) / cols);
       const cellH = Math.floor((sheetH - gap * (rows + 1)) / rows) - labelH;
-      const scale = Math.min(cellW / 1920, cellH / 1080);
-      const dw = Math.round(1920 * scale);
-      const dh = Math.round(1080 * scale);
+      const scale = Math.min(cellW / frameW, cellH / frameH);
+      const dw = Math.round(frameW * scale);
+      const dh = Math.round(frameH * scale);
       for (let i = 0; i < 6; i++) {
         const col = i % cols;
         const row = Math.floor(i / cols);
@@ -311,7 +315,7 @@ export async function annotateContactSheet(inputPath, outputPath) {
         const cellY = gap + row * (cellH + labelH + gap);
         const dx = cellX + Math.floor((cellW - dw) / 2);
         const dy = cellY + labelH + Math.floor((cellH - dh) / 2);
-        drawVisualAnchors(sctx, dx, dy, dw, dh);
+        drawVisualAnchors(sctx, dx, dy, dw, dh, isPortraitSheet);
       }
       return cv.toDataURL('image/jpeg', 0.85).split(',')[1] || '';
     })()`;

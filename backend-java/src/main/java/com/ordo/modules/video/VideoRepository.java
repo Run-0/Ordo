@@ -425,12 +425,22 @@ public class VideoRepository {
         }
     }
 
-    public int deleteProject(long userId, String projectId) {
-        return jdbcTemplate.update(
-                "DELETE FROM video_projects WHERE id = ? AND user_id = ?",
-                projectId,
-                userId
+    public void updateProjectVoice(long userId, String projectId, String voiceId) {
+        jdbcTemplate.update(
+                "UPDATE video_projects SET voice_id = ?, preview_video_url = '', output_video_url = '', updated_at = NOW() WHERE id = ? AND user_id = ?",
+                voiceId, projectId, userId
         );
+    }
+
+    public void updateSceneSubtitles(long userId, String sceneId, List<?> subtitles) {
+        jdbcTemplate.update(
+                "UPDATE video_scenes SET subtitles_json = ?::jsonb, updated_at = NOW() WHERE id = ? AND user_id = ?",
+                toJson(subtitles != null ? subtitles : List.of()), sceneId, userId
+        );
+    }
+
+    public int deleteProject(long userId, String projectId) {
+        return jdbcTemplate.update("DELETE FROM video_projects WHERE id = ? AND user_id = ?", projectId, userId);
     }
 
     public void replaceProjectScenes(long userId, String projectId, List<Map<String, Object>> scenes) {
@@ -625,14 +635,8 @@ public class VideoRepository {
     }
 
     public void updateSceneTiming(
-            long userId,
-            String sceneId,
-            int beatCount,
-            List<?> beats,
-            String audioUrl,
-            int audioDurationMs,
-            List<?> audioWords,
-            List<?> sampleTimes
+            long userId, String sceneId, int beatCount, List<?> beats,
+            String audioUrl, int audioDurationMs, List<?> audioWords, List<?> sampleTimes
     ) {
         jdbcTemplate.update(
                 """
@@ -642,14 +646,9 @@ public class VideoRepository {
                     rendered_clip_url = '', rendered_fps = 0, updated_at = NOW()
                 WHERE id = ? AND user_id = ?
                 """,
-                beatCount,
-                toJson(beats != null ? beats : List.of()),
-                audioUrl != null ? audioUrl : "",
-                audioDurationMs,
-                toJson(audioWords != null ? audioWords : List.of()),
-                toJson(sampleTimes != null ? sampleTimes : List.of()),
-                sceneId,
-                userId
+                beatCount, toJson(beats != null ? beats : List.of()), audioUrl != null ? audioUrl : "",
+                audioDurationMs, toJson(audioWords != null ? audioWords : List.of()),
+                toJson(sampleTimes != null ? sampleTimes : List.of()), sceneId, userId
         );
     }
 

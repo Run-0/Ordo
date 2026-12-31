@@ -50,8 +50,8 @@ public class VideoExecutionSupport {
     private static final Logger log = LoggerFactory.getLogger(VideoExecutionSupport.class);
 
     static final Set<String> VALID_KNOWLEDGE_MODES = Set.of("NONE", "KB");
-    static final Set<String> VALID_AUDIO_MODES = Set.of("beat_sync", "cinema_sfx", "silent");
-    static final Set<String> VALID_ASPECT_RATIOS = Set.of("16:9");
+    static final Set<String> VALID_AUDIO_MODES = Set.of("beat_sync", "cinema_sfx", "narrated", "silent");
+    static final Set<String> VALID_ASPECT_RATIOS = Set.of("16:9", "9:16");
     static final Set<String> VALID_WORLD_PRESETS = Set.of("nocturne", "fable");
     static final Set<String> VALID_CONTENT_TRACKS = Set.of("auto", "business_data", "tech_architecture", "thinking_cards");
     static final Set<String> VALID_VISUAL_MODES = Set.of(
@@ -300,17 +300,8 @@ public class VideoExecutionSupport {
 
     Map<String, Object> signSceneUrls(Map<String, Object> scene) {
         Map<String, Object> copy = new LinkedHashMap<>(scene);
-        if (copy.get("previewClipUrl") instanceof String s && !s.isBlank()) {
-            copy.put("previewClipUrl", signMediaUrl(s));
-        }
-        if (copy.get("contactSheetUrl") instanceof String s && !s.isBlank()) {
-            copy.put("contactSheetUrl", signMediaUrl(s));
-        }
-        if (copy.get("blindContactSheetUrl") instanceof String s && !s.isBlank()) {
-            copy.put("blindContactSheetUrl", signMediaUrl(s));
-        }
-        if (copy.get("renderedClipUrl") instanceof String s && !s.isBlank()) {
-            copy.put("renderedClipUrl", signMediaUrl(s));
+        for (String key : List.of("previewClipUrl", "contactSheetUrl", "blindContactSheetUrl", "renderedClipUrl", "audioUrl")) {
+            if (copy.get(key) instanceof String s && !s.isBlank()) copy.put(key, signMediaUrl(s));
         }
         if (copy.get("previewFrames") instanceof List<?> frames) {
             List<String> signed = frames.stream()

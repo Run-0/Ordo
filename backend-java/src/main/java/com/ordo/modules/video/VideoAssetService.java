@@ -30,6 +30,11 @@ public class VideoAssetService {
 
     private static final Set<String> ALLOWED_BGM_EXTS = Set.of(".mp3", ".wav", ".m4a", ".ogg", ".flac");
     private static final long MAX_BGM_BYTES = 20L * 1024L * 1024L;
+    private static final List<Map<String, Object>> FALLBACK_BUILTIN_BGMS = List.of(
+            Map.of("id", "warm-study-96", "name", "轻盈 Lo-Fi 鼓点 · 沉静解说", "bpm", 96, "beatOffsetMs", 0, "isBuiltin", true),
+            Map.of("id", "pulse-minimal-120", "name", "极简鼓点 · 科技律动", "bpm", 120, "beatOffsetMs", 0, "isBuiltin", true),
+            Map.of("id", "data-drive-128", "name", "利落卡点 · 动感节拍", "bpm", 128, "beatOffsetMs", 0, "isBuiltin", true)
+    );
 
     private final VideoRepository repository;
     private final PythonVideoClient pythonVideoClient;
@@ -56,15 +61,49 @@ public class VideoAssetService {
     }
 
     public Map<String, Object> listBgmCatalog(long userId) {
-        List<Map<String, Object>> uploaded = repository.listUserBgms(userId).stream()
-                .map(b -> {
-                    Map<String, Object> copy = new LinkedHashMap<>(b);
-                    copy.remove("filePath");
-                    copy.put("mediaUrl", support.signMediaUrl(stringVal(b.get("mediaUrl"))));
-                    return copy;
-                })
-                .toList();
-        return Map.of("ok", true, "tracks", uploaded);
+        List<Map<String, Object>> merged = new ArrayList<>();
+        Set<String> seenIds = new java.util.LinkedHashSet<>();
+        for (Map<String, Object> b : repository.listUserBgms(userId)) {
+            Map<String, Object> copy = new LinkedHashMap<>(b);
+            copy.remove("filePath");
+            copy.put("mediaUrl", support.signMediaUrl(stringVal(b.get("mediaUrl"))));
+            copy.putIfAbsent("isBuiltin", false);
+            String id = stringVal(copy.get("id"));
+            if (!id.isBlank() && seenIds.add(id)) {
+                merged.add(copy);
+            }
+        }
+        List<Map<String, Object>> builtins = loadBuiltinBgms();
+        for (Map<String, Object> item : builtins) {
+            String id = stringVal(item.get("id"));
+            if (!id.isBlank() && seenIds.add(id)) {
+                Map<String, Object> copy = new LinkedHashMap<>(item);
+                copy.put("isBuiltin", true);
+                merged.add(copy);
+            }
+        }
+        return Map.of("ok", true, "tracks", merged);
+    }
+
+    @SuppressWarnings("unchecked")
+    private List<Map<String, Object>> loadBuiltinBgms() {
+        try {
+            Map<String, Object> pyResp = pythonVideoClient.listBgmCatalog(currentTraceId());
+            if (pyResp != null && pyResp.get("tracks") instanceof List<?> raw && !raw.isEmpty()) {
+                List<Map<String, Object>> out = new ArrayList<>();
+                for (Object o : raw) {
+                    if (o instanceof Map<?, ?> m) {
+                        out.add((Map<String, Object>) m);
+                    }
+                }
+                if (!out.isEmpty()) {
+                    return out;
+                }
+            }
+        } catch (Exception ignored) {
+            // Fall back to static built-in BGM metadata when Python service is unavailable
+        }
+        return FALLBACK_BUILTIN_BGMS;
     }
 
     public Map<String, Object> uploadBgm(long userId, MultipartFile file, String customName, Integer bpmOverride, Integer offsetOverride) {

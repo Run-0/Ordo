@@ -167,11 +167,12 @@ def mux_final_video(
     """
     Layer 4 final muxer:
     1. Lossless `-c:v copy` concat of all rendered scene clips.
-    2. Mixes audio (`cinema_sfx`: subtle ambient room tone + SFX; `beat_sync`: BGM + SFX; `silent`: video-only).
+    2. Mixes audio (`cinema_sfx`: ambient room tone + SFX; `beat_sync`: BGM + SFX;
+       `narrated`: per-scene voiceover + ducked BGM/ambient + subtle SFX; `silent`: video-only).
     3. Writes millisecond-aligned SRT file.
     """
     norm_mode = str(audio_mode or "cinema_sfx").strip().lower()
-    if norm_mode not in ("cinema_sfx", "beat_sync", "silent"):
+    if norm_mode not in ("cinema_sfx", "beat_sync", "narrated", "silent"):
         norm_mode = "cinema_sfx"
     audio_mode = norm_mode
     ff = ffmpeg_bin or resolve_ffmpeg_bin()
@@ -224,7 +225,7 @@ def mux_final_video(
             mood=str(bgm_meta.get("mood") or "tech_minimal"),
             max_loop_bars=4 if total_duration > 20.0 else None,
         )
-    elif audio_mode == "cinema_sfx":
+    elif audio_mode in ("cinema_sfx", "narrated"):
         # Ultra-subtle -28dBFS ambient room tone when no external BGM is selected
         silence_windows: list[tuple[float, float]] = []
         w_cursor = 0.0
@@ -244,11 +245,18 @@ def mux_final_video(
         )
         using_ambient_drone = True
 
-    # 4. Collect global SFX events
+    # 4. Collect global narration tracks (narrated mode) and global SFX events
     sfx_dir = tmp / "sfx_cache"
+    global_narration: list[tuple[int, Path]] = []
     global_sfx: list[tuple[int, Path, float]] = []
     cursor_sec = 0.0
     for scene in scenes:
+        if audio_mode == "narrated":
+            raw_nar = str(scene.get("audioPath") or "").strip()
+            if raw_nar:
+                nar_p = Path(raw_nar)
+                if nar_p.is_file():
+                    global_narration.append((max(0, int(round(cursor_sec * 1000))), nar_p))
         for ev in scene.get("sfxEvents") or []:
             if not isinstance(ev, dict):
                 continue
@@ -283,26 +291,42 @@ def mux_final_video(
     bgm_input_idx = 1
     next_idx = 2
 
+    # Add per-scene narration voiceover inputs (narrated mode)
+    nar_labels: list[str] = []
+    for k, (delay_ms, nar_path) in enumerate(global_narration):
+        inputs.extend(["-i", str(nar_path)])
+        lbl = f"nar{k}"
+        filter_parts.append(
+            f"[{next_idx}:a]aformat=sample_rates=44100:channel_layouts=stereo,volume=1.00,adelay={delay_ms}|{delay_ms}[{lbl}]"
+        )
+        nar_labels.append(f"[{lbl}]")
+        next_idx += 1
+
     # Add SFX inputs
     sfx_labels: list[str] = []
+    sfx_scale = 0.42 if audio_mode == "narrated" else (0.78 if audio_mode == "cinema_sfx" else 0.65)
     for k, (delay_ms, wav_path, gain) in enumerate(global_sfx):
         inputs.extend(["-i", str(wav_path)])
         lbl = f"sfx{k}"
-        vol = gain * (0.78 if audio_mode == "cinema_sfx" else 0.65)
+        vol = gain * sfx_scale
         filter_parts.append(
             f"[{next_idx}:a]aformat=sample_rates=44100:channel_layouts=stereo,volume={vol:.3f},adelay={delay_ms}|{delay_ms}[{lbl}]"
         )
         sfx_labels.append(f"[{lbl}]")
         next_idx += 1
 
-    # cinema_sfx: ambient drone already mastered at -28dBFS (1.0); external BGM softly ducked to 0.24 so SFX shine
-    bgm_vol = 1.0 if using_ambient_drone else (0.24 if audio_mode == "cinema_sfx" else 0.72)
+    # BGM ducking: narrated ducks BGM softly to 0.15 (or room tone 0.50) so voice stays crisp;
+    # cinema_sfx keeps ambient drone at 1.0 (-28dBFS) or external BGM at 0.24; beat_sync drives at 0.72.
+    if audio_mode == "narrated":
+        bgm_vol = 0.50 if using_ambient_drone else 0.15
+    else:
+        bgm_vol = 1.0 if using_ambient_drone else (0.24 if audio_mode == "cinema_sfx" else 0.72)
     fade_out_st = max(0.0, total_duration - 0.45)
     bgm_fade = f",afade=t=in:st=0:d=0.18,afade=t=out:st={fade_out_st:.3f}:d=0.45" if (resolved_bgm is not None and not using_ambient_drone and total_duration > 1.2) else ""
     filter_parts.append(
         f"[{bgm_input_idx}:a]aformat=sample_rates=44100:channel_layouts=stereo,volume={bgm_vol:.2f}{bgm_fade}[bgm_main]"
     )
-    mix_inputs = ["[bgm_main]", *sfx_labels]
+    mix_inputs = ["[bgm_main]", *nar_labels, *sfx_labels]
     if len(mix_inputs) == 1:
         filter_parts.append("[bgm_main]alimiter=limit=0.95[aout]")
     else:
@@ -338,5 +362,6 @@ def mux_final_video(
         "totalDurationSec": round(total_duration, 3),
         "sceneCount": len(scenes),
         "audioMode": audio_mode,
+        "narrationTrackCount": len(global_narration),
         "losslessVideoCopy": True,
     }

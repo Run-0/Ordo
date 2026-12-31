@@ -44,10 +44,12 @@
             {{ s.busyAction === 'render' ? '导出中…' : wb.l('导出 MP4', 'Export MP4') }}
           </n-button>
           <n-dropdown
-            trigger="click"
+            trigger="manual"
+            :show="exportMenuOpen"
             :options="s.exportDropdownOptions"
             :disabled="s.busy || !s.activeProject || s.scenes.length === 0"
-            @select="s.onExportMenuSelect"
+            @clickoutside="exportMenuOpen = false"
+            @select="handleExportMenuSelect"
           >
             <n-button
               id="video-export-dropdown-btn"
@@ -56,6 +58,7 @@
               class="vp-split-arrow"
               :disabled="s.busy || !s.activeProject || s.scenes.length === 0"
               aria-label="更多导出选项"
+              @click="exportMenuOpen = !exportMenuOpen"
             >
               ▾
             </n-button>
@@ -210,24 +213,35 @@
 
           <div class="vp-scene-bar-ops">
             <n-button
-              v-if="s.activeVisualBible"
+              v-if="s.activeVisualBible || s.activePilotStyleAnchor"
               size="tiny"
               quaternary
               @click="s.visualBibleExpanded = !s.visualBibleExpanded"
             >
               视觉主线 {{ s.visualBibleExpanded ? '▴' : '▾' }}
             </n-button>
-            <n-button
-              v-if="!s.activeProject.sampleApproved && s.scenes.length > 1 && !s.firstSceneHasPreview"
-              id="video-gen-sample-btn"
-              size="small"
-              type="primary"
-              :loading="s.busyAction === 'gen_sample'"
-              :disabled="s.busy"
-              @click="s.runGenerateFirstSample"
-            >
-              先出第 1 段样片
-            </n-button>
+            <template v-if="!s.activeProject.sampleApproved && s.scenes.length > 1 && !s.firstSceneHasPreview">
+              <n-button
+                id="video-gen-sample-btn"
+                size="small"
+                type="primary"
+                :loading="s.busyAction === 'gen_sample'"
+                :disabled="s.busy"
+                @click="s.runGenerateFirstSample"
+              >
+                先出第 1 段样片
+              </n-button>
+              <n-button
+                id="video-skip-sample-gen-all-btn"
+                size="small"
+                quaternary
+                :loading="s.busyAction === 'gen_all'"
+                :disabled="s.busy"
+                @click="s.runGenerateAllScenes({ skipSampleGate: true })"
+              >
+                跳过样片直接全片
+              </n-button>
+            </template>
             <n-button
               v-else-if="!s.activeProject.sampleApproved && s.scenes.length > 1 && s.firstSceneHasPreview"
               id="video-approve-sample-btn"
@@ -279,10 +293,16 @@
           </template>
         </div>
 
-        <div v-if="s.activeVisualBible && s.visualBibleExpanded" class="vp-visual-bible-drawer ios-card">
+        <div v-if="(s.activeVisualBible || s.activePilotStyleAnchor) && s.visualBibleExpanded" class="vp-visual-bible-drawer ios-card">
           <div class="vp-visual-bible-text">
-            <strong>{{ s.activeStyleName || '视觉基调' }}：</strong>
-            <span>{{ s.activeVisualBible }}</span>
+            <div v-if="s.activeVisualBible">
+              <strong>{{ s.activeStyleName || '视觉基调' }}：</strong>
+              <span>{{ s.activeVisualBible }}</span>
+            </div>
+            <div v-if="s.activePilotStyleAnchor">
+              <strong>已锁定首段锚点：</strong>
+              <span>{{ s.activePilotStyleAnchor }}</span>
+            </div>
           </div>
           <button type="button" class="vp-icon-close" aria-label="收起视觉主线" @click="s.visualBibleExpanded = false">×</button>
         </div>
@@ -299,6 +319,7 @@
 </template>
 
 <script setup>
+import { ref } from 'vue';
 import { NButton, NButtonGroup, NDropdown, NSelect } from 'naive-ui';
 import { useVideoStudio } from '../composables/useVideoStudio.js';
 import VideoCreateView from '../components/video/VideoCreateView.vue';
@@ -313,4 +334,9 @@ const props = defineProps({
 });
 
 const s = useVideoStudio(props.wb);
+const exportMenuOpen = ref(false);
+function handleExportMenuSelect(key) {
+  exportMenuOpen.value = false;
+  s.onExportMenuSelect(key);
+}
 </script>

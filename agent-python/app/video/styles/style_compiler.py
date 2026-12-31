@@ -110,6 +110,16 @@ def _detect_palette_from_text(clean_text: str) -> dict[str, Any]:
         bpm = max(70, min(165, int(bpm_match.group(1))))
         base["defaultBpm"] = bpm
 
+    if any(k in lower for k in ("胶囊", "黑条", "pill")):
+        base["subtitleStyle"] = "pill"
+    elif any(k in lower for k in ("无衬线字幕", "极简黑体", "clean_sans")):
+        base["subtitleStyle"] = "clean_sans"
+    else:
+        base["subtitleStyle"] = "cinematic_serif"
+
+    if any(k in lower for k in ("网点", "暗角", "胶片", "微光", "光晕", "忧郁", "深夜", "氛围", "halftone", "vignette", "film", "cinema")):
+        base["atmosphere"] = {"enabled": True, "halftone": True, "vignette": True, "glow": True}
+
     return base
 
 
@@ -224,7 +234,7 @@ def compile_style_spec(
         safe_md, post_notes = sanitize_style_input(str(parsed["compiledStyleMarkdown"]))
         merged_meta = dict(deterministic["meta"])
         if isinstance(parsed.get("meta"), dict):
-            for k in ("bgStops", "surface", "surfaceBorder", "textPrimary", "textSecondary", "accent", "gridColor", "cardRadius", "tone", "fontTone", "defaultBpm"):
+            for k in ("bgStops", "surface", "surfaceBorder", "textPrimary", "textSecondary", "accent", "gridColor", "cardRadius", "tone", "fontTone", "defaultBpm", "subtitleStyle", "atmosphere"):
                 if parsed["meta"].get(k):
                     merged_meta[k] = parsed["meta"][k]
         llm_notes = [str(x) for x in (parsed.get("adaptNotes") or []) if str(x).strip()]

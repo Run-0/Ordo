@@ -1,5 +1,6 @@
-import { reactive, ref } from 'vue';
+import { ref } from 'vue';
 import { isCancelledError, triggerFileDownload } from './videoStudioConstants.js';
+import { useVideoStyleImport } from './useVideoStyleImport.js';
 
 export function useVideoAssetsAndExport(ctx) {
   const {
@@ -26,15 +27,7 @@ export function useVideoAssetsAndExport(ctx) {
   } = ctx;
 
   const bgmFileInputRef = ref(null);
-  const styleFileInputRef = ref(null);
-  const styleModalOpen = ref(false);
-  const styleImportForm = reactive({ name: '', rawInput: '' });
-  const importedStyle = ref(null);
-  const importedAdaptNotes = ref([]);
-  const stylePreviewResult = reactive({ previewFrameUrl: '', previewClipUrl: '' });
-
   function setBgmFileInput(el) { bgmFileInputRef.value = el; }
-  function setStyleFileInput(el) { styleFileInputRef.value = el; }
 
   function onBgmChange(id) {
     const found = bgmTracks.value.find((b) => b.id === id);
@@ -42,13 +35,26 @@ export function useVideoAssetsAndExport(ctx) {
     createForm.bgmBeatOffsetMs = found?.beatOffsetMs || 0;
   }
 
+  const BUILTIN_BGM_IDS = new Set(['warm-study-96', 'pulse-minimal-120', 'data-drive-128']);
+  function isKnownBgmId(id) {
+    if (!id) return false;
+    return BUILTIN_BGM_IDS.has(id) || bgmTracks.value.some((b) => b.id === id);
+  }
+
   function onAudioModeChange(mode) {
+    const prevMode = createForm.audioMode;
     createForm.audioMode = mode;
     if (mode === 'beat_sync') {
-      if (!createForm.bgmId) {
+      if (!isKnownBgmId(createForm.bgmId)) {
         createForm.bgmId = bgmTracks.value[0]?.id || 'pulse-minimal-120';
       }
       onBgmChange(createForm.bgmId);
+    } else if (mode === 'narrated') {
+      if (prevMode === 'beat_sync' || !isKnownBgmId(createForm.bgmId)) {
+        createForm.bgmId = '';
+      } else {
+        onBgmChange(createForm.bgmId);
+      }
     } else {
       createForm.bgmId = '';
     }
@@ -80,21 +86,6 @@ export function useVideoAssetsAndExport(ctx) {
     } finally {
       busyAction.value = '';
     }
-  }
-
-  function triggerStyleFileUpload() {
-    styleFileInputRef.value?.click();
-  }
-
-  async function onStyleFileSelected(event) {
-    const file = event.target?.files?.[0];
-    if (event.target) event.target.value = '';
-    if (!file) return;
-    const text = await file.text();
-    if (!styleImportForm.name.trim()) {
-      styleImportForm.name = file.name.replace(/\.[^.]+$/, '').slice(0, 40);
-    }
-    styleImportForm.rawInput = text.slice(0, 12000);
   }
 
   async function runGenerateFirstSample() {
@@ -158,7 +149,7 @@ export function useVideoAssetsAndExport(ctx) {
     };
   }
 
-  async function runGenerateAllScenes({ bypassBusy = false } = {}) {
+  async function runGenerateAllScenes({ bypassBusy = false, skipSampleGate = false } = {}) {
     if (!activeProject.value || (!bypassBusy && busy.value)) return;
     const projectId = activeProject.value.id;
     errorMsg.value = '';
@@ -167,7 +158,12 @@ export function useVideoAssetsAndExport(ctx) {
     try {
       const res = await wb.request(`/api/video/projects/${projectId}/generate-all-scenes`, {
         method: 'POST',
-        body: { force: false, async: true, ...buildVlmBodyFields() },
+        body: {
+          force: false,
+          async: true,
+          ...(skipSampleGate ? { skipSampleGate: true } : {}),
+          ...buildVlmBodyFields(),
+        },
       });
       if (res.async && res.jobId) {
         await awaitVideoJob(res.jobId, '正在生成剩余段落并无损瞬拼整片预览…', {
@@ -330,12 +326,26 @@ export function useVideoAssetsAndExport(ctx) {
   async function runUpdateProjectSettings(patch = {}) {
     if (patch.targetFps === 30 || patch.targetFps === 60) exportFps.value = patch.targetFps;
     if (!activeProject.value || busy.value) return;
-    const nextAudioMode = patch.audioMode ?? activeProject.value.audioMode ?? 'cinema_sfx';
+    const prevAudioMode = activeProject.value.audioMode ?? 'cinema_sfx';
+    const nextAudioMode = patch.audioMode ?? prevAudioMode;
+    const nextVoiceId = patch.voiceId ?? activeProject.value.voiceId ?? 'zh-CN-XiaoxiaoNeural';
     let nextBgmId = patch.bgmId !== undefined ? patch.bgmId : (activeProject.value.bgmId || '');
-    if (nextAudioMode === 'beat_sync' && !nextBgmId) nextBgmId = bgmTracks.value[0]?.id || 'pulse-minimal-120';
-    else if (nextAudioMode !== 'beat_sync') nextBgmId = '';
+    if (nextAudioMode === 'beat_sync') {
+      if (!isKnownBgmId(nextBgmId)) nextBgmId = bgmTracks.value[0]?.id || 'pulse-minimal-120';
+    } else if (nextAudioMode === 'narrated') {
+      if (patch.bgmId === undefined && prevAudioMode === 'beat_sync') {
+        nextBgmId = '';
+      } else if (nextBgmId && !isKnownBgmId(nextBgmId)) {
+        nextBgmId = '';
+      }
+    } else {
+      nextBgmId = '';
+    }
     const foundTrack = nextBgmId ? bgmTracks.value.find((b) => b.id === nextBgmId) : null;
     const nextFps = (patch.targetFps === 30 || patch.targetFps === 60) ? patch.targetFps : exportFps.value;
+    const nextSubtitleStyle = patch.subtitleStyle !== undefined
+      ? patch.subtitleStyle
+      : (activeProject.value?.factBundle?.subtitleStyle || 'cinematic_serif');
 
     errorMsg.value = '';
     busyAction.value = 'update_settings';
@@ -344,10 +354,12 @@ export function useVideoAssetsAndExport(ctx) {
         method: 'PUT',
         body: {
           audioMode: nextAudioMode,
+          voiceId: nextVoiceId,
           bgmId: nextBgmId,
           bgmBpm: foundTrack?.bpm || activeProject.value.bgmBpm || 120,
           bgmBeatOffsetMs: foundTrack?.beatOffsetMs ?? activeProject.value.bgmBeatOffsetMs ?? 0,
           targetFps: nextFps,
+          subtitleStyle: nextSubtitleStyle,
         },
       });
       if (res.project) {
@@ -357,9 +369,11 @@ export function useVideoAssetsAndExport(ctx) {
       if (Array.isArray(res.scenes) && res.scenes.length) scenes.value = res.scenes;
       wb.notify?.({
         type: 'success',
-        title: patch.audioMode !== undefined || patch.bgmId !== undefined
-          ? '背景声音设置已更新（预览与后续导出将自动生效）'
-          : `默认导出帧率已切换为 ${exportFps.value}fps`,
+        title: patch.subtitleStyle !== undefined
+          ? '电影字幕样式已更新（预览与导出自动生效）'
+          : (patch.audioMode !== undefined || patch.bgmId !== undefined
+            ? '背景声音设置已更新（预览与后续导出将自动生效）'
+            : `默认导出帧率已切换为 ${exportFps.value}fps`),
       });
     } catch (err) {
       errorMsg.value = err.message;
@@ -440,133 +454,14 @@ export function useVideoAssetsAndExport(ctx) {
     }
   }
 
-  async function runDeleteStyle(styleId) {
-    if (!styleId || busy.value) return;
-    errorMsg.value = '';
-    busyAction.value = 'delete_style';
-    try {
-      await wb.request(`/api/video/styles/${styleId}`, { method: 'DELETE' });
-      styles.value = styles.value.filter((s) => s.id !== styleId);
-      if (createForm.styleId === styleId) createForm.styleId = '';
-      if (importedStyle.value?.id === styleId) importedStyle.value = null;
-      wb.notify?.({ type: 'success', title: '自定义风格已删除' });
-    } catch (err) {
-      errorMsg.value = err.message;
-    } finally {
-      busyAction.value = '';
-    }
-  }
-
-  async function selectAndCloseStyle(styleId) {
-    styleModalOpen.value = false;
-    if (activeProject.value) {
-      await runSwitchProjectStyle(styleId);
-    } else {
-      createForm.styleId = styleId;
-    }
-  }
-
-  function openStyleModal() {
-    importedStyle.value = null;
-    importedAdaptNotes.value = [];
-    stylePreviewResult.previewFrameUrl = '';
-    stylePreviewResult.previewClipUrl = '';
-    styleModalOpen.value = true;
-  }
-
-  async function runImportStyle() {
-    if (busy.value) return;
-    errorMsg.value = '';
-    busyAction.value = 'compile_style';
-    let signal = null;
-    try {
-      signal = beginSyncVideoProgress('正在调用模型编译自定义风格…', {
-        label: '视频风格编译',
-        projectId: activeProjectId.value || '',
-      });
-      const res = await wb.request('/api/video/styles/import', {
-        method: 'POST',
-        body: { name: styleImportForm.name.trim() || '自定义风格', rawInput: styleImportForm.rawInput.trim() },
-        signal,
-      });
-      importedStyle.value = res.style;
-      importedAdaptNotes.value = res.adaptNotes || [];
-      styles.value = [res.style, ...styles.value.filter((s) => s.id !== res.style.id)];
-      wb.notify?.({ type: 'success', title: '风格编译完成' });
-    } catch (err) {
-      if (isCancelledError(err)) {
-        wb.notify?.({ type: 'info', title: '已停止风格编译' });
-      } else {
-        errorMsg.value = err.message;
-      }
-    } finally {
-      endVideoProgress(signal);
-      busyAction.value = '';
-    }
-  }
-
-  async function saveEditedStyle() {
-    if (!importedStyle.value || busy.value) return;
-    errorMsg.value = '';
-    busyAction.value = 'compile_style';
-    try {
-      const res = await wb.request(`/api/video/styles/${importedStyle.value.id}`, {
-        method: 'PUT',
-        body: { name: importedStyle.value.name, compiledStyleMarkdown: importedStyle.value.compiledStyleMarkdown },
-      });
-      importedStyle.value = res.style;
-      if (res.style?.id) {
-        const exists = styles.value.some((s) => s.id === res.style.id);
-        styles.value = exists
-          ? styles.value.map((s) => (s.id === res.style.id ? res.style : s))
-          : [res.style, ...styles.value];
-      }
-      wb.notify?.({ type: 'success', title: '风格已更新' });
-    } catch (err) {
-      errorMsg.value = err.message;
-    } finally {
-      busyAction.value = '';
-    }
-  }
-
-  async function runPreviewImportedStyle() {
-    if (!importedStyle.value || busy.value) return;
-    errorMsg.value = '';
-    busyAction.value = 'preview_style';
-    try {
-      const res = await wb.request(`/api/video/styles/${importedStyle.value.id}/preview`, { method: 'POST', body: {} });
-      stylePreviewResult.previewFrameUrl = res.previewFrameUrl || '';
-      stylePreviewResult.previewClipUrl = res.previewClipUrl || '';
-      wb.notify?.({ type: 'success', title: '5 秒试妆已生成' });
-    } catch (err) {
-      errorMsg.value = err.message;
-    } finally {
-      busyAction.value = '';
-    }
-  }
-
-  async function useImportedStyle() {
-    if (importedStyle.value) {
-      await selectAndCloseStyle(importedStyle.value.id);
-      return;
-    }
-    styleModalOpen.value = false;
-  }
+  const styleImport = useVideoStyleImport(ctx, { runSwitchProjectStyle });
 
   return {
     setBgmFileInput,
-    setStyleFileInput,
-    styleModalOpen,
-    styleImportForm,
-    importedStyle,
-    importedAdaptNotes,
-    stylePreviewResult,
     onAudioModeChange,
     onBgmChange,
     triggerBgmUpload,
     onBgmFileSelected,
-    triggerStyleFileUpload,
-    onStyleFileSelected,
     runGenerateFirstSample,
     approveAndGenerateAll,
     runGenerateAllScenes,
@@ -577,12 +472,6 @@ export function useVideoAssetsAndExport(ctx) {
     runRenderProject,
     runDeleteActiveProject,
     runDeleteBgm,
-    runDeleteStyle,
-    selectAndCloseStyle,
-    openStyleModal,
-    runImportStyle,
-    saveEditedStyle,
-    runPreviewImportedStyle,
-    useImportedStyle,
+    ...styleImport,
   };
 }

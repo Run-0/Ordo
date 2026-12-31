@@ -113,7 +113,7 @@ final class VideoVlmRefineService {
         Map<String, Object> style = support.resolveStyleForProject(userId, stringVal(project.get("styleId")).trim(), worldPreset);
         List<Map<String, Object>> allScenes = repository.listScenes(userId, projectId);
         int sceneOrder = ((Number) scene.get("sceneOrder")).intValue();
-        String visualBible = project.get("factBundle") instanceof Map<?, ?> fb ? stringVal(fb.get("visualBible")) : "";
+        String visualBible = VideoCinemaOptions.composeEffectiveVisualBible(project, sceneOrder);
         String existingCode = stringVal(scene.get("codeContent")).trim();
 
         if (jobId != null && !jobId.isBlank()) {
@@ -152,8 +152,12 @@ final class VideoVlmRefineService {
         payload.put("scene", sceneBrief);
         payload.put("styleSlug", style.get("slug"));
         payload.put("styleMarkdown", style.get("compiledStyleMarkdown"));
-        payload.put("styleMeta", style.getOrDefault("meta", Map.of()));
+        payload.put("styleMeta", VideoCinemaOptions.enrichStyleMeta(style, project));
         payload.put("audioMode", project.get("audioMode"));
+        String sharedVisualCode = VideoCinemaOptions.extractSharedVisualCode(project);
+        if (!sharedVisualCode.isBlank()) {
+            payload.put("sharedVisualCode", sharedVisualCode);
+        }
         payload.put("existingCode", existingCode);
         payload.put("existingBlindSheetUrl", stringVal(scene.get("blindContactSheetUrl")).isBlank()
                 ? stringVal(scene.get("contactSheetUrl"))

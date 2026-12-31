@@ -71,6 +71,7 @@ class SceneCodeState(TypedDict, total=False):
     scene_index: int
     total_scenes: int
     aspect_ratio: str
+    shared_visual_code: str
     content_track: str
     visual_mode: str
     world_preset: str
@@ -150,7 +151,7 @@ def _build_scene_code_graph(
         out_dir = Path(state["work_dir"]) / f"attempt_{state['attempt']}"
         width, height = _resolve_dimensions(state.get("aspect_ratio") or "16:9")
         selected_cues = list(state.get("selected_cue_indices") or [])
-        is_cue_locked = bool(selected_cues and (state.get("locked_cue_mode") or state.get("legacy_cue_lock")))
+        is_cue_locked = bool(selected_cues and state.get("locked_cue_mode"))
         sample_times = (
             resolve_cue_sample_times(scene, selected_cues)
             if is_cue_locked
@@ -175,6 +176,7 @@ def _build_scene_code_graph(
                 subtitles=list(scene.get("subtitles") or []) or None,
                 output_dir=out_dir,
                 visual_mode=eff_vm,
+                shared_visual_code=str(state.get("shared_visual_code") or ""),
             )
             qc = res.get("qcReport") or {"passed": False, "issues": [{"code": "UNKNOWN", "message": "质检结果为空"}]}
             feedback = "; ".join(i.get("fixHint") or i.get("message", "") for i in qc.get("issues", []))
@@ -212,13 +214,13 @@ def _build_scene_code_graph(
         if not qc.get("passed"):
             return {"vlm_report": {"enabled": False, "passed": False, "skipped": True}}
 
-        is_16x9 = (state.get("aspect_ratio") or "16:9") == "16:9"
+        aspect_ratio = str(state.get("aspect_ratio") or "16:9").strip()
         raw_anchor = str(state.get("vlm_anchor_sheet_path") or "").strip()
         raw_blind = str(state.get("blind_contact_sheet_path") or "").strip()
         raw_contact = str(state.get("contact_sheet_path") or "").strip()
-        if is_16x9 and raw_anchor and Path(raw_anchor).is_file():
+        if raw_anchor and Path(raw_anchor).is_file():
             sheet = Path(raw_anchor)
-        elif is_16x9 and raw_blind and Path(raw_blind).is_file():
+        elif raw_blind and Path(raw_blind).is_file():
             sheet = Path(raw_blind)
         elif raw_contact and Path(raw_contact).is_file():
             sheet = Path(raw_contact)
@@ -226,7 +228,7 @@ def _build_scene_code_graph(
             return {"vlm_report": {"enabled": False, "passed": True, "skipped": True}}
 
         selected_cues = list(state.get("selected_cue_indices") or [])
-        is_cue_locked = bool(selected_cues and (state.get("locked_cue_mode") or state.get("legacy_cue_lock")))
+        is_cue_locked = bool(selected_cues and state.get("locked_cue_mode"))
         vlm_scene = state["scene"]
         if is_cue_locked:
             raw_subs = list(vlm_scene.get("subtitles") or [])
@@ -241,7 +243,7 @@ def _build_scene_code_graph(
         vlm_res = (
             vlm_review_fn(sheet, state["style_markdown"], vlm_scene)
             if vlm_review_fn is not None
-            else _default_vlm_review(sheet, state["style_markdown"], vlm_scene, state.get("vlm_config"), is_blind_16x9=is_16x9)
+            else _default_vlm_review(sheet, state["style_markdown"], vlm_scene, state.get("vlm_config"), aspect_ratio=aspect_ratio)
         )
         usage_records = list(state.get("usage_records") or [])
         if isinstance(vlm_res, dict) and isinstance(vlm_res.get("usageRecord"), dict):
@@ -307,8 +309,9 @@ def _build_scene_code_graph(
         work_dir = Path(state["work_dir"])
         preview_mp4 = work_dir / "preview_30fps.mp4"
         selected_cues = list(state.get("selected_cue_indices") or [])
-        is_cue_locked = bool(selected_cues and (state.get("locked_cue_mode") or state.get("legacy_cue_lock")))
+        is_cue_locked = bool(selected_cues and state.get("locked_cue_mode"))
         full_scene_samples = _resolve_focus_sample_times(scene, "" if is_cue_locked else (state.get("instruction") or ""))
+        shared_visual_code = str(state.get("shared_visual_code") or "")
 
         try:
             raw_existing_cs = str(state.get("contact_sheet_path") or "").strip()
@@ -330,6 +333,7 @@ def _build_scene_code_graph(
                     height=height,
                     style_meta=state.get("style_meta") or {},
                     subtitles=list(scene.get("subtitles") or []) or None,
+                    shared_visual_code=shared_visual_code,
                 )
             else:
                 res = render_client.run_qc(
@@ -345,6 +349,7 @@ def _build_scene_code_graph(
                     preview_output_path=preview_mp4,
                     preview_fps=30,
                     force_preview=True,
+                    shared_visual_code=shared_visual_code,
                 )
         except RenderWorkerError as exc:
             has_preserved_qc = bool(state.get("contact_sheet_path")) or bool(state.get("keyframes"))
@@ -417,6 +422,7 @@ def generate_scene_code_with_qc(
     scene_index: int = 0,
     total_scenes: int = 3,
     aspect_ratio: str = "16:9",
+    shared_visual_code: str = "",
     content_track: str = "auto",
     visual_mode: str = "auto",
     world_preset: str = "nocturne",
@@ -448,7 +454,7 @@ def generate_scene_code_with_qc(
     resolved_meta = style_meta if (isinstance(style_meta, dict) and style_meta) else builtin["meta"]
     resolved_work = (work_dir or (get_video_tmp_dir() / f"scene_{scene_index + 1}")).resolve()
     resolved_work.mkdir(parents=True, exist_ok=True)
-    effective_retries = max_retries if max_retries is not None else (3 if effective_aspect == "16:9" else 2)
+    effective_retries = max_retries if max_retries is not None else 3
     raw_subs = list(scene.get("subtitles") or [])
     norm_selected_cues = normalize_cue_indices(selected_cue_indices, len(raw_subs) if raw_subs else None)
     parsed_existing = parse_cue_document(existing_code) if (existing_code and norm_selected_cues) else None
@@ -467,6 +473,7 @@ def generate_scene_code_with_qc(
             "scene_index": scene_index,
             "total_scenes": max(1, int(total_scenes or 3)),
             "aspect_ratio": effective_aspect,
+            "shared_visual_code": str(shared_visual_code or "").strip(),
             "content_track": str(content_track or "auto").strip().lower(),
             "visual_mode": str(visual_mode or "auto").strip().lower(),
             "world_preset": world_preset or "nocturne",

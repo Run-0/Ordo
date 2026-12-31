@@ -84,6 +84,7 @@ def _run_layer1a_concepts(state: dict[str, Any]) -> dict[str, Any]:
         is_regenerate=is_regenerate,
         direction_hint=direction_hint,
         regenerate_attempt=regenerate_attempt,
+        aspect_ratio=str(state.get("aspect_ratio") or "16:9"),
     )
     user_payload: dict[str, Any] = {
         "topic": topic,

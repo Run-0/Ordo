@@ -8,6 +8,14 @@ import { fileURLToPath } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const MOTION_RUNTIME_SOURCE = fs.readFileSync(path.join(__dirname, 'motion_runtime.js'), 'utf8');
+const MOTION_VFX_SOURCE = fs.readFileSync(path.join(__dirname, 'motion_vfx_primitives.js'), 'utf8');
+
+const VALID_SUBTITLE_STYLES = new Set(['cinematic_serif', 'clean_sans', 'pill', 'none']);
+
+export function normalizeSubtitleStyle(raw) {
+  const clean = String(raw || '').trim().toLowerCase();
+  return VALID_SUBTITLE_STYLES.has(clean) ? clean : 'cinematic_serif';
+}
 
 const HTML_FORBIDDEN_PATTERNS = [
   { re: /<script[^>]+src\s*=/i, reason: '禁止引入外部 <script src>' },
@@ -150,15 +158,20 @@ export function validateHtmlCssSyntax(rawCode) {
   return errors;
 }
 
-export function wrapHtmlSceneDocument(rawCode, { width, height, duration, beats, styleMeta, subtitles, hideSubtitles = false }) {
+export function wrapHtmlSceneDocument(rawCode, { width, height, duration, beats, styleMeta, subtitles, hideSubtitles = false, sharedVisualCode = '' }) {
   const src = stripMarkdownCodeFence(rawCode);
+  const sharedSrc = stripMarkdownCodeFence(sharedVisualCode || '');
   const styleTokens = resolveStyleTokens(styleMeta);
+  const subtitleStyle = normalizeSubtitleStyle(styleMeta?.subtitleStyle);
+  const effectiveHideSubtitles = Boolean(hideSubtitles) || subtitleStyle === 'none';
+  const isPortrait = Number(height) > Number(width);
   const mergedStyle = {
     ...(styleMeta && typeof styleMeta === 'object' ? styleMeta : {}),
     bgStops: styleMeta?.bgStops || styleTokens.bgStops,
     accent: styleMeta?.accent || styleTokens.accent,
     textPrimary: styleMeta?.textPrimary || styleTokens.ink,
     textSecondary: styleMeta?.textSecondary || styleTokens.muted,
+    subtitleStyle,
   };
 
   const guardCss = `<style id="ordo-cpu-guard">
@@ -171,20 +184,54 @@ html, body { width: ${width}px !important; height: ${height}px !important; overf
 
   const bootScript = `<script id="ordo-motion-boot">
 window.__ORDO_STYLE__ = ${safeJsonForScript(mergedStyle)};
+window.__ORDO_VIEWPORT__ = ${safeJsonForScript({ width, height, isPortrait, isLandscape: !isPortrait })};
+window.__ORDO_SUBTITLE_STYLE__ = ${safeJsonForScript(subtitleStyle)};
 window.__ORDO_SUBTITLES__ = ${safeJsonForScript(Array.isArray(subtitles) ? subtitles : [])};
-window.__ORDO_HIDE_SUBTITLES__ = ${Boolean(hideSubtitles)};
+window.__ORDO_HIDE_SUBTITLES__ = ${effectiveHideSubtitles};
 window.__ORDO_DURATION__ = ${Number(duration) || 12};
 window.__ORDO_BEATS__ = ${safeJsonForScript(Array.isArray(beats) ? beats : [])};
 ${MOTION_RUNTIME_SOURCE}
+${MOTION_VFX_SOURCE}
 </script>`;
 
+  const sharedBlock = sharedSrc ? `\n<!-- @ordo-shared-visual-start -->\n${sharedSrc}\n<!-- @ordo-shared-visual-end -->\n` : '';
+
   // Isolated trailing stylesheet so LLM CSS typos or dark/light mismatches never break host subtitles.
-  // The DOM node #ordo-host-subtitle-zone is created solely by motion_runtime.js (single source of truth, zero duplicate pills).
-  const hostZoneDisplay = hideSubtitles ? 'none' : 'flex';
+  // Supports 4 skins: cinematic_serif (default frameless Songti blur-fade), clean_sans, pill, and none.
+  const hostZoneDisplay = effectiveHideSubtitles ? 'none' : 'flex';
+  const zoneBottom = isPortrait ? '184px' : '36px';
+  const zoneHeight = isPortrait ? '144px' : '96px';
+  const zonePad = isPortrait ? '0 64px' : '0 72px';
+  const maxSubW = isPortrait ? '952px' : '1640px';
+  const wrapCss = isPortrait
+    ? 'white-space: normal !important; word-break: keep-all !important; line-height: 1.38 !important;'
+    : 'white-space: nowrap !important; overflow: hidden !important; text-overflow: ellipsis !important; line-height: 1.25 !important;';
+
+  let pillSkinCss;
+  if (subtitleStyle === 'pill') {
+    const fz = isPortrait ? '38px' : '34px';
+    pillSkinCss = `max-width: ${maxSubW} !important; padding: 14px 36px !important; border-radius: 999px !important; background: rgba(10, 15, 28, 0.90) !important; color: #F8FAFC !important; border: 1px solid rgba(248, 250, 252, 0.22) !important; box-shadow: 0 10px 30px rgba(0, 0, 0, 0.28) !important; font-family: var(--font-sans, "Noto Sans SC", "Microsoft YaHei", "PingFang SC", sans-serif) !important; font-size: ${fz} !important; font-weight: 700 !important; letter-spacing: 0.03em !important; ${wrapCss} text-align: center !important;`;
+  } else if (subtitleStyle === 'clean_sans') {
+    const fz = isPortrait ? '44px' : '38px';
+    const textColor = styleTokens.isLight ? '#18181B' : '#F8FAFC';
+    const textShadow = styleTokens.isLight
+      ? '0 2px 14px rgba(255, 252, 245, 0.92), 0 1px 2px rgba(255, 255, 255, 0.85)'
+      : '0 3px 18px rgba(0, 0, 0, 0.88), 0 1px 3px rgba(0, 0, 0, 0.92)';
+    pillSkinCss = `max-width: ${maxSubW} !important; padding: 8px 18px !important; border-radius: 0 !important; background: transparent !important; border: none !important; box-shadow: none !important; color: ${textColor} !important; text-shadow: ${textShadow} !important; font-family: var(--font-sans, "Noto Sans SC", "Microsoft YaHei", "PingFang SC", sans-serif) !important; font-size: ${fz} !important; font-weight: 700 !important; letter-spacing: 0.05em !important; ${wrapCss} text-align: center !important;`;
+  } else {
+    // cinematic_serif (default): frameless editorial Songti with soft depth shadow & char blur-fade
+    const fz = isPortrait ? '46px' : '40px';
+    const textColor = styleTokens.isLight ? '#1C1917' : '#F5F1E8';
+    const textShadow = styleTokens.isLight
+      ? '0 2px 16px rgba(251, 248, 241, 0.94), 0 1px 2px rgba(255, 255, 255, 0.85)'
+      : '0 3px 22px rgba(4, 6, 16, 0.92), 0 0 12px rgba(245, 241, 232, 0.16), 0 1px 3px rgba(0, 0, 0, 0.95)';
+    pillSkinCss = `max-width: ${maxSubW} !important; padding: 8px 20px !important; border-radius: 0 !important; background: transparent !important; border: none !important; box-shadow: none !important; color: ${textColor} !important; text-shadow: ${textShadow} !important; font-family: var(--font-serif, "Noto Serif SC", "Songti SC", "SimSun", Georgia, serif) !important; font-size: ${fz} !important; font-weight: 600 !important; letter-spacing: 0.08em !important; ${wrapCss} text-align: center !important;`;
+  }
+
   const hostSubtitleBlock = `<style id="ordo-host-subtitle-style">
 [data-ordo-subtitle="true"]:not([data-ordo-host-subtitle="true"]), .subtitle-zone:not(#ordo-host-subtitle-zone), #subtitlePill { display: none !important; visibility: hidden !important; opacity: 0 !important; }
-#ordo-host-subtitle-zone { position: fixed !important; left: 0 !important; right: 0 !important; bottom: 34px !important; height: 96px !important; display: ${hostZoneDisplay} !important; align-items: center !important; justify-content: center !important; z-index: 2147483647 !important; pointer-events: none !important; margin: 0 !important; padding: 0 72px !important; box-sizing: border-box !important; }
-#ordo-host-subtitle-pill { max-width: 1640px !important; padding: 14px 38px !important; border-radius: 999px !important; background: rgba(10, 15, 28, 0.90) !important; color: #F8FAFC !important; border: 1px solid rgba(248, 250, 252, 0.22) !important; box-shadow: 0 10px 30px rgba(0, 0, 0, 0.28) !important; font-family: var(--font-sans, "Noto Sans SC", "Microsoft YaHei", "PingFang SC", sans-serif) !important; font-size: 34px !important; font-weight: 700 !important; line-height: 1.25 !important; letter-spacing: 0.03em !important; white-space: nowrap !important; overflow: hidden !important; text-overflow: ellipsis !important; text-align: center !important; }
+#ordo-host-subtitle-zone { position: fixed !important; left: 0 !important; right: 0 !important; bottom: ${zoneBottom} !important; height: ${zoneHeight} !important; display: ${hostZoneDisplay} !important; align-items: center !important; justify-content: center !important; z-index: 2147483647 !important; pointer-events: none !important; margin: 0 !important; padding: ${zonePad} !important; box-sizing: border-box !important; }
+#ordo-host-subtitle-pill { ${pillSkinCss} }
 </style>`;
 
   const isFullDoc = /<!doctype\s+html|<html\b/i.test(src);
@@ -196,6 +243,11 @@ ${MOTION_RUNTIME_SOURCE}
       html = html.replace(/<body\b[^>]*>/i, (m) => `<head>${guardCss}${bootScript}</head>\n${m}`);
     } else {
       html = `${guardCss}\n${bootScript}\n${html}`;
+    }
+    if (sharedBlock && /<body\b[^>]*>/i.test(html)) {
+      html = html.replace(/<body\b[^>]*>/i, (m) => `${m}${sharedBlock}`);
+    } else if (sharedBlock) {
+      html = `${sharedBlock}${html}`;
     }
     if (/<\/body\s*>/i.test(html)) {
       html = html.replace(/<\/body\s*>/i, `${hostSubtitleBlock}\n</body>`);
@@ -213,7 +265,7 @@ ${MOTION_RUNTIME_SOURCE}
 ${guardCss}
 ${bootScript}
 </head>
-<body>
+<body>${sharedBlock}
 ${src}
 ${hostSubtitleBlock}
 </body>

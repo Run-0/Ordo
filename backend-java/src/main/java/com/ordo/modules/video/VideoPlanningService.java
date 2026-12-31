@@ -100,11 +100,8 @@ public class VideoPlanningService {
         }
 
         String audioMode = stringVal(body.get("audioMode")).isBlank() ? "cinema_sfx" : stringVal(body.get("audioMode")).trim();
-        if ("narrated".equals(audioMode)) {
-            audioMode = "cinema_sfx";
-        }
         if (!VALID_AUDIO_MODES.contains(audioMode)) {
-            throw ApiException.badRequest("audioMode 必须为 cinema_sfx、beat_sync 或 silent。");
+            throw ApiException.badRequest("audioMode 必须为 cinema_sfx、beat_sync、narrated 或 silent。");
         }
 
         int targetFps = body.get("targetFps") instanceof Number n ? n.intValue() : 60;
@@ -113,11 +110,8 @@ public class VideoPlanningService {
         }
 
         String aspectRatio = stringVal(body.get("aspectRatio")).isBlank() ? "16:9" : stringVal(body.get("aspectRatio")).trim();
-        if ("9:16".equals(aspectRatio)) {
-            aspectRatio = "16:9";
-        }
         if (!VALID_ASPECT_RATIOS.contains(aspectRatio)) {
-            throw ApiException.badRequest("aspectRatio 仅支持 16:9 横屏画幅。");
+            throw ApiException.badRequest("aspectRatio 仅支持 16:9 横屏或 9:16 竖屏画幅。");
         }
 
         String rawWorldPreset = stringVal(body.get("worldPreset")).trim().toLowerCase();
@@ -135,7 +129,7 @@ public class VideoPlanningService {
 
         String rawBgmId = stringVal(body.get("bgmId")).trim();
         String bgmId = (rawBgmId.isEmpty() || "none".equalsIgnoreCase(rawBgmId)) ? "" : rawBgmId;
-        if ("silent".equals(audioMode)) {
+        if ("silent".equals(audioMode) || "cinema_sfx".equals(audioMode)) {
             bgmId = "";
         } else if ("beat_sync".equals(audioMode) && bgmId.isEmpty()) {
             bgmId = "pulse-minimal-120";
@@ -166,7 +160,7 @@ public class VideoPlanningService {
         record.put("aspectRatio", aspectRatio);
         record.put("worldPreset", worldPreset);
         record.put("ttsProvider", "edge-tts");
-        record.put("voiceId", stringVal(body.get("voiceId")).isBlank() ? "zh-CN-XiaoxiaoNeural" : stringVal(body.get("voiceId")).trim());
+        record.put("voiceId", VideoCinemaOptions.normalizeVoiceId(body.get("voiceId")));
         String contentTrack = resolveContentTrack(body, null);
         String visualMode = resolveVisualMode(body, null);
         int targetDurationSec = resolveTargetDurationSec(body, null);
@@ -175,9 +169,8 @@ public class VideoPlanningService {
         initialFactBundle.put("contentTrack", contentTrack);
         initialFactBundle.put("visualMode", visualMode);
         initialFactBundle.put("targetDurationSec", targetDurationSec);
-        if (autoWorldPreset) {
-            initialFactBundle.put("autoWorldPreset", true);
-        }
+        initialFactBundle.put("subtitleStyle", VideoCinemaOptions.resolveSubtitleStyle(body, null));
+        if (autoWorldPreset) initialFactBundle.put("autoWorldPreset", true);
         if (!directionHint.isBlank()) {
             initialFactBundle.put("directionHint", directionHint);
         }
@@ -303,6 +296,7 @@ public class VideoPlanningService {
         payload.put("knowledgeMode", km);
         payload.put("contentTrack", contentTrack);
         payload.put("visualMode", visualMode);
+        payload.put("aspectRatio", stringVal(project.get("aspectRatio")).isBlank() ? "16:9" : stringVal(project.get("aspectRatio")));
         payload.put("targetDurationSec", targetDurationSec);
         payload.put("referenceText", project.getOrDefault("referenceText", ""));
         String styleIdStr = stringVal(project.get("styleId")).trim();
@@ -343,10 +337,9 @@ public class VideoPlanningService {
         factBundle.put("contentTrack", contentTrack);
         factBundle.put("visualMode", visualMode);
         factBundle.put("targetDurationSec", targetDurationSec);
+        factBundle.put("subtitleStyle", VideoCinemaOptions.resolveSubtitleStyle(body, project));
         String initialHint = truncateText(stringVal(existingFactBundle.get("directionHint")).trim(), 300);
-        if (!initialHint.isBlank()) {
-            factBundle.put("directionHint", initialHint);
-        }
+        if (!initialHint.isBlank()) factBundle.put("directionHint", initialHint);
         if (!stringVal(res.get("visualBible")).isBlank()) factBundle.put("visualBible", stringVal(res.get("visualBible")));
         if (!stringVal(res.get("oneLineThesis")).isBlank()) factBundle.put("oneLineThesis", stringVal(res.get("oneLineThesis")));
         if (!stringVal(res.get("ahaMoment")).isBlank()) factBundle.put("ahaMoment", stringVal(res.get("ahaMoment")));
@@ -471,22 +464,20 @@ public class VideoPlanningService {
     }
 
     public Map<String, Object> approveSample(long userId, String projectId) {
-        repository.findProject(userId, projectId)
+        Map<String, Object> project = repository.findProject(userId, projectId)
                 .orElseThrow(() -> ApiException.notFound("视频项目不存在。"));
         List<Map<String, Object>> scenes = repository.listScenes(userId, projectId);
-        if (scenes.isEmpty()) {
-            throw ApiException.badRequest("请先生成分镜与第 1 段样片，再确认放行。");
-        }
+        if (scenes.isEmpty()) throw ApiException.badRequest("请先生成分镜与第 1 段样片，再确认放行。");
         Map<String, Object> first = scenes.get(0);
-        if (stringVal(first.get("previewClipUrl")).isBlank()) {
-            throw ApiException.badRequest("第 1 段样片尚未生成，请先点击「生成首段样片」。");
-        }
+        if (stringVal(first.get("previewClipUrl")).isBlank()) throw ApiException.badRequest("第 1 段样片尚未生成，请先点击「生成首段样片」。");
+        String pilotAnchor = VideoCinemaOptions.persistPilotStyleAnchorIfPresent(repository, userId, projectId, project, first);
         repository.updateProjectSampleApproved(userId, projectId, true);
-        return Map.of(
-                "ok", true,
-                "sampleApproved", true,
-                "project", support.signProjectUrls(repository.findProject(userId, projectId).orElseThrow())
-        );
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("ok", true);
+        out.put("sampleApproved", true);
+        if (!pilotAnchor.isBlank()) out.put("pilotStyleAnchor", pilotAnchor);
+        out.put("project", support.signProjectUrls(repository.findProject(userId, projectId).orElseThrow()));
+        return out;
     }
 
     @SuppressWarnings("unchecked")
@@ -532,6 +523,7 @@ public class VideoPlanningService {
         Map<String, Object> style = support.resolveStyleForProject(userId, styleIdStr, worldPreset);
         Map<String, Object> payload = new LinkedHashMap<>();
         payload.put("userId", userId);
+        payload.put("projectId", projectId);
         payload.put("topic", project.get("topic"));
         payload.put("knowledgeMode", km);
         payload.put("contentTrack", contentTrack);
@@ -561,8 +553,11 @@ public class VideoPlanningService {
             // 0 tells Python to pick scene count from targetDurationSec (auto 2-6 or explicit tier)
             resolvedSceneCount = 0;
         }
+        boolean synthesizeTts = (body == null || body.get("synthesizeTts") == null)
+                ? "narrated".equals(project.get("audioMode"))
+                : Boolean.TRUE.equals(body.get("synthesizeTts"));
         payload.put("sceneCount", resolvedSceneCount);
-        payload.put("synthesizeTts", body != null && Boolean.TRUE.equals(body.get("synthesizeTts")));
+        payload.put("synthesizeTts", synthesizeTts);
         payload.put("styleName", stringVal(project.get("styleId")).isBlank() ? "" : stringVal(style.get("name")));
         payload.put("styleMeta", style.getOrDefault("meta", Map.of()));
 
@@ -591,11 +586,10 @@ public class VideoPlanningService {
         factBundle.put("contentTrack", contentTrack);
         factBundle.put("visualMode", visualMode);
         factBundle.put("targetDurationSec", targetDurationSec);
-        if (!initialHint.isBlank()) {
-            factBundle.put("directionHint", initialHint);
-        } else if (!effectiveHint.isBlank()) {
-            factBundle.put("directionHint", effectiveHint);
-        }
+        factBundle.put("subtitleStyle", VideoCinemaOptions.resolveSubtitleStyle(body, project));
+        if (!stringVal(res.get("sharedVisualCode")).isBlank()) factBundle.put("sharedVisualCode", stringVal(res.get("sharedVisualCode")));
+        if (!initialHint.isBlank()) factBundle.put("directionHint", initialHint);
+        else if (!effectiveHint.isBlank()) factBundle.put("directionHint", effectiveHint);
         if (!reqHint.isBlank()) {
             factBundle.put("lastDirectionHint", reqHint);
         }
@@ -665,7 +659,9 @@ public class VideoPlanningService {
         if ((narrationChanged || beatsChanged || subtitlesChanged) && !projectId.isBlank()) {
             repository.findProject(userId, projectId).ifPresent(project -> {
                 String audioMode = stringVal(project.get("audioMode"));
+                boolean isNarrated = "narrated".equals(audioMode);
                 boolean needRefresh = ("beat_sync".equals(audioMode) && (beatsChanged || subtitlesChanged))
+                        || (isNarrated && (narrationChanged || subtitlesChanged))
                         || subtitlesChanged;
                 if (!needRefresh) return;
                 try {
@@ -678,6 +674,8 @@ public class VideoPlanningService {
                     tPayload.put("beatCount", beatCount);
                     tPayload.put("bgmBpm", project.getOrDefault("bgmBpm", 120));
                     tPayload.put("bgmBeatOffsetMs", project.getOrDefault("bgmBeatOffsetMs", 0));
+                    tPayload.put("voiceId", VideoCinemaOptions.normalizeVoiceId(project.get("voiceId")));
+                    tPayload.put("synthesizeTts", isNarrated);
                     tPayload.put("subtitles", subtitles);
                     if (existing.get("durationSec") instanceof Number durNum && durNum.doubleValue() > 0) {
                         tPayload.put("durationSec", durNum.doubleValue());
@@ -686,21 +684,15 @@ public class VideoPlanningService {
                     if (refreshed != null && Boolean.TRUE.equals(refreshed.get("ok"))) {
                         int durMs = refreshed.get("audioDurationMs") instanceof Number n ? n.intValue() : 14000;
                         int refreshedBeatCount = refreshed.get("beatCount") instanceof Number n
-                                ? Math.max(4, Math.min(64, n.intValue()))
-                                : beatCount;
+                                ? Math.max(4, Math.min(64, n.intValue())) : beatCount;
                         List<?> beats = refreshed.get("beats") instanceof List<?> l ? l : List.of();
                         List<?> words = refreshed.get("audioWords") instanceof List<?> l ? l : List.of();
                         List<?> newSamples = refreshed.get("sampleTimes") instanceof List<?> l && !l.isEmpty() ? l : sampleTimes;
-                        repository.updateSceneTiming(
-                                userId,
-                                sceneId,
-                                refreshedBeatCount,
-                                beats,
-                                stringVal(refreshed.get("audioUrl")),
-                                durMs,
-                                words,
-                                newSamples
-                        );
+                        repository.updateSceneTiming(userId, sceneId, refreshedBeatCount, beats, stringVal(refreshed.get("audioUrl")), durMs, words, newSamples);
+                        if (isNarrated && refreshed.get("subtitles") instanceof List<?> alignedSubs && !alignedSubs.isEmpty()) {
+                            repository.updateSceneSubtitles(userId, sceneId, alignedSubs);
+                        }
+                        if (!stringVal(refreshed.get("ttsWarning")).isBlank()) timingWarning[0] = stringVal(refreshed.get("ttsWarning"));
                     }
                 } catch (Exception ex) {
                     log.warn("refreshSceneTiming failed for scene={} project={}: {}", sceneId, projectId, ex.getMessage());

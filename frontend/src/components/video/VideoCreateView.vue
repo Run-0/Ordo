@@ -44,6 +44,25 @@
           </div>
 
           <div class="vp-field">
+            <label>画面比例</label>
+            <div id="video-aspect-ratio-chips" class="vp-chip-row" role="radiogroup" aria-label="画面比例">
+              <button
+                v-for="opt in s.aspectRatioOptions"
+                :key="opt.value"
+                type="button"
+                role="radio"
+                :aria-checked="s.createForm.aspectRatio === opt.value"
+                class="vp-dir-chip"
+                :class="{ active: s.createForm.aspectRatio === opt.value }"
+                :disabled="s.busy"
+                @click="s.createForm.aspectRatio = opt.value"
+              >
+                {{ opt.label }}
+              </button>
+            </div>
+          </div>
+
+          <div class="vp-field">
             <label>画面画法</label>
             <div id="video-visual-mode-chips" class="vp-chip-row" role="radiogroup" aria-label="画面画法">
               <button
@@ -149,6 +168,25 @@
           </div>
 
           <div class="vp-field">
+            <label>电影字幕</label>
+            <div id="video-subtitle-style-picker" class="vp-audio-seg" role="radiogroup" aria-label="电影字幕样式">
+              <button
+                v-for="opt in s.subtitleStyleOptions"
+                :key="opt.value"
+                type="button"
+                role="radio"
+                :aria-checked="s.createForm.subtitleStyle === opt.value"
+                class="vp-audio-seg-btn"
+                :class="{ active: s.createForm.subtitleStyle === opt.value }"
+                :disabled="s.busy"
+                @click="s.createForm.subtitleStyle = opt.value"
+              >
+                {{ opt.label }}
+              </button>
+            </div>
+          </div>
+
+          <div class="vp-field">
             <label>背景声音</label>
             <div id="video-audio-mode-picker" class="vp-audio-seg" role="radiogroup" aria-label="背景声音">
               <button
@@ -167,9 +205,19 @@
             </div>
           </div>
 
-          <div v-if="s.createForm.audioMode === 'beat_sync'" class="vp-field">
+          <div v-if="s.createForm.audioMode === 'narrated'" class="vp-field">
+            <label>配音声线（免费本地对齐）</label>
+            <n-select
+              id="video-voice-select"
+              v-model:value="s.createForm.voiceId"
+              :options="s.voicePresetOptions"
+              :disabled="s.busy"
+            />
+          </div>
+
+          <div v-if="s.createForm.audioMode === 'beat_sync' || s.createForm.audioMode === 'narrated'" class="vp-field">
             <div class="vp-field-head">
-              <label>选择配乐</label>
+              <label>{{ s.createForm.audioMode === 'narrated' ? '背景配乐（轻柔垫底）' : '选择配乐' }}</label>
               <div class="vp-field-ops">
                 <n-button
                   v-if="s.createForm.bgmId && !s.createForm.bgmId.startsWith('pulse-') && !s.createForm.bgmId.startsWith('data-') && !s.createForm.bgmId.startsWith('warm-')"
@@ -197,7 +245,7 @@
             <n-select
               id="video-bgm-select"
               v-model:value="s.createForm.bgmId"
-              :options="s.bgmSelectOptions"
+              :options="s.createForm.audioMode === 'narrated' ? s.narratedBgmSelectOptions : s.bgmSelectOptions"
               :disabled="s.busy"
               @update:value="s.onBgmChange"
             />

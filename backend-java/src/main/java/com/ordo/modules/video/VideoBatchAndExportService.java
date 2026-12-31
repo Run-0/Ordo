@@ -62,12 +62,20 @@ final class VideoBatchAndExportService {
         String aspectRatio = stringVal(project.get("aspectRatio")).isBlank() ? "16:9" : stringVal(project.get("aspectRatio"));
         boolean sampleApproved = Boolean.TRUE.equals(project.get("sampleApproved"));
         boolean sampleOnly = body != null && Boolean.TRUE.equals(body.get("sampleOnly"));
-        if (!sampleOnly && "16:9".equals(aspectRatio) && !sampleApproved && scenes.size() > 1) {
-            throw new ApiException(
-                    HttpStatus.CONFLICT,
-                    "请先生成并验收第 1 段 30 秒样片，点击「画风满意，生成全片」后再解锁后续段落。",
-                    "SAMPLE_APPROVAL_REQUIRED"
-            );
+        boolean skipSampleGate = body != null && Boolean.TRUE.equals(body.get("skipSampleGate"));
+        if (!sampleOnly && !sampleApproved && scenes.size() > 1) {
+            if (skipSampleGate) {
+                repository.updateProjectSampleApproved(userId, projectId, true);
+            } else {
+                throw new ApiException(
+                        HttpStatus.CONFLICT,
+                        "请先生成并验收第 1 段试片，点击「画风满意，生成全片」后再解锁后续段落。",
+                        "SAMPLE_APPROVAL_REQUIRED"
+                );
+            }
+        }
+        if (!sampleOnly && scenes.size() > 1 && !stringVal(scenes.get(0).get("codeContent")).isBlank()) {
+            VideoCinemaOptions.persistPilotStyleAnchorIfPresent(repository, userId, projectId, project, scenes.get(0));
         }
         List<Map<String, Object>> targetScenes = sampleOnly ? List.of(scenes.get(0)) : scenes;
 
@@ -449,9 +457,13 @@ final class VideoBatchAndExportService {
                     rPayload.put("fps", fps);
                     rPayload.put("beats", scene.getOrDefault("beats", List.of()));
                     rPayload.put("subtitles", scene.getOrDefault("subtitles", List.of()));
-                    rPayload.put("styleMeta", style.getOrDefault("meta", Map.of()));
+                    rPayload.put("styleMeta", VideoCinemaOptions.enrichStyleMeta(style, project));
                     rPayload.put("audioMode", project.get("audioMode"));
                     rPayload.put("hideSubtitles", hideSubtitles);
+                    String sharedVisualCode = VideoCinemaOptions.extractSharedVisualCode(project);
+                    if (!sharedVisualCode.isBlank()) {
+                        rPayload.put("sharedVisualCode", sharedVisualCode);
+                    }
                     Map<String, Object> renderRes = pythonVideoClient.renderScene(rPayload, currentTraceId());
                     support.checkJobNotCancelled(jobId);
                     clipUrl = stringVal(renderRes.get("renderedClipUrl"));

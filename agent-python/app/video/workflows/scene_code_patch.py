@@ -223,7 +223,9 @@ def _extract_html_code_block(cleaned: str) -> str:
 
 
 def _resolve_dimensions(aspect_ratio: str) -> tuple[int, int]:
-    del aspect_ratio
+    clean = str(aspect_ratio or "16:9").strip()
+    if clean == "9:16":
+        return (1080, 1920)
     return (1920, 1080)
 
 

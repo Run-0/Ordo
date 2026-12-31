@@ -164,7 +164,7 @@ final class VideoSceneCodeService {
         List<Map<String, Object>> allScenes = repository.listScenes(userId, projectId);
         int sceneOrder = ((Number) scene.get("sceneOrder")).intValue();
         String prevSummary = buildPreviousSceneSummary(allScenes, sceneOrder);
-        String visualBible = project.get("factBundle") instanceof Map<?, ?> fb ? stringVal(fb.get("visualBible")) : "";
+        String visualBible = VideoCinemaOptions.composeEffectiveVisualBible(project, sceneOrder);
 
         boolean ownJob = (parentJobId == null || parentJobId.isBlank());
         String jobId = ownJob ? "vjob_" + UUID.randomUUID().toString().replace("-", "").substring(0, 12) : parentJobId;
@@ -211,8 +211,12 @@ final class VideoSceneCodeService {
         payload.put("scene", sceneBrief);
         payload.put("styleSlug", style.get("slug"));
         payload.put("styleMarkdown", style.get("compiledStyleMarkdown"));
-        payload.put("styleMeta", style.getOrDefault("meta", Map.of()));
+        payload.put("styleMeta", VideoCinemaOptions.enrichStyleMeta(style, project));
         payload.put("audioMode", project.get("audioMode"));
+        String sharedVisualCode = VideoCinemaOptions.extractSharedVisualCode(project);
+        if (!sharedVisualCode.isBlank()) {
+            payload.put("sharedVisualCode", sharedVisualCode);
+        }
         String instruction = body != null ? stringVal(body.get("instruction")).trim() : "";
         boolean preserveExisting = body == null || !Boolean.FALSE.equals(body.get("preserveExistingCode"));
         String existingCode = stringVal(scene.get("codeContent")).trim();

@@ -13,9 +13,10 @@ Shared constraints verified across PostgreSQL Flyway migrations, `backend-java`,
 - Node (`render-worker-node/server.mjs`): return HTTP `503` with `{"isInfraError": true, ...}` on browser/FFmpeg/CDP infrastructure failures (distinct from scene code 4xx/500 errors).
 - Python (`agent-python/app/video/renderer_client.py`): propagate `isInfraError` flag faithfully so callers avoid blaming user scene HTML.
 
-### 3. Video `audio_mode` Enum & V5 Silent/BGM/SFX Semantics
-- DB DDL (`backend-java/src/main/resources/db/migration/V8__video_audio_mode_cinema_sfx.sql`, `backend-java/src/main/resources/db/migration/V15__video_audio_mode_silent.sql`): supports silent, BGM, and cinema SFX modes (no narration TTS per `ADR-0001`).
-- Java / Python / Frontend: silent export must never silently fall back to the master video track URL.
+### 3. Video `audio_mode` Enum & Cinema V2 Narrated / Silent / BGM / SFX Semantics
+- DB DDL (`backend-java/src/main/resources/db/migration/V8__video_audio_mode_cinema_sfx.sql`, `backend-java/src/main/resources/db/migration/V15__video_audio_mode_silent.sql`): supports `cinema_sfx`, `beat_sync`, `narrated`, and `silent` modes (see updated `ADR-0001`).
+- Python (`agent-python/app/video/audio/narration_align.py`, `mux.py`): `narrated` synthesizes word-aligned `edge-tts` tracks and mixes them with ducked BGM/ambient bed; offline TTS degrades with warnings.
+- Java / Python / Frontend: silent export (`audioModeOverride='silent'`, optional `hideSubtitles=true`) must never overwrite or silently fall back to the master video track URL.
 
 ### 4. Multi-Tenant Isolation Key (`user_id`)
 - Every tenant-owned table and repository mutation (`backend-java/src/main/java/com/ordo/modules/video/VideoRepository.java` and sibling repositories) must constrain `WHERE ... AND user_id = ?`.

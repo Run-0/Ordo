@@ -66,7 +66,11 @@ def _generate_locked_cue_code(
             {"cueIndex": i, **(raw_subs[i] if i < len(raw_subs) and isinstance(raw_subs[i], dict) else {})}
             for i in selected_cues
         ]
-        locked_system_prompt = build_locked_cue_system_prompt(selected_cues, build_scene_recipe_rule(resolved_vm))
+        locked_system_prompt = build_locked_cue_system_prompt(
+            selected_cues,
+            build_scene_recipe_rule(resolved_vm),
+            aspect_ratio=str(state.get("aspect_ratio") or "16:9"),
+        )
         locked_brief = {
             "segmentOrder": scene.get("sceneOrder", s_idx + 1),
             "title": scene.get("keyword", ""),
@@ -176,6 +180,8 @@ def generate_scene_code_step(state: dict[str, Any]) -> dict[str, Any]:
     feedback = state.get("feedback") or ""
     selected_cues = list(state.get("selected_cue_indices") or [])
     legacy_cue_lock = bool(state.get("legacy_cue_lock"))
+    aspect_ratio = str(state.get("aspect_ratio") or "16:9").strip()
+    shared_visual_code = str(state.get("shared_visual_code") or "").strip()
     s_idx = int(state.get("scene_index") or 0)
     metaphors = list(state.get("concept_metaphors") or [])
     resolved_vm = _resolve_effective_visual_mode(state.get("visual_mode"), scene, metaphors, s_idx)
@@ -193,12 +199,18 @@ def generate_scene_code_step(state: dict[str, Any]) -> dict[str, Any]:
             force_whole=force_whole,
             scene=scene,
             selected_cues=selected_cues,
+            aspect_ratio=aspect_ratio,
         )
         _, theme_label = _resolve_theme_tone(style_meta, world_preset)
-        base_system_prompt = build_scene_system_prompt(build_scene_recipe_rule(resolved_vm))
+        base_system_prompt = build_scene_system_prompt(
+            build_scene_recipe_rule(resolved_vm),
+            aspect_ratio=aspect_ratio,
+            has_shared_visual=bool(shared_visual_code),
+        )
         segment_brief = {
             "segmentOrder": scene.get("sceneOrder", s_idx + 1),
             "title": scene.get("keyword", ""),
+            "aspectRatio": aspect_ratio,
             "durationSec": scene.get("durationSec", 16.0),
             "visualMode": resolved_vm,
             "visualStage": scene.get("visualIntent", ""),
@@ -207,12 +219,12 @@ def generate_scene_code_step(state: dict[str, Any]) -> dict[str, Any]:
         try:
             chat_messages = _fit_scene_messages_to_byte_budget(
                 base_system_prompt + partial_rules,
-                header=f"当前第 {s_idx + 1} / {total_scenes} 连续段 | 画法={resolved_vm} | 主题明暗={theme_label}（严禁空心卡片与写死底色） | 音频={audio_mode}\n",
+                header=f"当前第 {s_idx + 1} / {total_scenes} 连续段 | 画幅={aspect_ratio} | 画法={resolved_vm} | 主题明暗={theme_label}（严禁空心卡片与写死底色） | 音频={audio_mode}\n",
                 visual_bible=str(state.get("visual_bible") or "").strip(),
                 metaphors=metaphors,
                 prev_summary=str(state.get("prev_scene_summary") or "").strip(),
                 style_md=style_md,
-                brief_label="本段导演分镜（底部字幕已由引擎托管，请围绕 subtitles 时间轴用指定画法全力演活上方 80% 舞台）：\n",
+                brief_label="本段导演分镜（底部字幕已由引擎托管，请围绕 subtitles 时间轴全力演活主舞台）：\n",
                 brief_obj=segment_brief,
                 instruction=instruction,
                 feedback=feedback,
@@ -248,17 +260,6 @@ def generate_scene_code_step(state: dict[str, Any]) -> dict[str, Any]:
                 "patch_retries": int(state.get("patch_retries") or 0) + 1,
                 "force_whole_output": True,
                 "feedback": patch_err,
-                "usage_records": usage_records,
-            }
-        if used_existing and legacy_cue_lock and not force_whole:
-            lock_err = "旧片段锁区模式必须输出 SEARCH/REPLACE 精确补丁块，已拦截整段重写。"
-            return {
-                "attempt": attempt,
-                "code": base_code,
-                "patch_error": lock_err,
-                "patch_retries": int(state.get("patch_retries") or 0) + 1,
-                "force_whole_output": True,
-                "feedback": lock_err,
                 "usage_records": usage_records,
             }
         code = decode_html_unicode_escapes(normalize_generated_cue_document(_extract_html_code_block(cleaned)))

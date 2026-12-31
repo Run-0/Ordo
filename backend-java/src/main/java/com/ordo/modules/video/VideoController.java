@@ -347,6 +347,8 @@ public class VideoController {
         if (lower.endsWith(".mp4")) mediaType = MediaType.valueOf("video/mp4");
         else if (lower.endsWith(".png")) mediaType = MediaType.IMAGE_PNG;
         else if (lower.endsWith(".mp3")) mediaType = MediaType.valueOf("audio/mpeg");
+        else if (lower.endsWith(".wav")) mediaType = MediaType.valueOf("audio/wav");
+        else if (lower.endsWith(".m4a")) mediaType = MediaType.valueOf("audio/mp4");
         else if (lower.endsWith(".srt")) mediaType = MediaType.valueOf("application/x-subrip;charset=utf-8");
 
         ResponseEntity.BodyBuilder builder = ResponseEntity.ok()

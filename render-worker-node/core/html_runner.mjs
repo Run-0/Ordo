@@ -64,10 +64,14 @@ export async function runHtmlSceneJob(job) {
   const subtitles = Array.isArray(job.subtitles) ? job.subtitles : [];
   const hideSubtitles = Boolean(job.hideSubtitles);
   const styleMeta = job.styleMeta && typeof job.styleMeta === 'object' ? job.styleMeta : {};
+  const sharedVisualCode = typeof job.sharedVisualCode === 'string' ? job.sharedVisualCode.trim() : '';
 
   validateHtmlSceneSafety(job.code);
+  if (sharedVisualCode) {
+    validateHtmlSceneSafety(sharedVisualCode);
+  }
   const cssSyntaxErrors = validateHtmlCssSyntax(job.code);
-  const htmlDoc = wrapHtmlSceneDocument(job.code, { width, height, duration, beats, styleMeta, subtitles, hideSubtitles });
+  const htmlDoc = wrapHtmlSceneDocument(job.code, { width, height, duration, beats, styleMeta, subtitles, hideSubtitles, sharedVisualCode });
 
   return withHeadlessPage(htmlDoc, { width, height }, async (cdp) => {
     if (cdp.pageExceptions.length > 0) {
@@ -139,9 +143,9 @@ export async function runHtmlSceneJob(job) {
       return { ok: true, mode, engine: 'html-svg-cdp', sfxEvents, ...info };
     }
 
-    // QC (and optional qc_and_preview)
-    const useSixFrameCinema = isLandscape || (Array.isArray(job.sampleTimes) && job.sampleTimes.length >= 4);
-    const defaultFractions = useSixFrameCinema ? [0.12, 0.28, 0.45, 0.62, 0.78, 0.92] : [0.2, 0.5, 0.8];
+    // QC (and optional qc_and_preview) — 6-frame cinema grid for both 16:9 and 9:16
+    const useSixFrameCinema = true;
+    const defaultFractions = [0.12, 0.28, 0.45, 0.62, 0.78, 0.92];
     const defaultTimes = defaultFractions.map((f) => Number((duration * f).toFixed(4)));
     let customTimes = defaultTimes;
     if (Array.isArray(job.sampleTimes) && job.sampleTimes.length > 0) {
@@ -195,7 +199,7 @@ export async function runHtmlSceneJob(job) {
       width,
       height,
       hasSubtitles: subtitles.some((s) => s && String(s.text || '').trim().length > 0),
-      hideSubtitles,
+      hideSubtitles: hideSubtitles || String(styleMeta?.subtitleStyle || '').trim().toLowerCase() === 'none',
       cssSyntaxErrors,
       isLandscape,
       visualMode: String(job.visualMode || 'auto'),

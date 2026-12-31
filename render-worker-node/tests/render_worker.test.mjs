@@ -740,3 +740,70 @@ test('assertSafePath allows nested non-existent tmp paths, normalizes case on wi
     fs.rmSync(base, { recursive: true, force: true });
   }
 });
+
+test('9:16 portrait render, cinematic blur-fade serif subtitles, sharedVisualCode, and VFX primitives pass QC', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(resolveRenderTmpDir(), 'ordo-portrait-test-'));
+  try {
+    const sharedMotif = `<script>
+      window.OrdoSharedMotif = {
+        drawEmber(ctx, x, y, r, t) {
+          OrdoMotion.drawRadialGlow(ctx, x, y, r * (1 + 0.15 * Math.sin(t * 4)), '#F59E0B', 0.55);
+        }
+      };
+    </script>`;
+    const portraitHtml = `<!doctype html>
+<html lang="zh-CN">
+<head><style>
+  body { background: #120E2E; color: var(--ink); font-family: var(--font-serif); }
+  #cv { position: absolute; inset: 0; width: 1080px; height: 1920px; }
+  .cap { position: absolute; top: 220px; left: 88px; right: 88px; text-align: center; font-size: 64px; font-weight: 700; }
+</style></head>
+<body>
+  <canvas id="cv" width="1080" height="1920"></canvas>
+  <div id="cap" class="cap">白烟里的蜡蒸气</div>
+  <script>
+    const cv = document.getElementById('cv');
+    const ctx = cv.getContext('2d');
+    const field = OrdoMotion.createParticleField(42, { xMin: 120, xMax: 960, yMin: 360, yMax: 1360, seed: 7 });
+    OrdoMotion.mountAtmosphere({ halftone: true, vignette: true, glow: true, glowColor: '#F59E0B' });
+    OrdoMotion.registerScene((t, dur) => {
+      const vp = OrdoMotion.getViewport();
+      ctx.clearRect(0, 0, vp.width, vp.height);
+      OrdoMotion.drawSmokeRibbon(ctx, { t, originX: 540, originY: 1180, height: 460, width: 42, warmColor: 'rgba(251,146,60,0.34)' });
+      OrdoMotion.drawParticles(ctx, field, t, { color: '#FBBF24' });
+      window.OrdoSharedMotif.drawEmber(ctx, 540, 1180, 96, t);
+      OrdoMotion.focusBlur('#cap', (1 - OrdoMotion.seg(t, 0, 0.5)) * 4, 1);
+    });
+  </script>
+</body>
+</html>`;
+    const previewMp4 = path.join(tmpDir, 'portrait_preview.mp4');
+    const res = await runSandboxJob({
+      mode: 'qc_and_preview',
+      code: portraitHtml,
+      sharedVisualCode: sharedMotif,
+      width: 1080,
+      height: 1920,
+      duration: 2.0,
+      previewFps: 10,
+      subtitles: [{ startSec: 0, endSec: 2.0, text: '当火苗触碰到这缕白烟，蜡烛重新燃烧' }],
+      outputDir: tmpDir,
+      previewOutputPath: previewMp4,
+      styleMeta: {
+        bgStops: ['#120E2E', '#21143E', '#0B081C'],
+        accent: '#F59E0B',
+        textPrimary: '#F5F1E8',
+        subtitleStyle: 'cinematic_serif',
+      },
+    });
+    assert.equal(res.ok, true);
+    assert.equal(res.qcReport.passed, true, JSON.stringify(res.qcReport.issues));
+    assert.equal(res.keyframes.length, 6);
+    assert.ok(fs.existsSync(res.contactSheetPath));
+    assert.ok(fs.existsSync(res.vlmAnchorSheetPath));
+    assert.equal(res.previewClip.width, 720);
+    assert.equal(res.previewClip.height, 1280);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

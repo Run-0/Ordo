@@ -23,7 +23,7 @@ VALID_DRAW_MODES = (
     "mass_simulation",
     "curve_reveal",
 )
-VALID_AUDIO_MODES = ("cinema_sfx", "beat_sync", "silent")
+VALID_AUDIO_MODES = ("cinema_sfx", "beat_sync", "narrated", "silent")
 VALID_CONTENT_TRACKS = ("auto", "business_data", "tech_architecture", "thinking_cards")
 FORBIDDEN_PPT_TERMS: tuple[str, ...] = ()
 VALID_TARGET_DURATIONS = (0, 30, 60, 120, 180)

@@ -71,11 +71,10 @@ def _default_vlm_review(
     vlm_config: LlmConfig | None,
     *,
     is_blind_16x9: bool = True,
+    aspect_ratio: str = "16:9",
 ) -> dict[str, Any]:
     """
-    Level 2 VLM review:
-    - V3 16:9 cinema mode: subtitle-free 6-frame 3x2 contact sheet blind 4-question director audit.
-    - Legacy V2 9:16 mode: 3-frame contact sheet review.
+    Level 2 VLM review: 6-frame cinema contact sheet audit for both 16:9 and 9:16.
     Zero-cost pass-through when `vlm_config` is not configured.
     """
     if vlm_config is None or not contact_sheet_path.exists():
@@ -88,18 +87,27 @@ def _default_vlm_review(
         }
 
     data_url = _encode_vlm_sheet_data_url(contact_sheet_path)
+    is_portrait = str(aspect_ratio or "16:9").strip() == "9:16"
+    use_six_frame = is_blind_16x9 or is_portrait
     try:
         client = AsyncLlmClient(vlm_config)
-        if is_blind_16x9:
+        if use_six_frame:
+            anchor_desc = (
+                "蓝虚线为 x=72/540/1008 与 y=760 中心线，红虚线为 y=1536 底部字幕与手机安全警戒线"
+                if is_portrait
+                else "蓝虚线为 x=220/960/1700 与 y=420 中心线，红虚线为 y=840 底部字幕警戒线"
+            )
+            sub_y_limit = "y <= 1536" if is_portrait else "y <= 840"
+            dim_title = "9:16 竖屏" if is_portrait else "16:9 横屏"
             sys_prompt = (
-                "你是 16:9 信息动效短片视觉总监（对标 Bloomberg / Apple 发布会 / ByteByteGo），正在做“6 帧无字幕拼图排版与可读性审计”。\n"
-                "图中已叠加仅用于审片的极淡坐标锚点参考线（蓝虚线为 x=220/960/1700 与 y=420 中心线，红虚线为 y=840 底部字幕警戒线），"
+                f"你是 {dim_title} 电影感知识科普短片视觉总监（对标 3Blue1Brown / Vox / #vibe知识大赏），正在做“6 帧拼图审美与可读性审计”。\n"
+                f"图中已叠加仅用于审片的极淡坐标锚点参考线（{anchor_desc}），"
                 "切勿把参考线误判为画面缺陷，而是借助它们给出精确的坐标与间距修正指令。\n"
-                "请看这 6 帧无字幕拼图，对照分镜意图严格排查五个硬问题：\n"
-                "1. 【排版对齐与层级】标题、大数字、图表、对比卡、角标是否整齐对齐且留白充足？有无拥挤、截断或廉价简笔画？\n"
-                "2. 【数值可读与对比度】深浅底上文字与数字对比度是否足够清晰？有无文字互相重叠或超出安全区？\n"
-                "3. 【字幕带隔离】内容底边是否控制在 y <= 840 红虚线以上，不侵入底部 80%–95% 字幕带？\n"
-                "4. 【动效推进】相邻帧之间，大数字滚动、成本条分段展开、折线轨迹显影或对比卡片入场是否清晰可见？\n"
+                "请看这 6 帧拼图，对照分镜意图严格排查五个核心问题：\n"
+                "1. 【审美层级与大留白】构图是否干净有呼吸感、具象图形/数据/光影是否精致？有无拥挤、裁切或廉价空心文字盒子？\n"
+                "2. 【可读性与对比度】深浅底上文字与数字对比度是否足够清晰？有无文字互相重叠或超出安全区？\n"
+                f"3. 【字幕带隔离】内容主体底边是否控制在 {sub_y_limit} 红虚线以上，不压底部电影字幕？\n"
+                "4. 【动效推进】相邻帧之间，图形演进、数值变化、光影粒子或镜头推拉是否清晰可见（非静止画面）？\n"
                 "5. 【数据口径角标】若为测算数据，角落是否安静标明口径说明而不喧宾夺主？\n\n"
                 "严重度分级与聚焦铁律：\n"
                 "- `critical`：仅用于硬伤（文字重叠/裁切/低对比度看不清、严重侵入字幕带、全程完全静止、主体空屏）；存在 `critical` 才设 `passed: false`。\n"
@@ -107,7 +115,7 @@ def _default_vlm_review(
                 "- `defects` 最多只列 **Top 3 最优先核心问题**。\n\n"
                 "严格输出 JSON：\n"
                 "{\"passed\": true|false, \"severity\": \"none\"|\"warn\"|\"critical\", "
-                "\"defects\": [{\"frame\": \"02\", \"issue\": \"具体排版/数据可读性问题（<=40字）\", \"fixInstruction\": \"精确坐标/字号/间距/lib组件修改指令\"}], "
+                "\"defects\": [{\"frame\": \"02\", \"issue\": \"具体排版/审美/可读性问题（<=40字）\", \"fixInstruction\": \"精确坐标/字号/间距/光影修改指令\"}], "
                 "\"feedback\": \"汇总给下一轮代码生成的精简修改清单（<=200字）\"}"
             )
             sub_brief = [
@@ -197,6 +205,7 @@ def run_vlm_refine_flow(
     scene_index: int = 0,
     total_scenes: int = 3,
     aspect_ratio: str = "16:9",
+    shared_visual_code: str = "",
     content_track: str = "auto",
     visual_mode: str = "auto",
     world_preset: str = "nocturne",
@@ -268,6 +277,7 @@ def run_vlm_refine_flow(
                 sample_times=audit_samples,
                 subtitles=list(scene.get("subtitles") or []) or None,
                 output_dir=resolved_work / "audit_kf",
+                shared_visual_code=shared_visual_code,
             )
         except RenderWorkerError as exc:
             raise WorkflowError(
@@ -279,7 +289,7 @@ def run_vlm_refine_flow(
         if raw_cand and Path(raw_cand).is_file():
             sheet_path = Path(raw_cand)
         raw_anchor = str(qc_res.get("vlmAnchorSheetPath") or "").strip()
-        if effective_aspect == "16:9" and raw_anchor and Path(raw_anchor).is_file():
+        if raw_anchor and Path(raw_anchor).is_file():
             audit_sheet_path = Path(raw_anchor)
 
     if sheet_path is None or not sheet_path.is_file():
@@ -287,7 +297,7 @@ def run_vlm_refine_flow(
 
     if audit_sheet_path is None:
         audit_sheet_path = sheet_path
-        if effective_aspect == "16:9" and hasattr(client, "annotate_vlm_sheet"):
+        if hasattr(client, "annotate_vlm_sheet"):
             try:
                 tmp_src = resolved_work / "audit_src_blind.png"
                 tmp_out = resolved_work / "audit_vlm_anchor.jpg"
@@ -316,7 +326,7 @@ def run_vlm_refine_flow(
             resolved_md,
             audit_scene,
             vlm_config,
-            is_blind_16x9=(effective_aspect == "16:9"),
+            aspect_ratio=effective_aspect,
         )
 
     audit_usage: list[dict[str, Any]] = []
@@ -373,6 +383,7 @@ def run_vlm_refine_flow(
             scene_index=scene_index,
             total_scenes=total_scenes,
             aspect_ratio=effective_aspect,
+            shared_visual_code=shared_visual_code,
             content_track=content_track,
             visual_mode=visual_mode,
             world_preset=world_preset,

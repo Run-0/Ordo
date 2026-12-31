@@ -198,12 +198,16 @@ export function evaluateDomQcSamples(samples, { width, height, hasSubtitles, hid
     });
   }
 
+  const subBandRatio = isLandscape ? 0.84 : 0.80;
+  const hostSubMinY = Math.round(height * (isLandscape ? 0.78 : 0.74));
+  const hostSubMaxBottom = height - 4;
+
   for (const sample of samples) {
     const tLabel = sample.t.toFixed(2);
     const tShort = sample.t.toFixed(1);
     const allBoxes = sample.boxes || [];
     if (allBoxes.length > capturedTextCount) capturedTextCount = allBoxes.length;
-    if (allBoxes.some((b) => b.isHostSub && b.y >= Math.round(height * 0.78) && b.y + b.h <= height - 4 && b.w > 10)) {
+    if (allBoxes.some((b) => b.isHostSub && b.y >= hostSubMinY && b.y + b.h <= hostSubMaxBottom && b.w > 10)) {
       hostSubVisibleCount += 1;
     }
     const nonSub = allBoxes.filter((b) => !b.isSub);
@@ -226,18 +230,19 @@ export function evaluateDomQcSamples(samples, { width, height, hasSubtitles, hid
       }
     }
 
-    // 2. Subtitle band intrusion on 16:9 cinema (merge fragmented inline spans & report CSS root cause)
-    if (isLandscape && hasSubtitles && !hideSubtitles) {
-      const subBandBoxes = nonSub.filter((b) => b.y + b.h > height * 0.84);
+    // 2. Subtitle band intrusion on both 16:9 and 9:16 when subtitles are visible
+    if (hasSubtitles && !hideSubtitles) {
+      const subBandBoxes = nonSub.filter((b) => b.y + b.h > height * subBandRatio);
       for (const b of mergeSameLineBoxes(subBandBoxes)) {
         const key = `SUBBAND:${b.selector || b.text}:${Math.round(b.y / 24)}`;
         if (!seenKeys.has(key)) {
           seenKeys.add(key);
           const selPart = b.selector ? `, 元素=${b.selector}` : '';
+          const minBottomPx = isLandscape ? 180 : 380;
           const absHint = b.absBottom
-            ? `；检测到 ${b.absBottom.selector} 使用了 position:${b.absBottom.position} (bottom:${b.absBottom.bottom})，它会无视父容器 padding-bottom:148px，请改为 bottom >= 180px 或取消绝对定位放回 Grid/Flex 正常流（不要只缩小字号）`
+            ? `；检测到 ${b.absBottom.selector} 使用了 position:${b.absBottom.position} (bottom:${b.absBottom.bottom})，它会无视父容器底部留白，请改为 bottom >= ${minBottomPx}px 或取消绝对定位放回 Grid/Flex 正常流（不要只缩小字号）`
             : '';
-          const fixMsg = `t=${tLabel}s 文字「${b.text}」侵入底部字幕带 (bottom=${b.y + b.h} > ${Math.round(height * 0.84)}, box=${b.x},${b.y},${b.w}x${b.h}${selPart})${absHint}`;
+          const fixMsg = `t=${tLabel}s 文字「${b.text}」侵入底部字幕带 (bottom=${b.y + b.h} > ${Math.round(height * subBandRatio)}, box=${b.x},${b.y},${b.w}x${b.h}${selPart})${absHint}`;
           issues.push({
             code: 'SUBTITLE_BAND_POLLUTION',
             userMessage: `第 ${tShort} 秒：文字「${b.text}」位置偏低，可能会被底部字幕挡住`,
@@ -296,8 +301,8 @@ export function evaluateDomQcSamples(samples, { width, height, hasSubtitles, hid
     });
   }
 
-  // 5. Host subtitle visibility gate on 16:9 when subtitles are expected
-  if (isLandscape && hasSubtitles && !hideSubtitles && hostSubVisibleCount === 0) {
+  // 5. Host subtitle visibility gate on both 16:9 and 9:16 when subtitles are expected
+  if (hasSubtitles && !hideSubtitles && hostSubVisibleCount === 0) {
     issues.push({
       code: 'SUBTITLE_MISSING',
       userMessage: '底部字幕未能正常显示，建议点一键修复恢复安全区布局',
@@ -307,7 +312,7 @@ export function evaluateDomQcSamples(samples, { width, height, hasSubtitles, hid
   }
 
   // 6. Anti-hollow-card & visual stage richness soft warning (never blocks render, lets user 1-click fix)
-  if (isLandscape && samples.length > 0) {
+  if (samples.length > 0) {
     const midSamples = samples.slice(1, Math.max(2, samples.length));
     const maxSvgShapes = Math.max(0, ...samples.map((s) => Number(s.visualStats?.svgGraphicCount || 0)));
     const anyCanvas = samples.some((s) => Boolean(s.visualStats?.hasCanvas));

@@ -7,6 +7,7 @@ from langgraph.graph import END, START, StateGraph
 
 from app.llm.client import AsyncLlmClient, LlmConfig, WorkflowError
 from app.video.audio.bgm_catalog import compute_scene_beats, get_bgm_info
+from app.video.audio.narration_align import apply_narration_to_scene, synthesize_and_store_scene_narration
 from app.video.facts.factory import create_fact_provider
 from app.video.facts.rag_kb_provider import RagRetrieverFn
 from app.video.workflows.shot_recipes import CONCRETE_VISUAL_MODES, VALID_VISUAL_MODES
@@ -116,6 +117,7 @@ class StoryboardState(TypedDict, total=False):
     aha_moment: str
     reference_text: str
     user_id: int | None
+    project_id: str
     kb_sources: list[dict[str, Any]] | None
     bgm_id: str
     bgm_bpm: int
@@ -231,9 +233,11 @@ def _build_storyboard_graph(rag_retriever: RagRetrieverFn | None = None):
             world_preset=world_preset,
             count_instruction=count_instruction,
             target_duration_sec=target_duration_sec,
+            aspect_ratio=str(state.get("aspect_ratio") or "16:9"),
         )
         user_payload: dict[str, Any] = {
             "topic": state.get("topic"),
+            "aspectRatio": str(state.get("aspect_ratio") or "16:9"),
             "worldPreset": world_preset,
             "styleName": state.get("style_name") or "",
             "visualBible": visual_bible,
@@ -269,13 +273,16 @@ def _build_storyboard_graph(rag_retriever: RagRetrieverFn | None = None):
                     )
                     continue
                 raise WorkflowError(
-                    f"模型返回的 16:9 电影分镜 JSON 无法解析，请重试。（{err_detail}）",
+                    f"模型返回的电影分镜 JSON 无法解析，请重试。（{err_detail}）",
                     status_code=502,
                     code="STORYBOARD_PARSE_ERROR",
                     usage_records=usage_records,
                 ) from exc
 
             raw_segs = parsed.get("segments") if isinstance(parsed, dict) else parsed
+            shared_motif_spec = str(parsed.get("sharedMotifSpec") or "").strip()[:300] if isinstance(parsed, dict) else ""
+            if shared_motif_spec and shared_motif_spec not in visual_bible:
+                visual_bible = f"{visual_bible}\n跨段共享主角规范：{shared_motif_spec}".strip() if visual_bible else f"跨段共享主角规范：{shared_motif_spec}"
             fell_back_to_scenes = False
             if not isinstance(raw_segs, list) or not raw_segs:
                 raw_segs = parsed.get("scenes") if isinstance(parsed, dict) else []
@@ -290,7 +297,7 @@ def _build_storyboard_graph(rag_retriever: RagRetrieverFn | None = None):
             )
             if not normalized or (fell_back_to_scenes and not any(s.get("subtitles") for s in normalized)):
                 raise WorkflowError(
-                    "模型返回的分镜缺少 16:9 连续电影字幕数组（subtitles），请重试。",
+                    "模型返回的分镜缺少连续电影字幕数组（subtitles），请重试。",
                     status_code=502,
                     code="STORYBOARD_EMPTY",
                     usage_records=usage_records,
@@ -316,34 +323,44 @@ def _build_storyboard_graph(rag_retriever: RagRetrieverFn | None = None):
         bpm = int(state.get("bgm_bpm") or bgm["bpm"])
         beat_offset_ms = int(state.get("bgm_beat_offset_ms") if state.get("bgm_beat_offset_ms") is not None else bgm["beatOffsetMs"])
         beat_sec = 60.0 / max(40, min(240, bpm))
+        do_tts = audio_mode == "narrated" and bool(state.get("synthesize_tts"))
+        warnings = list(state.get("validation_warnings") or [])
 
         timed_scenes: list[dict[str, Any]] = []
-        for s in state["scenes"]:
+        for idx, s in enumerate(state["scenes"], start=1):
             item = dict(s)
+            audio_words: list[dict[str, Any]] = []
+            audio_url = ""
+            tts_ok = False
+            if do_tts:
+                tts_ok, dur_sec, audio_words, audio_url, warn = apply_narration_to_scene(
+                    item, scene_index=idx, voice_id=str(state.get("voice_id") or "zh-CN-XiaoxiaoNeural"),
+                    user_id=state.get("user_id"), project_id=str(state.get("project_id") or ""), beat_sec=beat_sec,
+                )
+                if warn:
+                    warnings.append(f"第 {idx} 段：{warn}")
             subs = item.get("subtitles") or []
-            if audio_mode == "beat_sync":
-                if subs and item.get("durationSec"):
-                    dur_sec = round(float(item["durationSec"]), 3)
-                    item["beatCount"] = max(4, int(round(dur_sec / beat_sec)))
-                else:
+            if not tts_ok:
+                if audio_mode == "beat_sync" and not (subs and item.get("durationSec")):
                     beat_count = max(4, min(64, int(item.get("beatCount") or 8)))
                     dur_sec = round(beat_count * beat_sec, 3)
                     item["beatCount"] = beat_count
-            else:
-                max_end = max((_safe_float(x.get("endSec"), 0.0) for x in subs if isinstance(x, dict)), default=0.0)
-                base_dur = _safe_float(item.get("durationSec"), 0.0)
-                dur_sec = round(max(base_dur, max_end) if base_dur > 0 else max(14.0, max_end + 0.4), 3)
-                item["beatCount"] = max(4, int(round(dur_sec / beat_sec)))
+                else:
+                    max_end = max((_safe_float(x.get("endSec"), 0.0) for x in subs if isinstance(x, dict)), default=0.0)
+                    base_dur = _safe_float(item.get("durationSec"), 0.0)
+                    dur_sec = round(max(base_dur, max_end) if base_dur > 0 else max(14.0, max_end + 0.4), 3)
+                    item["beatCount"] = max(4, int(round(dur_sec / beat_sec)))
             item["durationSec"] = dur_sec
             item["audioDurationMs"] = int(round(dur_sec * 1000))
             item["beats"] = compute_scene_beats(dur_sec, bpm, beat_offset_ms)
-            item["audioWords"] = []
+            item["audioWords"] = audio_words
+            item["audioUrl"] = audio_url
             item["audioPath"] = ""
             if subs:
                 item["sampleTimes"] = compute_cinema_sample_times(subs, dur_sec)
             timed_scenes.append(item)
 
-        return {"scenes": timed_scenes}
+        return {"scenes": timed_scenes, **({"validation_warnings": warnings} if warnings else {})}
 
     graph = StateGraph(StoryboardState)
     graph.add_node("layer0_facts", layer0_facts)
@@ -367,36 +384,62 @@ def refresh_scene_timing(
     bgm_beat_offset_ms: int = 0,
     subtitles: list[dict[str, Any]] | None = None,
     duration_sec: float | None = None,
+    user_id: int | None = None,
+    project_id: str = "",
+    scene_id: str = "",
+    voice_id: str = "zh-CN-XiaoxiaoNeural",
+    synthesize_tts: bool = False,
 ) -> dict[str, Any]:
-    """Recomputes single-scene timing after subtitle/beat edits."""
-    del narration
+    """Recomputes single-scene timing after subtitle/beat/voice edits (with optional edge-tts alignment)."""
     bpm = max(40, min(240, int(bgm_bpm or 120)))
     offset_ms = max(0, int(bgm_beat_offset_ms or 0))
-    if audio_mode == "beat_sync" and not subtitles:
+    beat_sec = 60.0 / bpm
+    subs = list(subtitles or [])
+    if audio_mode == "narrated" and synthesize_tts:
+        tts_res = synthesize_and_store_scene_narration(
+            subtitles=subs, narration=narration, voice_id=voice_id,
+            user_id=user_id, project_id=project_id, scene_tag=scene_id or "scene",
+        )
+        if tts_res.get("ok"):
+            aligned_subs = list(tts_res.get("subtitles") or subs)
+            dur = round(float(tts_res["durationSec"]), 3)
+            return {
+                "beatCount": max(4, int(round(dur / beat_sec))), "durationSec": dur,
+                "audioDurationMs": int(round(dur * 1000)), "beats": compute_scene_beats(dur, bpm, offset_ms),
+                "subtitles": aligned_subs, "sampleTimes": compute_cinema_sample_times(aligned_subs, dur) if aligned_subs else [],
+                "audioWords": list(tts_res.get("audioWords") or []), "audioUrl": str(tts_res.get("audioUrl") or ""), "audioPath": "",
+            }
+        tts_warn = str(tts_res.get("warning") or "")
+    else:
+        tts_warn = ""
+    if audio_mode == "beat_sync" and not subs:
         bc = max(4, min(64, int(beat_count or 8)))
-        dur_sec = round(bc * (60.0 / bpm), 3)
+        dur_sec = round(bc * beat_sec, 3)
         return {
             "beatCount": bc,
             "durationSec": dur_sec,
             "audioDurationMs": int(round(dur_sec * 1000)),
             "beats": compute_scene_beats(dur_sec, bpm, offset_ms),
             "audioWords": [],
+            "audioUrl": "",
             "audioPath": "",
         }
-    subs = list(subtitles or [])
     max_end = max((_safe_float(s.get("endSec"), 0.0) for s in subs if isinstance(s, dict)), default=0.0)
     base_dur = _safe_float(duration_sec, 0.0)
     dur = round(base_dur, 3) if (base_dur >= max_end and base_dur >= 4.0) else round(max(4.0, base_dur, max_end + 0.4), 3)
-    beat_sec = 60.0 / bpm
-    return {
+    res: dict[str, Any] = {
         "beatCount": max(4, int(round(dur / beat_sec))),
         "durationSec": dur,
         "audioDurationMs": int(round(dur * 1000)),
         "beats": compute_scene_beats(dur, bpm, offset_ms),
         "sampleTimes": compute_cinema_sample_times(subs, dur) if subs else [],
         "audioWords": [],
+        "audioUrl": "",
         "audioPath": "",
     }
+    if tts_warn:
+        res["ttsWarning"] = tts_warn
+    return res
 
 
 def run_concepts_pipeline(
@@ -405,6 +448,7 @@ def run_concepts_pipeline(
     knowledge_mode: str,
     content_track: str = "auto",
     visual_mode: str = "auto",
+    aspect_ratio: str = "16:9",
     reference_text: str = "",
     user_id: int | None = None,
     kb_sources: list[dict[str, Any]] | None = None,
@@ -425,6 +469,7 @@ def run_concepts_pipeline(
         "knowledge_mode": knowledge_mode,
         "content_track": _normalize_content_track(content_track),
         "visual_mode": _normalize_visual_mode(visual_mode),
+        "aspect_ratio": "9:16" if str(aspect_ratio or "").strip() == "9:16" else "16:9",
         "reference_text": reference_text,
         "user_id": user_id,
         "kb_sources": kb_sources,
@@ -469,6 +514,7 @@ def run_storyboard_pipeline(
     direction_hint: str = "",
     reference_text: str = "",
     user_id: int | None = None,
+    project_id: str = "",
     kb_sources: list[dict[str, Any]] | None = None,
     bgm_id: str = "",
     bgm_bpm: int | None = None,
@@ -482,9 +528,9 @@ def run_storyboard_pipeline(
     llm_config: LlmConfig | None = None,
     rag_retriever: RagRetrieverFn | None = None,
 ) -> dict[str, Any]:
-    norm_audio = "cinema_sfx" if audio_mode == "narrated" else audio_mode
+    norm_audio = str(audio_mode or "cinema_sfx").strip().lower()
     if norm_audio not in VALID_AUDIO_MODES:
-        raise WorkflowError("audio_mode 必须为 cinema_sfx、beat_sync 或 silent。", status_code=400, code="INVALID_AUDIO_MODE")
+        raise WorkflowError("audio_mode 必须为 cinema_sfx、beat_sync、narrated 或 silent。", status_code=400, code="INVALID_AUDIO_MODE")
     bgm = get_bgm_info(bgm_id)
     compiled = _build_storyboard_graph(rag_retriever=rag_retriever)
     final_state = compiled.invoke(
@@ -502,6 +548,7 @@ def run_storyboard_pipeline(
             "direction_hint": direction_hint,
             "reference_text": reference_text,
             "user_id": user_id,
+            "project_id": project_id,
             "kb_sources": kb_sources,
             "bgm_id": bgm["id"],
             "bgm_bpm": int(bgm_bpm or bgm["bpm"]),

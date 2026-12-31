@@ -1,7 +1,28 @@
+export const aspectRatioOptions = [
+  { label: '16:9 横屏（B站/深度）', value: '16:9' },
+  { label: '9:16 竖屏（抖音/小红书）', value: '9:16' },
+];
+
+export const subtitleStyleOptions = [
+  { label: '电影宋体', value: 'cinematic_serif' },
+  { label: '极简无衬线', value: 'clean_sans' },
+  { label: '经典胶囊', value: 'pill' },
+  { label: '隐藏字幕', value: 'none' },
+];
+
 export const audioModeOptions = [
+  { label: 'AI 配音旁白', value: 'narrated' },
   { label: '仅画面音效', value: 'cinema_sfx' },
   { label: '节奏配乐', value: 'beat_sync' },
   { label: '纯静音', value: 'silent' },
+];
+
+export const voicePresetOptions = [
+  { label: '晓晓 · 自然女声', value: 'zh-CN-XiaoxiaoNeural' },
+  { label: '云希 · 阳光男声', value: 'zh-CN-YunxiNeural' },
+  { label: '晓伊 · 温柔女声', value: 'zh-CN-XiaoyiNeural' },
+  { label: '云健 · 稳重男声', value: 'zh-CN-YunjianNeural' },
+  { label: '云扬 · 播音男声', value: 'zh-CN-YunyangNeural' },
 ];
 
 export const segmentVisualModeOptions = [
@@ -55,7 +76,7 @@ export function normalizeSegmentVisualMode(val, fallback = 'simulation_stage') {
 }
 
 export const visualModeOptions = [
-  { label: 'AI 自动混搭', value: 'auto' },
+  { label: 'AI 自由导演', value: 'auto' },
   { label: '动态仿真', value: 'simulation_stage' },
   { label: '手绘白板', value: 'whiteboard_sketch' },
   { label: '大字快剪', value: 'kinetic_typo' },
