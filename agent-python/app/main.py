@@ -13,6 +13,7 @@ from app.db import close_db_pool
 from app.llm.client import WorkflowError
 from app.rag.router import router as rag_router
 from app.tts.router import router as tts_router
+from app.video.audio.preview_router import router as video_audio_preview_router
 from app.video.router import router as video_router
 from app.workflows.router import router as workflows_router
 
@@ -114,5 +115,6 @@ async def internal_health(request: Request):
 
 app.include_router(rag_router, dependencies=[Depends(verify_internal_token)])
 app.include_router(tts_router, dependencies=[Depends(verify_internal_token)])
+app.include_router(video_audio_preview_router, dependencies=[Depends(verify_internal_token)])
 app.include_router(video_router, dependencies=[Depends(verify_internal_token)])
 app.include_router(workflows_router, dependencies=[Depends(verify_internal_token)])

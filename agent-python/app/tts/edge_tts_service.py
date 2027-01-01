@@ -8,15 +8,122 @@ from typing import Any, Callable
 
 import edge_tts
 
-VOICE_PRESETS: tuple[dict[str, str], ...] = (
-    {"id": "zh-CN-XiaoxiaoNeural", "label": "晓晓 · 自然女声", "labelEn": "Xiaoxiao (ZH Female)", "lang": "zh-CN"},
-    {"id": "zh-CN-YunxiNeural", "label": "云希 · 阳光男声", "labelEn": "Yunxi (ZH Male)", "lang": "zh-CN"},
-    {"id": "zh-CN-XiaoyiNeural", "label": "晓伊 · 温柔女声", "labelEn": "Xiaoyi (ZH Warm)", "lang": "zh-CN"},
-    {"id": "zh-CN-YunjianNeural", "label": "云健 · 稳重男声", "labelEn": "Yunjian (ZH Steady)", "lang": "zh-CN"},
-    {"id": "zh-CN-YunyangNeural", "label": "云扬 · 播音男声", "labelEn": "Yunyang (ZH News)", "lang": "zh-CN"},
+VOICE_PRESETS: tuple[dict[str, Any], ...] = (
+    {
+        "id": "zh-CN-XiaoxiaoNeural",
+        "baseVoice": "zh-CN-XiaoxiaoNeural",
+        "label": "晓晓 · 知性自然女声",
+        "labelEn": "Xiaoxiao (ZH Natural)",
+        "lang": "zh-CN",
+        "category": "mandarin",
+        "hint": "清亮自然 · 知识讲解百搭首选",
+        "defaultRate": 0,
+        "pitch": "+0Hz",
+    },
+    {
+        "id": "zh-CN-XiaoxiaoNeural:warm",
+        "baseVoice": "zh-CN-XiaoxiaoNeural",
+        "label": "晓晓 · 深夜电台女声",
+        "labelEn": "Xiaoxiao (ZH Late-Night)",
+        "lang": "zh-CN",
+        "category": "mandarin",
+        "hint": "温润降噪 · 深夜电台与情感治愈",
+        "defaultRate": -6,
+        "pitch": "-2Hz",
+    },
+    {
+        "id": "zh-CN-YunxiNeural",
+        "baseVoice": "zh-CN-YunxiNeural",
+        "label": "云希 · 青年质感男声",
+        "labelEn": "Yunxi (ZH Expressive)",
+        "lang": "zh-CN",
+        "category": "mandarin",
+        "hint": "清朗生动 · 科技观点与故事解说",
+        "defaultRate": 0,
+        "pitch": "+0Hz",
+    },
+    {
+        "id": "zh-CN-YunjianNeural",
+        "baseVoice": "zh-CN-YunjianNeural",
+        "label": "云健 · 沉稳商业男声",
+        "labelEn": "Yunjian (ZH Steady)",
+        "lang": "zh-CN",
+        "category": "mandarin",
+        "hint": "低沉稳健 · 商业分析与硬核拆解",
+        "defaultRate": -2,
+        "pitch": "-1Hz",
+    },
+    {
+        "id": "zh-CN-YunjianNeural:cinema",
+        "baseVoice": "zh-CN-YunjianNeural",
+        "label": "云健 · 电影纪录片男声",
+        "labelEn": "Yunjian (ZH Cinema)",
+        "lang": "zh-CN",
+        "category": "mandarin",
+        "hint": "深沉磁性 · 电影独白与深度纪录",
+        "defaultRate": -8,
+        "pitch": "-4Hz",
+    },
+    {
+        "id": "zh-TW-HsiaoChenNeural",
+        "baseVoice": "zh-TW-HsiaoChenNeural",
+        "label": "晓臻 · 台湾温润女声",
+        "labelEn": "HsiaoChen (TW Warm)",
+        "lang": "zh-TW",
+        "category": "taiwan",
+        "hint": "温和柔和 · 毫无播音腔的文艺女声",
+        "defaultRate": -4,
+        "pitch": "-1Hz",
+    },
+    {
+        "id": "zh-TW-YunJheNeural",
+        "baseVoice": "zh-TW-YunJheNeural",
+        "label": "云哲 · 台湾播客男声",
+        "labelEn": "YunJhe (TW Podcast)",
+        "lang": "zh-TW",
+        "category": "taiwan",
+        "hint": "温厚舒缓 · 台湾播客主理人质感",
+        "defaultRate": -4,
+        "pitch": "-2Hz",
+    },
+    {
+        "id": "en-US-AndrewMultilingualNeural",
+        "baseVoice": "en-US-AndrewMultilingualNeural",
+        "label": "Andrew · 科技播客男声",
+        "labelEn": "Andrew (Bilingual Male)",
+        "lang": "zh-CN",
+        "category": "bilingual",
+        "hint": "中英混排丝滑 · 科技设计播客男声",
+        "defaultRate": -2,
+        "pitch": "+0Hz",
+    },
+    {
+        "id": "en-US-AvaMultilingualNeural",
+        "baseVoice": "en-US-AvaMultilingualNeural",
+        "label": "Ava · 故事播客女声",
+        "labelEn": "Ava (Bilingual Female)",
+        "lang": "zh-CN",
+        "category": "bilingual",
+        "hint": "中英混排丝滑 · 松弛对话感女声",
+        "defaultRate": -2,
+        "pitch": "+0Hz",
+    },
 )
 
-VALID_VOICE_IDS: frozenset[str] = frozenset(v["id"] for v in VOICE_PRESETS)
+VOICE_PRESET_BY_ID: dict[str, dict[str, Any]] = {str(v["id"]): v for v in VOICE_PRESETS}
+LEGACY_VOICE_REMAP: dict[str, str] = {
+    "zh-CN-XiaoyiNeural": "zh-CN-XiaoxiaoNeural:warm",
+    "zh-CN-YunyangNeural": "zh-CN-YunjianNeural",
+}
+VALID_VOICE_IDS: frozenset[str] = frozenset(VOICE_PRESET_BY_ID.keys())
+
+
+def resolve_voice_preset(voice: Any) -> dict[str, Any] | None:
+    raw = str(voice or "").strip()
+    if not raw:
+        return VOICE_PRESETS[0]
+    mapped = LEGACY_VOICE_REMAP.get(raw, raw)
+    return VOICE_PRESET_BY_ID.get(mapped)
 
 VALID_MOTION_TYPES: tuple[str, ...] = (
     "highlight",
@@ -315,8 +422,8 @@ def clean_narration_for_speech(raw: Any) -> str:
     return normalize_speech_text(raw)
 
 
-def _default_communicator_factory(text: str, voice: str, rate_str: str) -> Any:
-    return edge_tts.Communicate(text=text, voice=voice, rate=rate_str, boundary="WordBoundary")
+def _default_communicator_factory(text: str, voice: str, rate_str: str, pitch_str: str = "+0Hz") -> Any:
+    return edge_tts.Communicate(text=text, voice=voice, rate=rate_str, pitch=pitch_str, boundary="WordBoundary")
 
 
 async def synthesize_speech(
@@ -335,9 +442,16 @@ async def synthesize_speech(
     if len(cleaned) > 600:
         raise TtsError("单段配音文案最多 600 字。", 400)
 
-    resolved_voice = voice or VOICE_PRESETS[0]["id"]
-    if not isinstance(resolved_voice, str) or resolved_voice not in VALID_VOICE_IDS:
+    resolved_voice_raw = voice or VOICE_PRESETS[0]["id"]
+    if not isinstance(resolved_voice_raw, str):
         raise TtsError("不支持的语音声线。", 400)
+    preset = resolve_voice_preset(resolved_voice_raw)
+    if preset is None:
+        raise TtsError("不支持的语音声线。", 400)
+    resolved_voice = str(preset["id"])
+    base_voice = str(preset.get("baseVoice") or resolved_voice)
+    pitch_str = str(preset.get("pitch") or "+0Hz")
+    base_rate = int(preset.get("defaultRate") or 0)
 
     try:
         numeric_rate_f = float(rate if rate is not None else 0)
@@ -351,9 +465,12 @@ async def synthesize_speech(
     if numeric_rate < -30 or numeric_rate > 40:
         raise TtsError("语速调整须在 -30% 到 +40% 之间。", 400)
 
-    rate_str = f"{'+' if numeric_rate >= 0 else ''}{numeric_rate}%"
-    factory = communicator_factory or _default_communicator_factory
-    communicator = factory(cleaned, resolved_voice, rate_str)
+    effective_rate = max(-35, min(40, numeric_rate + base_rate))
+    rate_str = f"{'+' if effective_rate >= 0 else ''}{effective_rate}%"
+    if communicator_factory is not None:
+        communicator = communicator_factory(cleaned, base_voice, rate_str)
+    else:
+        communicator = _default_communicator_factory(cleaned, base_voice, rate_str, pitch_str)
 
     audio_chunks: list[bytes] = []
     words: list[dict[str, Any]] = []

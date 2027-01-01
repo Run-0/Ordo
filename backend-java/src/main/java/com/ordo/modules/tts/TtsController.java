@@ -17,6 +17,7 @@ import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 
 @RestController
 @RequestMapping("/api/tts")
@@ -25,9 +26,11 @@ public class TtsController {
     private static final Set<String> ALLOWED_SYNTH_KEYS = Set.of("text", "voice", "rate");
     private static final int TTS_LIMIT_PER_MINUTE = 30;
     private static final long TTS_WINDOW_MS = 60_000L;
+    private static final int PREVIEW_CACHE_MAX = 32;
 
     private final PythonWorkflowClient pythonWorkflowClient;
     private final RedisRateLimiter rateLimiter;
+    private final Map<String, Map<String, Object>> shortPreviewCache = new ConcurrentHashMap<>();
 
     public TtsController(PythonWorkflowClient pythonWorkflowClient, RedisRateLimiter rateLimiter) {
         this.pythonWorkflowClient = pythonWorkflowClient;
@@ -51,6 +54,24 @@ public class TtsController {
         if (body == null || body.keySet().stream().anyMatch(k -> !ALLOWED_SYNTH_KEYS.contains(k))) {
             throw ApiException.badRequest("语音合成参数无效。");
         }
+        Map<String, Object> payload = new LinkedHashMap<>();
+        String textStr = body.get("text") instanceof String s ? s.trim() : "";
+        String voiceStr = body.get("voice") instanceof String s && !s.isBlank() ? s.trim() : "zh-CN-XiaoxiaoNeural";
+        Object rateVal = body.getOrDefault("rate", 0);
+        payload.put("text", body.getOrDefault("text", ""));
+        payload.put("voice", voiceStr);
+        payload.put("rate", rateVal);
+
+        String cacheKey = (!textStr.isEmpty() && textStr.length() <= 80 && "0".equals(String.valueOf(rateVal)))
+                ? (voiceStr + "::" + textStr)
+                : "";
+        if (!cacheKey.isEmpty()) {
+            Map<String, Object> cached = shortPreviewCache.get(cacheKey);
+            if (cached != null) {
+                return cached;
+            }
+        }
+
         rateLimiter.consumeWindow(
                 "tts",
                 "u:" + principal.userId(),
@@ -59,13 +80,15 @@ public class TtsController {
                 "语音合成请求过于频繁"
         );
 
-        Map<String, Object> payload = new LinkedHashMap<>();
-        payload.put("text", body.getOrDefault("text", ""));
-        payload.put("voice", body.get("voice") instanceof String s && !s.isBlank() ? s : "zh-CN-XiaoxiaoNeural");
-        payload.put("rate", body.getOrDefault("rate", 0));
-
         try {
-            return pythonWorkflowClient.synthesizeTts(payload, currentTraceId());
+            Map<String, Object> result = pythonWorkflowClient.synthesizeTts(payload, currentTraceId());
+            if (!cacheKey.isEmpty() && result != null && result.get("audioBase64") instanceof String b64 && !b64.isBlank()) {
+                if (shortPreviewCache.size() >= PREVIEW_CACHE_MAX) {
+                    shortPreviewCache.clear();
+                }
+                shortPreviewCache.put(cacheKey, result);
+            }
+            return result;
         } catch (PythonWorkflowException ex) {
             throw new ApiException(ex.getStatus(), ex.getMessage(), ex.getCode());
         }

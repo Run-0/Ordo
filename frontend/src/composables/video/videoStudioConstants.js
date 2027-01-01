@@ -31,10 +31,10 @@ export const STYLE_CATEGORY_ORDER = ['custom', 'cinema', 'tech', 'paper', 'creat
 
 export const STYLE_CATEGORY_LABELS = {
   custom: '我的自定义风格',
-  cinema: '情绪与电影',
-  tech: '商业与科技',
-  paper: '纸感与东方',
-  creative: '潮流与手账',
+  cinema: '电影与暗调奢感',
+  paper: '刊物与东方纸墨',
+  creative: '美术馆与建筑美学',
+  tech: '深度科技与纪录片',
 };
 
 export function inferStyleCategory(st) {
@@ -43,9 +43,9 @@ export function inferStyleCategory(st) {
   const cat = String(st?.meta?.category || '').trim().toLowerCase();
   if (STYLE_CATEGORY_LABELS[cat]) return cat;
   const slug = String(st.slug || '').toLowerCase();
-  if (slug.includes('midnight') || slug.includes('wong') || slug.includes('film')) return 'cinema';
-  if (slug.includes('ink') || slug.includes('chalk') || slug.includes('paper') || slug.includes('press')) return 'paper';
-  if (slug.includes('editorial') || slug.includes('journal') || slug.includes('fresh')) return 'creative';
+  if (slug.includes('midnight') || slug.includes('wong') || slug.includes('film') || slug.includes('leica') || slug.includes('obsidian') || slug.includes('a24')) return 'cinema';
+  if (slug.includes('ink') || slug.includes('paper') || slug.includes('press') || slug.includes('kyoto') || slug.includes('monocle')) return 'paper';
+  if (slug.includes('editorial') || slug.includes('morandi') || slug.includes('bauhaus')) return 'creative';
   return 'tech';
 }
 
@@ -89,11 +89,15 @@ export const audioModeOptions = [
 ];
 
 export const voicePresetOptions = [
-  { label: '晓晓 · 自然女声', value: 'zh-CN-XiaoxiaoNeural' },
-  { label: '云希 · 阳光男声', value: 'zh-CN-YunxiNeural' },
-  { label: '晓伊 · 温柔女声', value: 'zh-CN-XiaoyiNeural' },
-  { label: '云健 · 稳重男声', value: 'zh-CN-YunjianNeural' },
-  { label: '云扬 · 播音男声', value: 'zh-CN-YunyangNeural' },
+  { label: '晓晓 · 知性自然女声', value: 'zh-CN-XiaoxiaoNeural', category: 'mandarin' },
+  { label: '晓晓 · 深夜电台女声', value: 'zh-CN-XiaoxiaoNeural:warm', category: 'mandarin' },
+  { label: '云希 · 青年质感男声', value: 'zh-CN-YunxiNeural', category: 'mandarin' },
+  { label: '云健 · 沉稳商业男声', value: 'zh-CN-YunjianNeural', category: 'mandarin' },
+  { label: '云健 · 电影纪录片男声', value: 'zh-CN-YunjianNeural:cinema', category: 'mandarin' },
+  { label: '晓臻 · 台湾温润女声', value: 'zh-TW-HsiaoChenNeural', category: 'taiwan' },
+  { label: '云哲 · 台湾播客男声', value: 'zh-TW-YunJheNeural', category: 'taiwan' },
+  { label: 'Andrew · 科技播客男声', value: 'en-US-AndrewMultilingualNeural', category: 'bilingual' },
+  { label: 'Ava · 故事播客女声', value: 'en-US-AvaMultilingualNeural', category: 'bilingual' },
 ];
 
 export const cameraPresetOptions = [
@@ -118,50 +122,54 @@ export const cueTransitionOptions = [
 export const segmentVisualModeOptions = [
   {
     type: 'group',
-    label: '情绪与叙事',
-    key: 'grp-narrative',
+    label: '情绪与光影',
+    key: 'grp-atmosphere',
     children: [
       { label: '情绪意境微景', value: 'poetic_atmosphere' },
-      { label: '分格故事漫镜', value: 'comic_storyboard' },
+      { label: '光学景深与光场', value: 'optical_light_field' },
     ],
   },
   {
     type: 'group',
-    label: '动态演示',
-    key: 'grp-dynamic',
+    label: '刊物与排印',
+    key: 'grp-editorial',
     children: [
-      { label: '动态物理仿真', value: 'simulation_stage' },
-      { label: '系统拓扑与数据流', value: 'architecture_flow' },
-      { label: '几何与坐标推演', value: 'geometry_proof' },
-      { label: '层次拆解透视', value: 'anatomy_exploded' },
-    ],
-  },
-  {
-    type: 'group',
-    label: '信息与对照',
-    key: 'grp-info',
-    children: [
-      { label: '数据图表信息图', value: 'editorial_infographic' },
-      { label: '左右对照 / AB 实验', value: 'split_comparison' },
-      { label: '时间长河与路线演进', value: 'timeline_journey' },
-      { label: '思维导图漫游', value: 'mindmap_canvas' },
-    ],
-  },
-  {
-    type: 'group',
-    label: '板书与排版',
-    key: 'grp-typo',
-    children: [
-      { label: '手绘白板草图', value: 'whiteboard_sketch' },
+      { label: '刊物跨页网格', value: 'editorial_spread' },
+      { label: '电影宽幕定场卡', value: 'cinematic_chapter' },
       { label: '全屏大字快剪', value: 'kinetic_typo' },
       { label: '金句聚光引语', value: 'quote_spotlight' },
     ],
   },
   {
     type: 'group',
-    label: '软件与实操',
-    key: 'grp-software',
+    label: '叙事与纪实',
+    key: 'grp-documentary',
     children: [
+      { label: '档案卷宗推镜', value: 'archival_dossier' },
+      { label: '等高线与轨迹推演', value: 'spatial_map_trace' },
+      { label: '时间长河与路线演进', value: 'timeline_journey' },
+    ],
+  },
+  {
+    type: 'group',
+    label: '数据与推演',
+    key: 'grp-data',
+    children: [
+      { label: '数据图表信息图', value: 'editorial_infographic' },
+      { label: '策略象限与轨迹跃迁', value: 'strategy_matrix' },
+      { label: '精密工业剖面蓝图', value: 'precision_blueprint' },
+      { label: '数据雕塑与声波谱', value: 'radial_data_sculpt' },
+    ],
+  },
+  {
+    type: 'group',
+    label: '动态与实操',
+    key: 'grp-dynamic',
+    children: [
+      { label: '动态物理仿真', value: 'simulation_stage' },
+      { label: '系统拓扑与数据流', value: 'architecture_flow' },
+      { label: '几何与坐标推演', value: 'geometry_proof' },
+      { label: '层次拆解透视', value: 'anatomy_exploded' },
       { label: '代码与终端演示', value: 'code_terminal' },
       { label: '产品界面微演示', value: 'ui_mockup' },
     ],
@@ -180,7 +188,7 @@ export function normalizeSegmentVisualMode(val, fallback = 'simulation_stage') {
 export const visualModeOptions = [
   { label: 'AI 自由导演', value: 'auto' },
   { label: '动态仿真', value: 'simulation_stage' },
-  { label: '手绘白板', value: 'whiteboard_sketch' },
+  { label: '刊物跨页', value: 'editorial_spread' },
   { label: '大字快剪', value: 'kinetic_typo' },
   { label: '无框信息图', value: 'editorial_infographic' },
 ];

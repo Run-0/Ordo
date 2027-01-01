@@ -200,12 +200,12 @@ class VideoAudioPhase2Test {
 
         service.updateProjectSettings(1L, "vproj_set2", Map.of(
                 "audioMode", "narrated",
-                "voiceId", "zh-CN-YunyangNeural",
+                "voiceId", "zh-CN-YunjianNeural:cinema",
                 "bgmId", "warm-study-96"
         ));
 
         verify(repo).updateProjectSettings(eq(1L), eq("vproj_set2"), eq("narrated"), eq("warm-study-96"), eq(120), eq(0), eq(60), eq(true));
-        verify(repo).updateProjectVoice(1L, "vproj_set2", "zh-CN-YunyangNeural");
+        verify(repo).updateProjectVoice(1L, "vproj_set2", "zh-CN-YunjianNeural:cinema");
         verify(repo).updateSceneTiming(eq(1L), eq("vsc_s1"), eq(12), anyList(), eq("/api/video/media/u_1/projects/vproj_set2/tts/vsc_s1.mp3"), eq(6000), anyList(), anyList());
 
         // Invalid voiceId is rejected

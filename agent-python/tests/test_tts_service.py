@@ -73,7 +73,7 @@ async def test_synthesize_speech_mock_success_and_validation():
     )
     assert res["mimeType"] == "audio/mpeg"
     assert base64.b64decode(res["audioBase64"]) == fake_mp3
-    assert res["voice"] == "zh-CN-YunxiNeural"
+    assert res["voice"] == "zh-CN-XiaoxiaoNeural:warm"
     assert res["rate"] == 15
     assert res["durationMs"] >= 1000
     assert len(res["words"]) == 2
@@ -104,5 +104,5 @@ def test_tts_voices_endpoint_contract():
     r_ok = client.get("/internal/tts/voices", headers={"X-Internal-Token": settings.internal_token})
     assert r_ok.status_code == 200
     voices = r_ok.json()["voices"]
-    assert len(voices) == 5
+    assert len(voices) == 9
     assert voices[0]["id"] == "zh-CN-XiaoxiaoNeural"

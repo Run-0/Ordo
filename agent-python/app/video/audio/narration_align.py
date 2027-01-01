@@ -9,7 +9,13 @@ import subprocess
 from typing import Any, Callable
 import uuid
 
-from app.tts.edge_tts_service import TtsError, VALID_VOICE_IDS, VOICE_PRESETS, synthesize_speech
+from app.tts.edge_tts_service import (
+    LEGACY_VOICE_REMAP,
+    TtsError,
+    VALID_VOICE_IDS,
+    VOICE_PRESETS,
+    synthesize_speech,
+)
 from app.video.audio.mux import resolve_ffmpeg_bin
 from app.video.path_guard import make_safe_work_dir
 from app.video.storage import MediaStorage, get_default_storage
@@ -19,7 +25,8 @@ DEFAULT_VOICE_ID = VOICE_PRESETS[0]["id"]
 
 def normalize_voice_id(raw: Any) -> str:
     clean = str(raw or "").strip()
-    return clean if clean in VALID_VOICE_IDS else DEFAULT_VOICE_ID
+    mapped = LEGACY_VOICE_REMAP.get(clean, clean)
+    return mapped if mapped in VALID_VOICE_IDS else DEFAULT_VOICE_ID
 
 
 def _run_coro(coro: Any) -> Any:

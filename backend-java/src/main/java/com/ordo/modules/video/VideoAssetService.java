@@ -18,6 +18,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 
 import static com.ordo.modules.video.VideoExecutionSupport.currentTraceId;
 import static com.ordo.modules.video.VideoExecutionSupport.stringVal;
@@ -30,15 +31,43 @@ public class VideoAssetService {
 
     private static final Set<String> ALLOWED_BGM_EXTS = Set.of(".mp3", ".wav", ".m4a", ".ogg", ".flac");
     private static final long MAX_BGM_BYTES = 20L * 1024L * 1024L;
+    /**
+     * Minimal offline fallback when Python BGM catalog is unreachable; authoritative names/hints live in
+     * agent-python/app/video/audio/bgm_catalog.py (verified by scripts/arch-check.mjs).
+     */
     private static final List<Map<String, Object>> FALLBACK_BUILTIN_BGMS = List.of(
-            Map.of("id", "warm-study-96", "name", "轻盈 Lo-Fi 鼓点 · 沉静解说", "bpm", 96, "beatOffsetMs", 0, "isBuiltin", true),
-            Map.of("id", "pulse-minimal-120", "name", "极简鼓点 · 科技律动", "bpm", 120, "beatOffsetMs", 0, "isBuiltin", true),
-            Map.of("id", "data-drive-128", "name", "利落卡点 · 动感节拍", "bpm", 128, "beatOffsetMs", 0, "isBuiltin", true)
+            offlineBgm("boombap-vinyl-88", "复古黑胶 Boom Bap", 88, "hiphop_classic"),
+            offlineBgm("boombap-midnight-92", "深夜电台 Boom Bap", 92, "hiphop_classic"),
+            offlineBgm("jazzhop-nujabes-84", "Nujabes 爵士嘻哈", 84, "hiphop_classic"),
+            offlineBgm("boombap-ny90s-90", "纽约 90s Boom Bap", 90, "hiphop_classic"),
+            offlineBgm("trap-dark-136", "暗黑极简 Trap", 136, "hiphop_modern"),
+            offlineBgm("trap-velvet-140", "丝绒节奏 Trap", 140, "hiphop_modern"),
+            offlineBgm("drill-uk-142", "UK Drill", 142, "hiphop_modern"),
+            offlineBgm("gfunk-westcoast-95", "西海岸 G-Funk", 95, "hiphop_modern"),
+            offlineBgm("trap-cloud-130", "空灵云端 Trap", 130, "hiphop_modern"),
+            offlineBgm("cinema-cello-76", "电影大提琴脉冲", 76, "cinema"),
+            offlineBgm("zen-felt-piano-72", "京都毛毡钢琴", 72, "cinema"),
+            offlineBgm("editorial-plucks-104", "刊物极简拨弦", 104, "cinema"),
+            offlineBgm("warm-study-96", "轻盈 Lo-Fi 鼓点", 96, "classic"),
+            offlineBgm("pulse-minimal-120", "极简鼓点", 120, "classic"),
+            offlineBgm("data-drive-128", "利落卡点", 128, "classic")
     );
-
+    private static final Set<String> BUILTIN_BGM_IDS = FALLBACK_BUILTIN_BGMS.stream()
+            .map(m -> String.valueOf(m.get("id")))
+            .collect(java.util.stream.Collectors.toUnmodifiableSet());
     private final VideoRepository repository;
     private final PythonVideoClient pythonVideoClient;
     private final VideoExecutionSupport support;
+    // Single server-side preview cache (bounded strictly to the 15 static built-in BGM IDs).
+    private final Map<String, Map<String, Object>> builtinBgmPreviewCache = new ConcurrentHashMap<>();
+
+    private static Map<String, Object> offlineBgm(String id, String name, int bpm, String category) {
+        return Map.of("id", id, "name", name, "bpm", bpm, "beatOffsetMs", 0, "category", category, "isBuiltin", true);
+    }
+
+    static boolean isBuiltinBgmId(String id) {
+        return id != null && BUILTIN_BGM_IDS.contains(id.trim());
+    }
 
     public VideoAssetService(
             VideoRepository repository,
@@ -157,6 +186,41 @@ public class VideoAssetService {
         saved.remove("filePath");
         saved.put("mediaUrl", support.signMediaUrl(mediaUrl));
         return Map.of("ok", true, "track", saved);
+    }
+
+    public Map<String, Object> previewBgm(long userId, String bgmId) {
+        String cleanId = stringVal(bgmId).trim();
+        if (cleanId.isEmpty()) {
+            throw ApiException.badRequest("请选择要试听的配乐。");
+        }
+        var userBgm = repository.findUserBgm(userId, cleanId);
+        if (userBgm.isPresent()) {
+            Map<String, Object> track = userBgm.get();
+            return Map.of(
+                    "ok", true,
+                    "id", cleanId,
+                    "name", stringVal(track.get("name")),
+                    "bpm", track.getOrDefault("bpm", 120),
+                    "mediaUrl", support.signMediaUrl(stringVal(track.get("mediaUrl")))
+            );
+        }
+        if (!BUILTIN_BGM_IDS.contains(cleanId)) {
+            throw ApiException.notFound("配乐不存在或无权试听。");
+        }
+        Map<String, Object> cached = builtinBgmPreviewCache.get(cleanId);
+        if (cached != null) {
+            return cached;
+        }
+        try {
+            Map<String, Object> res = pythonVideoClient.previewBuiltinBgm(cleanId, currentTraceId());
+            if (res != null && res.get("audioBase64") instanceof String b64 && !b64.isBlank()) {
+                builtinBgmPreviewCache.put(cleanId, res);
+                return res;
+            }
+            throw new ApiException(HttpStatus.SERVICE_UNAVAILABLE, "内置配乐试听片段生成失败，请稍后重试。");
+        } catch (PythonWorkflowException ex) {
+            throw new ApiException(ex.getStatus(), ex.getMessage(), ex.getCode());
+        }
     }
 
     public Map<String, Object> deleteBgm(long userId, String bgmId) {

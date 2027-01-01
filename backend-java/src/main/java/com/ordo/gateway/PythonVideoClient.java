@@ -39,6 +39,10 @@ public class PythonVideoClient {
         return getJson("/internal/video/bgm/catalog", traceId, 10_000);
     }
 
+    public Map<String, Object> previewBuiltinBgm(String bgmId, String traceId) {
+        return getJson("/internal/video/bgm/" + bgmId + "/preview", traceId, 15_000);
+    }
+
     public Map<String, Object> analyzeBgm(Map<String, Object> payload, String traceId) {
         return postJson("/internal/video/bgm/analyze", payload, traceId, 30_000);
     }

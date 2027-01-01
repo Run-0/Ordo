@@ -1,0 +1,204 @@
+/* Inline audio audition controls for VideoRichSelect + teleported dropdown + draft drawer progress */
+
+.vrs-trigger-shell {
+  display: flex;
+  align-items: stretch;
+  gap: 6px;
+  width: 100%;
+}
+
+.vrs-trigger-shell .vrs-trigger {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.vrs-trigger-preview-btn {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  border-radius: 10px;
+  border: 1px solid rgba(var(--accent-rgb, 240, 80, 114), 0.28);
+  background: rgba(var(--accent-rgb, 240, 80, 114), 0.08);
+  color: var(--accent, #e11d48);
+  cursor: pointer;
+  padding: 0;
+  transition: transform 0.16s ease, background 0.16s ease, border-color 0.16s ease, color 0.16s ease;
+}
+
+.vrs-root.is-compact .vrs-trigger-preview-btn {
+  width: 32px;
+  border-radius: 9px;
+}
+
+.vrs-trigger-preview-btn:hover {
+  background: rgba(var(--accent-rgb, 240, 80, 114), 0.16);
+  border-color: rgba(var(--accent-rgb, 240, 80, 114), 0.5);
+}
+
+.vrs-trigger-preview-btn.is-playing {
+  background: var(--accent, #e11d48);
+  border-color: var(--accent, #e11d48);
+  color: #fff;
+}
+
+/* Teleported menu: completely immune to outer overflow:hidden containers */
+.vrs-menu.is-teleported {
+  position: fixed;
+  top: auto;
+  right: auto;
+  bottom: auto;
+  left: auto;
+  min-width: 0;
+  max-width: calc(100vw - 24px);
+  box-sizing: border-box;
+  z-index: 4200;
+  opacity: 1;
+  visibility: visible;
+  pointer-events: auto;
+  transform: none;
+  background: rgba(255, 255, 255, 0.99);
+  backdrop-filter: blur(18px) saturate(1.5);
+  -webkit-backdrop-filter: blur(18px) saturate(1.5);
+  border: 1px solid rgba(148, 163, 184, 0.26);
+  border-radius: 14px;
+  box-shadow: 0 18px 42px -12px rgba(15, 23, 42, 0.24), 0 4px 12px rgba(15, 23, 42, 0.08);
+  padding: 6px;
+}
+
+.vrs-menu.is-teleported .vrs-menu-list {
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+:root[data-theme="dark"] .vrs-menu.is-teleported {
+  background: rgba(26, 30, 40, 0.99);
+  border-color: rgba(255, 255, 255, 0.16);
+  box-shadow: 0 22px 54px rgba(0, 0, 0, 0.64), inset 0 0.5px 0 rgba(255, 255, 255, 0.12);
+}
+
+:root[data-glass="liquid"] .vrs-menu.is-teleported {
+  background: linear-gradient(155deg, rgba(255, 255, 255, 0.995) 0%, rgba(248, 250, 255, 0.99) 100%);
+  border-color: rgba(255, 255, 255, 0.96);
+  box-shadow: var(--lg-menu-shadow);
+}
+
+:root[data-theme="dark"][data-glass="liquid"] .vrs-menu.is-teleported {
+  background: linear-gradient(155deg, rgba(32, 37, 50, 0.995) 0%, rgba(22, 26, 37, 0.99) 100%);
+  border-color: rgba(255, 255, 255, 0.22);
+  box-shadow: var(--lg-menu-shadow);
+}
+
+.vrs-option-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  width: 100%;
+  border-radius: 10px;
+}
+
+.vrs-option-row.has-preview .vrs-option {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.vrs-preview-btn {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  height: 26px;
+  min-width: 26px;
+  padding: 0 8px;
+  margin-right: 4px;
+  border-radius: 999px;
+  border: 1px solid rgba(148, 163, 184, 0.28);
+  background: rgba(148, 163, 184, 0.08);
+  color: var(--text-secondary, #475569);
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background 0.16s ease, border-color 0.16s ease, color 0.16s ease;
+}
+
+.vrs-preview-btn:hover {
+  border-color: rgba(var(--accent-rgb, 240, 80, 114), 0.44);
+  background: rgba(var(--accent-rgb, 240, 80, 114), 0.12);
+  color: var(--accent, #e11d48);
+}
+
+.vrs-preview-btn.is-playing {
+  border-color: var(--accent, #e11d48);
+  background: var(--accent, #e11d48);
+  color: #fff;
+}
+
+.vrs-preview-btn.is-loading {
+  border-color: rgba(var(--accent-rgb, 240, 80, 114), 0.36);
+  color: var(--accent, #e11d48);
+}
+
+.vrs-preview-spinner {
+  width: 11px;
+  height: 11px;
+  border-radius: 50%;
+  border: 1.8px solid currentColor;
+  border-top-color: transparent;
+  animation: vrsSpin 0.72s linear infinite;
+}
+
+@keyframes vrsSpin {
+  to { transform: rotate(360deg); }
+}
+
+.vp-drawer-progress {
+  margin: 0 18px 10px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  border: 1px solid rgba(var(--accent-rgb, 240, 80, 114), 0.26);
+  background: rgba(var(--accent-rgb, 240, 80, 114), 0.06);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.vp-drawer-progress-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--text-primary, #1e293b);
+}
+
+.vp-drawer-progress-msg {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.vp-drawer-foot-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.vp-drawer-foot-hint.is-dirty {
+  color: var(--accent, #e11d48);
+  font-weight: 500;
+}
+
+:root[data-theme="dark"] .vrs-preview-btn {
+  border-color: rgba(148, 163, 184, 0.24);
+  background: rgba(255, 255, 255, 0.06);
+  color: rgba(226, 232, 240, 0.85);
+}
+
+:root[data-theme="dark"] .vrs-preview-btn:hover {
+  background: rgba(var(--accent-rgb, 240, 80, 114), 0.2);
+  color: #fff;
+}

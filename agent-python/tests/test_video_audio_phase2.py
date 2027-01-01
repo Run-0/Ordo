@@ -186,7 +186,7 @@ def test_storyboard_pipeline_and_refresh_timing_narrated_mode(tmp_path: Path, mo
         user_id=7,
         project_id="vproj_p2",
         scene_id="vsc_1",
-        voice_id="zh-CN-YunyangNeural",
+        voice_id="zh-CN-YunjianNeural:cinema",
         synthesize_tts=True,
     )
     assert refreshed["audioUrl"].startswith("/api/video/media/u_7/projects/vproj_p2/tts/vsc_1_")
