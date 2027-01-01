@@ -2,12 +2,13 @@
 # 用法：
 #   cd deploy && docker compose -f docker-compose.yml -f docker-compose.prod.yml --env-file .env up -d --build
 #
-# 资源预算（2 vCPU / 4 GB RAM，预留 ~1.4 GB 给 OS 与 page cache）：
-#   postgres:     768m (shared_buffers=256MB, work_mem=8MB, max_connections=60)
-#   redis:        192m (maxmemory 128mb, noeviction 保障锁与预算键不被驱逐)
-#   agent-python: 768m (1 uvicorn worker, ONNX 向量模型常驻内存)
-#   backend-java: 768m (JVM -Xms256m -Xmx512m)
-#   caddy:        128m (自动 HTTPS + SSE 零缓冲反代)
+# 资源预算（6 服务 `mem_limit` 上限合计 3648m + 256m shm；常驻 5 服务合计 2624m，render-worker-node 按需突发）：
+#   postgres:           768m (shared_buffers=256MB, work_mem=8MB, max_connections=60)
+#   redis:              192m (maxmemory 128mb, noeviction 保障锁与预算键不被驱逐)
+#   agent-python:       768m (1 uvicorn worker, ONNX 向量模型常驻内存)
+#   backend-java:       768m (JVM -Xms256m -Xmx512m)
+#   caddy:              128m (自动 HTTPS + SSE 零缓冲反代)
+#   render-worker-node: 1024m + 256m shm (Node 22 + 无头 Chromium 仅在渲染任务期拉起，空闲低占用；高并发渲染建议 4C8G)
 
 services:
   postgres:

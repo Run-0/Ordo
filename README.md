@@ -10,7 +10,7 @@
 
 ```mermaid
 flowchart LR
-    User["浏览器 · Vue 3 + Naive UI<br/>8 大工作台页面 / Open Canvas / WebAV"]
+    User["浏览器 · Vue 3 + Naive UI<br/>8 大工作台页面 / Open Canvas / 视频工坊"]
     Caddy["Caddy 2<br/>HTTPS + SSE 零缓冲反代<br/>(flush_interval -1)"]
 
     subgraph JavaSvc["backend-java · Spring Boot 3.4.3 (JDK 17)"]
@@ -73,7 +73,8 @@ flowchart LR
 
 ```text
 ordo-v2/
-├── frontend/                  # Vue 3 + Vite + Naive UI（8 页完整工作台 + WebAV 本地视频剪辑）
+├── frontend/                  # Vue 3 + Vite + Naive UI（8 页完整工作台 + 视频工坊）
+├── render-worker-node/        # Node 22 原生 WebSocket CDP 无头浏览器视频渲染服务（零生产 npm 依赖，内网 :8002）
 ├── backend-java/              # Spring Boot 3.4.3 + MyBatis-Plus + Flyway + Redisson（含多阶段 Dockerfile）
 │   ├── src/main/java/com/ordo/
 │   │   ├── common/            # CryptoService(AES-GCM+HKDF), SsrfGuard, TraceIdFilter, WebStaticConfig

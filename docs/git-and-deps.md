@@ -18,7 +18,8 @@
   - **Java（`backend-java/`）**：统一使用项目自带 Maven Wrapper（`./mvnw` / `.\mvnw.cmd`）管理 `pom.xml`，不依赖本机全局 Maven 版本漂移；不引入与 MyBatis-Plus 冲突的 Spring Data JPA。
   - **Python（`agent-python/`）**：统一使用 `uv` 维护 `pyproject.toml` 与 `uv.lock`，不混用全局 `pip install`。
   - **前端（`frontend/`）**：统一使用 `npm` 维护 `package.json` 与 `package-lock.json`（容器构建使用 `npm ci`），严禁引入外部 CDN 脚本或在线字体。
-- **资源预算意识**：生产目标包含 2C4G 云主机档位，引入任何常驻依赖或本地模型权重前必须评估内存占用（总常驻控制在约 2.6 GB 以内）。
+  - **无头渲染服务（`render-worker-node/`）**：Node 22 原生 WebSocket CDP + 系统 Chromium/Edge + FFmpeg，生产 `dependencies` 保持为空；仅 `devDependencies` 保留 `ffmpeg-static` 用于本地 Windows 兜底。
+- **资源预算意识**：生产模板含 6 个服务（5 个常驻服务限额合计 ~2.6 GB，外加按需突发渲染的 `render-worker-node` 限额 `1024m + 256m shm`），引入任何常驻依赖或本地模型权重前必须评估内存占用。
 
 ## 3. 安全、端口与运行环境
 
@@ -26,6 +27,7 @@
 - **标准端口约定**：
   - `8080`：`backend-java`（Spring Boot 对外应用与静态前端）
   - `8001`：`agent-python`（FastAPI 内网智能体服务，生产不对外暴露）
+  - `8002`：`render-worker-node`（Node 22 无头浏览器视频渲染内网服务，生产不对外暴露）
   - `5432` / `6379`：PostgreSQL 16 / Redis 7（本地开发按需映射至 `127.0.0.1`，生产配置通过 `!reset []` 取消公网端口暴露）
   - `5173`：前端 `vite dev` 开发服务器（仅调试用）
 - **进程与容器卫生**：启动服务前先检查端口归属，只停止自己启动或获用户批准停止的进程/容器；严禁粗暴杀掉系统内无关的 Java/Python/Node 进程；测试完后清理临时压测数据与后台测试进程。

@@ -10,7 +10,7 @@
 
 - **安全与多租户底座**：PostgreSQL 16 Schema（15 表 + Flyway `V1`）+ 滑块拼图 + 邮箱 OTP + JWT/HttpOnly Refresh + Redis 限流 + HKDF/AES-256-GCM BYOK 加密 + SSRF 防护。
 - **并发与费用护栏**：Redisson 单用户互斥锁 + Redis Lua 北京时间零点原子预算（毫单位 `preDeduct`/`settle`）+ `12000B / 1600 tokens / 0 自动重试` 硬护栏。
-- **核心内容闭环**：8 大 Vue 3 页面完全兼容、5 态确定性状态机与 MyBatis-Plus 乐观锁、10 版历史快照、导入导出迁移、本地分镜与 WebAV 视频剪辑。
+- **核心内容闭环**：8 大 Vue 3 页面完全兼容、5 态确定性状态机与 MyBatis-Plus 乐观锁、10 版历史快照、导入导出迁移与服务端代码驱动视频制作引擎。
 - **中文混合 RAG + Evidence Gate**：`jieba` 预分词 + PG GIN BM25 + 本地零费用 `fastembed` (`BAAI/bge-small-zh-v1.5`, 512d) + pgvector HNSW + RRF + 父子块回溯 + 强/弱/无证据门禁（422 早停）+ 跨服务异步建索引、读时兜底与 `SELECT ... FOR UPDATE` 防并发冲突。
 - **LangGraph 编排与流式透传**：Plan / Review / Diagnose / 流式 Draft / 流式 Refine (Open Canvas) + Java `WebClient`/`SseEmitter` 零缓冲网关 + `edge-tts` 语音合成。
 - **工程验证与部署模板**：Java `95/95` + Python `43/43` + 8 页无头浏览器回归（含 390px）+ 16 任务盲测集 `100%` + 并发/检索/SSE 压测报告（见 [v2-benchmark.md](v2-benchmark.md)）+ 本地/2C4G 生产 Docker Compose & Caddy 模板。
@@ -47,7 +47,7 @@
 
 ### 3.1 实际引入的核心开源依赖
 - **后端 Java (`backend-java/pom.xml`)**：Spring Boot `3.4.3` (Apache-2.0)、MyBatis-Plus `3.5.10.1` (Apache-2.0)、Flyway (Apache-2.0)、Redisson `3.45.0` (Apache-2.0)、JJWT `0.12.6` (Apache-2.0)、PostgreSQL JDBC Driver (BSD-2-Clause)。
-- **后端 Python (`agent-python/pyproject.toml`)**：FastAPI (MIT)、LangGraph (MIT)、Pydantic (MIT)、HTTPX (BSD-3-Clause)、psycopg 3 (LGPL-3.0)、jieba (MIT)、fastembed (Apache-2.0，默认模型 `BAAI/bge-small-zh-v1.5` MIT)、edge-tts (LGPL-3.0)。
+- **后端 Python (`agent-python/pyproject.toml`)**：FastAPI (MIT)、LangGraph (MIT)、Pydantic (MIT)、HTTPX (BSD-3-Clause)、psycopg 3 (LGPL-3.0)、jieba (MIT)、fastembed (Apache-2.0，默认模型 `BAAI/bge-small-zh-v1.5` MIT)、edge-tts (LGPL-3.0)、numpy (BSD-3-Clause，程序化多轨配乐 DSP 合成)。
 - **前端 (`frontend/package.json`)**：Vue `^3.5.46` (MIT)、Naive UI `^2.45.3` (MIT)、Vite `^8.4.1` (MIT)、`pdfjs-dist@^6.5.438` (Apache-2.0)、`@wxperia/liquid-glass-vue@^1.0.9` (MIT)。
 - **基础设施 (`deploy/`)**：PostgreSQL 16 + pgvector (PostgreSQL License)、Redis 7、Caddy 2 (Apache-2.0)。
 - **视频无头渲染服务 (`render-worker-node/package.json`)**：**零生产第三方 npm 依赖**（纯 Node 22 原生 WebSocket CDP 驱动系统 Chromium/Edge + FFmpeg）；`devDependencies` 仅保留 `ffmpeg-static@^5.2.0` (GPL-3.0 静态构建包装，仅用于本地 Windows 无系统 `ffmpeg` 时动态开发兜底，Docker 生产镜像使用 Debian 系统 `ffmpeg` 且跳过 `npm install`)。
@@ -61,6 +61,8 @@
 - **V5/V6 声明式 HTML+CSS+SVG 渲染管线、分句序列隔离、镜头配方卡与设计变量体系参考**：借鉴 Remotion（`<Sequence>` 局部时间、到点自动卸载与多层轨道隔离思想）/ Motion Canvas / `heygen-com/hyperframes` / `Vincentwei1021/video-shotcraft`（Shot Recipe Cards 镜头配方卡结构化供给）/ `anymotion-agent/anymotion` 的「确定性时间函数驱动 + 语义设计 Token（Design Tokens）+ Flexbox/Grid 自动排版」以及 `tensorgarden/ai-presentation-design-system` 的「按段内容自适应配版（Content-Aware Layout）」理念；未引入商业授权包或第三方源码，基于 Node 22 原生 WebSocket CDP 与本地 headless Chromium/Edge 完全自建 MIT 零新增 npm 依赖实现。
 - **模型协议适配与 AI 工程规范化参考**：借鉴 LiteLLM / Vercel AI SDK / Cherry Studio 的多协议 Adapter Pattern（统一请求/流式契约与 `/chat/completions`、`/responses` 协议翻译解耦），以及 Anthropic *Building Effective Agents* 与 Dify 的「提示词模板与业务编排解耦 + 确定性代码护栏替代口头禁令」原则，全部原创落地于本仓库三栈模块化重构与 `scripts/arch-check.mjs` 棘轮门禁。
 - **电影感知识视频 V2 升级思路参考（未复制第三方源码）**：调研 `vibe-motion/remotion-code-motion-explainer`（MIT，跨段共享主角与连续空间规范思路）、`Vincentwei1021/anything2explainer`（PolyForm Noncommercial，仅借鉴「音频优先词级对齐驱动时轴 + 首段样片先验收再批量生成」流程理念，**严守协议零代码复用**）、`Kling-Keye/VibeVideoAgent`（MIT，解耦视觉反馈闭环思路），以及 Motion Canvas `<Camera>` 与 Remotion / `Remocn/remocn`（MIT，物理阻尼弹簧曲线、Ken Burns 缓推、虚实拉焦、节拍微震与柔焦切幕解耦思路），全部基于 Ordo v2 自有渲染管线原创零依赖实现。
+- **高定视觉风格与 19 种镜头配方精选参考（纯设计借鉴，零新增依赖）**：借鉴 `Vincentwei1021/video-shotcraft`（Ink Press 纸墨美学与光场切换）、`Remocn`（`remocn.dev`，MIT，宽幕刊物定场卡与遮罩对向切入排印）、`lifeprompt-team/remotion-scenes`（MIT，胶片颗粒/暗角纹理层次）以及 Vox / Johnny Harris / Monocle / A24 的单色克制、1px 发丝网格、档案卷宗推镜与地形等高线轨迹叙事理念，在 Ordo v2 自研 `motion_vfx_primitives.js`（新增 `drawBokehField`、`drawLightBeam`、`drawContourLines`）与 `builtins_luxury_pack.py` / `scene_templates_editorial.py` 中完全原创实现。
+- **多轨程序化配乐合成参考（零新增依赖，100% 商用无版权）**：参考开源项目 `lofi-generator`（爵士七/九和弦与 MPC 摇摆鼓组规律）、`TrapGenerator`（半拍 808 低音间距与三连音踩镲滚奏结构）及 `btahir/open-lofi`（CC0-1.0 公共领域音频目录覆写约定），在 `agent-python/app/video/audio/`（`bgm_dsp_core.py` / `bgm_synth_stereo.py` / `bgm_synth_hiphop.py` / `bgm_synth.py`）中基于 NumPy 原创实现 15 首涵盖 Boom Bap / 爵士嘻哈 / Trap / UK Drill / G-Funk / 电影大提琴 / 京都毛毡钢琴 / Vox 刊物拨弦的真立体声多轨 DSP 合成曲库与试听接口。
 
 ---
 

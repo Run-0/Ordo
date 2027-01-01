@@ -22,9 +22,10 @@
 
 ## 4. 技术基线（升级或替换主栈须先获用户同意）
 - **核心业务与 AI 网关（`backend-java/`）**：JDK 17 + Spring Boot 3.4.3 + MyBatis-Plus 3.5.10.1 + JdbcTemplate（不引入 Spring Data JPA）+ Flyway + Redisson 3.45.0。
-- **AI 编排与检索服务（`agent-python/`）**：Python 3.12 (`uv`) + FastAPI + LangGraph + `psycopg` + `jieba` + `fastembed`（默认本地 ONNX `BAAI/bge-small-zh-v1.5`，512 维，可插拔）+ `edge-tts`。
-- **前端（`frontend/`）**：Vue 3 + Vite + Naive UI + 本地 `pdfjs-dist` + WebAV（纯本地构建，不依赖外部 CDN 或在线字体）。
-- **存储与部署（`deploy/`）**：PostgreSQL 16（标准 `pgvector/pgvector:pg16` + GIN/HNSW）+ Redis 7 + Docker Compose（本地开发 / 2C4G 生产覆写 + Caddy HTTPS）。
+- **AI 编排与检索服务（`agent-python/`）**：Python 3.12 (`uv`) + FastAPI + LangGraph + `psycopg` + `jieba` + `fastembed`（本地 ONNX `bge-small-zh-v1.5`，512 维）+ `edge-tts` + `numpy`。
+- **无头渲染服务（`render-worker-node/`）**：Node 22 原生 WebSocket CDP + 系统 Chromium/Edge + FFmpeg（零生产 npm 依赖，内网 `:8002`）。
+- **前端（`frontend/`）**：Vue 3 + Vite + Naive UI + 本地 `pdfjs-dist`（纯本地构建，零外部 CDN 或在线字体）。
+- **存储与部署（`deploy/`）**：PostgreSQL 16（标准 `pgvector/pgvector:pg16` + GIN/HNSW）+ Redis 7 + Docker Compose（本地开发 / 生产覆写 + Caddy HTTPS）。
 
 ## 5. 绝对红线（任何情况下不得绕过）
 - **模型安全与费用护栏**：

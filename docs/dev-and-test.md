@@ -7,7 +7,7 @@
 - **`backend-java/`（Spring Boot 3.4.3 / JDK 17 · 核心业务与 AI 网关）**
   - `security/` & `modules/auth/`：纯多租户认证、滑块拼图校验、邮箱 OTP、JWT/Cookie 签发与刷新。
   - `guard/` & `common/`：Redis 限流、Redisson 分布式互斥锁、Redis Lua 原子日预算（毫单位、北京时间零点重置）、HKDF-SHA256 + AES-256-GCM 密钥加解密、SSRF 防护、TraceId 透传与静态资源映射。
-  - `modules/workspace/`、`modules/item/`、`modules/importer/`、`modules/video/`：工作区状态聚合、5 态确定性状态机、MyBatis-Plus `@Version` 乐观锁、发布门禁、文档/指标导入与视频项目编排（`VideoRenderOrchestrator` 薄门面委派 `VideoSceneHistoryMemory` / `VideoSceneVersionService` / `VideoPreviewAndStyleService` / `VideoSceneCodeService` / `VideoVlmRefineService` / `VideoBatchAndExportService`）；不直接调用外部大模型 API。
+  - `modules/workspace/`、`modules/item/`、`modules/importer/`、`modules/video/`：工作区状态聚合、5 态确定性状态机、MyBatis-Plus `@Version` 乐观锁、发布门禁、文档/指标导入与视频项目编排（`VideoRenderOrchestrator` 薄门面委派 `VideoSceneHistoryMemory` / `VideoSceneVersionService` / `VideoPreviewAndStyleService` / `VideoSettingsApplyService` / `VideoSceneCodeService` / `VideoVlmRefineService` / `VideoBatchAndExportService`）；不直接调用外部大模型 API。
   - `gateway/` & `modules/ai/`、`modules/tts/`：通过 `X-Internal-Token` + `X-Trace-Id` 调用内网 Python 服务，完成锁获取、预算预扣与结算、SSE 零缓冲透传、落库前防脏写校验（`revision`/资料指纹）与异常时可靠释放锁。
 - **`agent-python/`（FastAPI / LangGraph / Python 3.12 · 智能体与检索引擎）**
   - `app/rag/`：Small-to-Big 父子块切分、可插拔 Embedding（默认本地 `fastembed` ONNX `bge-small-zh-v1.5` 512d）、`jieba` 预分词 + PG GIN/HNSW 双路召回与 RRF 融合、`evidence_gate.py` 证据门禁（强/弱/无分级与 422 早停）及读时补建索引。
@@ -15,7 +15,7 @@
   - `app/workflows/` & `app/video/workflows/`：显式 LangGraph 状态图（`plan` / `review` / `diagnose` / 流式 `draft` / 流式 `refine`）与未闭合 JSON 增量提取；视频编排拆为 `storyboard_graph.py`（+ `storyboard_concepts/prompts/json/normalize/fallbacks.py`）与 `scene_code_graph.py`（+ `scene_code_generator/prompts/patch.py`、`scene_vlm_audit.py`）；**不直接修改业务主表发布状态**。
   - `app/tts/`：`edge-tts` 语音列表与合成。
 - **`frontend/`（Vue 3 + Vite + Naive UI）**
-  - 8 大页面交互与前端友好提示（纯本地 `pdfjs-dist` 与 WebAV，零外部 CDN；视频制作状态由 `composables/useVideoStudio.js` 组合 `composables/video/` 下 6 个领域切片）；所有权限、预算、状态机与门禁规则必须在服务端强制执行，前端限制只做体验优化。
+  - 8 大页面交互与前端友好提示（纯本地 `pdfjs-dist`，零外部 CDN；视频制作状态由 `composables/useVideoStudio.js` 组合 `composables/video/` 下领域切片）；所有权限、预算、状态机与门禁规则必须在服务端强制执行，前端限制只做体验优化。
 - **`render-worker-node/`（Node 22 原生 WebSocket CDP 无头渲染服务）**
   - `core/html_runner.mjs` 薄编排入口与向后兼容门面，组合 `html_cdp_browser.mjs`（CDP 生命周期/进程树清理/POSIX 安全临时目录）、`html_scene_doc.mjs`（离线安全校验/CSS 语法检查/文档包装）、`html_dom_qc.mjs`（DOM 排版与字幕带质检）及 `html_media_capture.mjs`（FFmpeg 管道编码/静帧差分/6 帧与 VLM 锚点拼图）。
 - **`evaluation/` & `deploy/`**

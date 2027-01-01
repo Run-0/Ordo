@@ -15,8 +15,10 @@
  *   3. Immutability & test integrity:
  *      - Existing Flyway V*.sql migrations must never be modified/deleted/renamed vs --base (append-only).
  *      - Changed/added tests must not introduce @Disabled / pytest.skip / test.skip / it.skip (unless tagged arch-allow-skip).
- *   4. Ratchet rule: new source files <= 600 lines; existing >600-line files must not grow vs --base.
- *   5. Blast-radius & required-test routing: prints affected stacks and matching local verification commands.
+ *   4. Ratchet rule: new source & CSS files <= 600 lines; existing >600-line files must not grow vs --base.
+ *   5. Cross-stack catalog parity: BGM IDs, Voice IDs & legacy remaps, Subtitle styles, SQL-vs-Python builtin styles,
+ *      and recommendedStyle references stay synchronized across Python, Java, Flyway SQL, and Frontend.
+ *   6. Blast-radius & required-test routing: prints affected stacks and matching local verification commands.
  */
 
 import fs from 'node:fs';
@@ -30,7 +32,7 @@ const SOURCE_ROOTS = [
   'frontend/src',
   'render-worker-node',
 ];
-const SOURCE_EXTS = new Set(['.java', '.py', '.vue', '.js', '.mjs', '.ts']);
+const SOURCE_EXTS = new Set(['.java', '.py', '.vue', '.js', '.mjs', '.ts', '.css']);
 const IGNORE_DIRS = new Set([
   'node_modules',
   'dist',
@@ -302,6 +304,152 @@ function checkChangedSecretsAndSkippedTests(trackedChanged, untracked, hardError
   }
 }
 
+function extractMatches(text, re, groupIdx = 1) {
+  const out = [];
+  let m;
+  while ((m = re.exec(text)) !== null) {
+    out.push(m[groupIdx]);
+  }
+  return out;
+}
+
+function extractBlock(text, startRe, endRe) {
+  const start = startRe.exec(text);
+  if (!start) return '';
+  const tail = text.slice(start.index + start[0].length);
+  const end = endRe.exec(tail);
+  return end ? tail.slice(0, end.index) : tail;
+}
+
+function compareSets(label, leftName, leftSet, rightName, rightSet, hardErrors) {
+  const missingInRight = [...leftSet].filter(x => !rightSet.has(x)).sort();
+  const extraInRight = [...rightSet].filter(x => !leftSet.has(x)).sort();
+  if (missingInRight.length > 0 || extraInRight.length > 0) {
+    const parts = [];
+    if (missingInRight.length > 0) parts.push(`missing in ${rightName}: [${missingInRight.join(', ')}]`);
+    if (extraInRight.length > 0) parts.push(`extra in ${rightName}: [${extraInRight.join(', ')}]`);
+    hardErrors.push(`[CatalogParity] ${label} mismatch (${leftName} vs ${rightName}): ${parts.join('; ')}`);
+  }
+}
+
+function compareMaps(label, leftName, leftMap, rightName, rightMap, hardErrors) {
+  const keys = new Set([...leftMap.keys(), ...rightMap.keys()]);
+  const diffs = [];
+  for (const k of [...keys].sort()) {
+    if (leftMap.get(k) !== rightMap.get(k)) {
+      diffs.push(`${k}: ${leftName}=${leftMap.get(k) ?? '<missing>'} vs ${rightName}=${rightMap.get(k) ?? '<missing>'}`);
+    }
+  }
+  if (diffs.length > 0) {
+    hardErrors.push(`[CatalogParity] ${label} mismatch: ${diffs.join('; ')}`);
+  }
+}
+
+function checkCrossStackCatalogParity(hardErrors) {
+  const readText = rel => {
+    const abs = path.join(repoRoot, rel);
+    return fs.existsSync(abs) ? fs.readFileSync(abs, 'utf8').replace(/\r\n/g, '\n') : '';
+  };
+
+  // 1. Built-in BGM IDs: Python (authoritative) vs Java vs Frontend
+  const pyBgmSrc = readText('agent-python/app/video/audio/bgm_catalog.py');
+  const javaAssetSrc = readText('backend-java/src/main/java/com/ordo/modules/video/VideoAssetService.java');
+  const fePreviewSrc = readText('frontend/src/composables/video/useVideoAudioPreview.js');
+  const pyBgmBlock = extractBlock(pyBgmSrc, /BUILTIN_BGM_CATALOG[^=]*=\s*\(/, /\n\)/);
+  const javaBgmBlock = extractBlock(javaAssetSrc, /FALLBACK_BUILTIN_BGMS\s*=\s*List\.of\(/, /\n\s*\);/);
+  const feBgmBlock = extractBlock(fePreviewSrc, /FALLBACK_BUILTIN_BGMS\s*=\s*\[/, /\n\];/);
+
+  const pyBgmIds = new Set(extractMatches(pyBgmBlock, /"id"\s*:\s*"([^"]+)"/g));
+  const javaBgmIds = new Set(extractMatches(javaBgmBlock, /(?:offlineBgm\(\s*"|"id"\s*,\s*")([^"]+)"/g));
+  const feBgmIds = new Set(extractMatches(feBgmBlock, /\bid\s*:\s*'([^']+)'/g));
+  if (pyBgmIds.size === 0) hardErrors.push('[CatalogParity] Failed to parse Python BUILTIN_BGM_CATALOG');
+  compareSets('Built-in BGM IDs', 'Python', pyBgmIds, 'Java', javaBgmIds, hardErrors);
+  compareSets('Built-in BGM IDs', 'Python', pyBgmIds, 'Frontend', feBgmIds, hardErrors);
+
+  // 2. Voice IDs & legacy remaps: Python (authoritative) vs Java vs Frontend
+  const pyTtsSrc = readText('agent-python/app/tts/edge_tts_service.py');
+  const javaOptSrc = readText('backend-java/src/main/java/com/ordo/modules/video/VideoCinemaOptions.java');
+  const feConstSrc = readText('frontend/src/composables/video/videoStudioConstants.js');
+
+  const pyVoiceBlock = extractBlock(pyTtsSrc, /VOICE_PRESETS[^=]*=\s*\(/, /\n\)/);
+  const javaVoiceBlock = extractBlock(javaOptSrc, /VALID_VOICE_IDS\s*=\s*Set\.of\(/, /\n\s*\);/);
+  const feVoiceBlock = extractBlock(feConstSrc, /voicePresetOptions\s*=\s*\[/, /\n\];/);
+
+  const pyVoiceIds = new Set(extractMatches(pyVoiceBlock, /"id"\s*:\s*"([^"]+)"/g));
+  const javaVoiceIds = new Set(extractMatches(javaVoiceBlock, /"([^"]+)"/g));
+  const feVoiceIds = new Set(extractMatches(feVoiceBlock, /\bvalue\s*:\s*'([^']+)'/g));
+  if (pyVoiceIds.size === 0) hardErrors.push('[CatalogParity] Failed to parse Python VOICE_PRESETS');
+  compareSets('Voice preset IDs', 'Python', pyVoiceIds, 'Java', javaVoiceIds, hardErrors);
+  compareSets('Voice preset IDs', 'Python', pyVoiceIds, 'Frontend', feVoiceIds, hardErrors);
+
+  const parsePairMap = (block, re) => {
+    const map = new Map();
+    let m;
+    while ((m = re.exec(block)) !== null) map.set(m[1], m[2]);
+    return map;
+  };
+  const pyLegacyMap = parsePairMap(
+    extractBlock(pyTtsSrc, /LEGACY_VOICE_REMAP[^=]*=\s*\{/, /\n\}/),
+    /"([^"]+)"\s*:\s*"([^"]+)"/g
+  );
+  const javaLegacyMap = parsePairMap(
+    extractBlock(javaOptSrc, /LEGACY_VOICE_REMAP\s*=\s*Map\.of\(/, /\n\s*\);/),
+    /"([^"]+)"\s*,\s*"([^"]+)"/g
+  );
+  const feLegacyMap = parsePairMap(
+    extractBlock(fePreviewSrc, /LEGACY_VOICE_REMAP\s*=\s*\{/, /\n\};/),
+    /'([^']+)'\s*:\s*'([^']+)'/g
+  );
+  compareMaps('Legacy voice remap', 'Python', pyLegacyMap, 'Java', javaLegacyMap, hardErrors);
+  compareMaps('Legacy voice remap', 'Python', pyLegacyMap, 'Frontend', feLegacyMap, hardErrors);
+
+  // 3. Subtitle styles: Java vs Frontend
+  const javaSubBlock = extractBlock(javaOptSrc, /VALID_SUBTITLE_STYLES\s*=\s*Set\.of\(/, /\n\s*\);/);
+  const feSubBlock = extractBlock(feConstSrc, /subtitleStyleOptions\s*=\s*\[/, /\n\];/);
+  const javaSubIds = new Set(extractMatches(javaSubBlock, /"([^"]+)"/g));
+  const feSubIds = new Set(extractMatches(feSubBlock, /\bvalue\s*:\s*'([^']+)'/g));
+  compareSets('Subtitle styles', 'Java', javaSubIds, 'Frontend', feSubIds, hardErrors);
+
+  // 4. Built-in visual styles (Python builtins*.py vs Flyway SQL migrations) + recommendedStyle integrity
+  const stylesDir = path.join(repoRoot, 'agent-python/app/video/styles');
+  const pyStyleSlugs = new Set();
+  if (fs.existsSync(stylesDir)) {
+    for (const file of fs.readdirSync(stylesDir).filter(f => /^builtins.*\.py$/.test(f)).sort()) {
+      const src = fs.readFileSync(path.join(stylesDir, file), 'utf8');
+      for (const slug of extractMatches(src, /"slug"\s*:\s*"(ordo-[a-z0-9-]+)"/g)) {
+        pyStyleSlugs.add(slug);
+      }
+    }
+  }
+  const migDir = path.join(repoRoot, 'backend-java/src/main/resources/db/migration');
+  const sqlStyleSlugs = new Set();
+  if (fs.existsSync(migDir)) {
+    const migFiles = fs.readdirSync(migDir)
+      .filter(f => /^V\d+__.*\.sql$/i.test(f))
+      .sort((a, b) => Number(a.match(/^V(\d+)__/i)[1]) - Number(b.match(/^V(\d+)__/i)[1]));
+    for (const file of migFiles) {
+      const sql = fs.readFileSync(path.join(migDir, file), 'utf8');
+      const delRe = /DELETE\s+FROM\s+video_styles[\s\S]*?slug\s+IN\s*\(([^)]+)\)/gi;
+      let dm;
+      while ((dm = delRe.exec(sql)) !== null) {
+        for (const s of extractMatches(dm[1], /'(ordo-[a-z0-9-]+)'/g)) sqlStyleSlugs.delete(s);
+      }
+      for (const s of extractMatches(sql, /'style_builtin_[^']+'\s*,\s*NULL\s*,\s*'(ordo-[a-z0-9-]+)'/g)) {
+        sqlStyleSlugs.add(s);
+      }
+    }
+  }
+  if (pyStyleSlugs.size === 0) hardErrors.push('[CatalogParity] Failed to parse Python builtin style slugs');
+  compareSets('Built-in visual style slugs', 'Python', pyStyleSlugs, 'Flyway SQL', sqlStyleSlugs, hardErrors);
+
+  // 5. Verify every BGM recommendedStyle points to an existing built-in style slug
+  for (const recStyle of extractMatches(pyBgmBlock, /"recommendedStyle"\s*:\s*"([^"]+)"/g)) {
+    if (!pyStyleSlugs.has(recStyle)) {
+      hardErrors.push(`[CatalogParity] BGM recommendedStyle '${recStyle}' does not exist in built-in styles`);
+    }
+  }
+}
+
 function summarizeBlastRadius(allChanged) {
   const domains = {
     java: [],
@@ -346,9 +494,10 @@ function main() {
   // 2. Cross-layer boundaries & XSS hygiene
   checkCrossLayerBoundaries(allSources, hardErrors);
 
-  // 3. Flyway immutability & secret/test-skip anti-cheat
+  // 3. Flyway immutability, secret/test-skip anti-cheat & cross-stack catalog parity
   checkFlywayImmutability(hardErrors);
   checkChangedSecretsAndSkippedTests(trackedChanged, untracked, hardErrors);
+  checkCrossStackCatalogParity(hardErrors);
 
   // 4. Ratchet check on modified + untracked source files vs baseRef
   const changedSources = [...allChanged].filter(isTrackedSourcePath).sort();
@@ -412,7 +561,7 @@ function main() {
     console.error('\n[FAIL] --strict enabled and ratchet violations found.');
     process.exit(1);
   }
-  console.log('[PASS] Boundary, Flyway immutability, test integrity & security checks passed.');
+  console.log('[PASS] Boundary, catalog parity, Flyway immutability, test integrity & security checks passed.');
 }
 
 main();
