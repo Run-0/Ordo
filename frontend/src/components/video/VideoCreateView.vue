@@ -146,19 +146,23 @@
             <div class="vp-collapse-inner">
               <div class="vp-audio-extra-box">
                 <div v-if="s.createForm.audioMode === 'narrated'" class="vp-field">
-                  <label>配音声线（免费本地对齐）</label>
-                  <n-select
+                  <label>配音声线（免费本地对齐 · 可试听）</label>
+                  <VideoRichSelect
                     id="video-voice-select"
-                    v-model:value="s.createForm.voiceId"
-                    size="small"
-                    :options="s.voicePresetOptions"
+                    v-model="s.createForm.voiceId"
+                    :options="richVoiceOptions"
                     :disabled="s.busy"
+                    :preview-playing-key="s.audioPreviewPlayingKey"
+                    :preview-loading-key="s.audioPreviewLoadingKey"
+                    aria-label="配音声线"
+                    compact
+                    @preview="s.previewAudioOption"
                   />
                 </div>
 
                 <div v-if="s.createForm.audioMode === 'beat_sync' || s.createForm.audioMode === 'narrated'" class="vp-field">
                   <div class="vp-field-head">
-                    <label>{{ s.createForm.audioMode === 'narrated' ? '背景配乐（轻柔垫底）' : '选择配乐' }}</label>
+                    <label>{{ s.createForm.audioMode === 'narrated' ? '背景配乐（轻柔垫底 · 可试听）' : '选择配乐（可试听）' }}</label>
                     <div class="vp-field-ops">
                       <n-button
                         v-if="canDeleteSelectedBgm"
@@ -183,13 +187,17 @@
                       </n-button>
                     </div>
                   </div>
-                  <n-select
+                  <VideoRichSelect
                     id="video-bgm-select"
-                    v-model:value="s.createForm.bgmId"
-                    size="small"
-                    :options="s.createForm.audioMode === 'narrated' ? s.narratedBgmSelectOptions : s.bgmSelectOptions"
+                    v-model="s.createForm.bgmId"
+                    :options="richBgmOptions"
                     :disabled="s.busy"
-                    @update:value="s.onBgmChange"
+                    :preview-playing-key="s.audioPreviewPlayingKey"
+                    :preview-loading-key="s.audioPreviewLoadingKey"
+                    aria-label="背景配乐"
+                    compact
+                    @update:model-value="s.onBgmChange"
+                    @preview="s.previewAudioOption"
                   />
                 </div>
               </div>
@@ -230,6 +238,7 @@ import { computed } from 'vue';
 import { NButton, NInput, NSelect, NSwitch } from 'naive-ui';
 import VideoRichSelect from './VideoRichSelect.vue';
 import { SUBTITLE_STYLE_META, buildGroupedRichStyleOptions } from '../../composables/video/videoStudioConstants.js';
+import { BUILTIN_BGM_ID_SET, buildGroupedRichBgmOptions, buildGroupedRichVoiceOptions } from '../../composables/video/useVideoAudioPreview.js';
 
 const props = defineProps({
   wb: { type: Object, required: true },
@@ -301,13 +310,23 @@ const richAudioOptions = computed(() =>
   })),
 );
 
+const richVoiceOptions = computed(() =>
+  buildGroupedRichVoiceOptions(props.s.voicePresetOptions || []),
+);
+
+const richBgmOptions = computed(() =>
+  buildGroupedRichBgmOptions(props.s.bgmTracks || [], {
+    includeNone: props.s.createForm.audioMode === 'narrated',
+  }),
+);
+
 const showVoiceOrBgm = computed(() =>
   props.s.createForm.audioMode === 'narrated' || props.s.createForm.audioMode === 'beat_sync',
 );
 
 const canDeleteSelectedBgm = computed(() => {
   const id = String(props.s.createForm.bgmId || '');
-  return Boolean(id) && !id.startsWith('pulse-') && !id.startsWith('data-') && !id.startsWith('warm-');
+  return Boolean(id) && !BUILTIN_BGM_ID_SET.has(id);
 });
 
 function onToggleKnowledgeBase(event) {

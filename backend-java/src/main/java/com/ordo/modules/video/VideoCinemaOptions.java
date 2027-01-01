@@ -32,10 +32,18 @@ final class VideoCinemaOptions {
     static final String DEFAULT_SUBTITLE_STYLE = "cinematic_serif";
     static final Set<String> VALID_VOICE_IDS = Set.of(
             "zh-CN-XiaoxiaoNeural",
+            "zh-CN-XiaoxiaoNeural:warm",
             "zh-CN-YunxiNeural",
-            "zh-CN-XiaoyiNeural",
             "zh-CN-YunjianNeural",
-            "zh-CN-YunyangNeural"
+            "zh-CN-YunjianNeural:cinema",
+            "zh-TW-HsiaoChenNeural",
+            "zh-TW-YunJheNeural",
+            "en-US-AndrewMultilingualNeural",
+            "en-US-AvaMultilingualNeural"
+    );
+    static final Map<String, String> LEGACY_VOICE_REMAP = Map.of(
+            "zh-CN-XiaoyiNeural", "zh-CN-XiaoxiaoNeural:warm",
+            "zh-CN-YunyangNeural", "zh-CN-YunjianNeural"
     );
     static final String DEFAULT_VOICE_ID = "zh-CN-XiaoxiaoNeural";
     static final Set<String> VALID_CAMERA_PRESETS = Set.of(
@@ -67,7 +75,8 @@ final class VideoCinemaOptions {
 
     static String normalizeVoiceId(Object raw) {
         String clean = stringVal(raw).trim();
-        return VALID_VOICE_IDS.contains(clean) ? clean : DEFAULT_VOICE_ID;
+        String mapped = LEGACY_VOICE_REMAP.getOrDefault(clean, clean);
+        return VALID_VOICE_IDS.contains(mapped) ? mapped : DEFAULT_VOICE_ID;
     }
 
     static String normalizeSubtitleStyle(Object raw) {

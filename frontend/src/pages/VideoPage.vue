@@ -332,6 +332,7 @@ import ModelSelector from '../components/ModelSelector.vue';
 import '../components/video/video-studio.css';
 import '../components/video/video-studio-v2.css';
 import '../components/video/video-style-studio.css';
+import '../components/video/video-audio-preview.css';
 
 const props = defineProps({
   wb: { type: Object, required: true },

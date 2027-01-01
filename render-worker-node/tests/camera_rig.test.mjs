@@ -39,6 +39,25 @@ test('springEval and cameraPreset math are deterministic and bounded across all 
   assert.ok(trEnter.blur > 2.0 && trEnter.opacity < 0.7);
   assert.equal(trMid.opacity, 1);
   assert.equal(trMid.blur, 0);
+
+  // Verify new 0-Token cinema primitives exist and execute deterministically against a canvas 2D mock
+  let strokes = 0;
+  let fills = 0;
+  const fakeGrad = { addColorStop() {} };
+  const fakeCtx = {
+    canvas: { width: 1920, height: 1080 },
+    save() {}, restore() {}, translate() {}, rotate() {},
+    beginPath() {}, closePath() {}, moveTo() {}, lineTo() {}, arc() {},
+    createRadialGradient() { return fakeGrad; },
+    createLinearGradient() { return fakeGrad; },
+    fill() { fills += 1; },
+    stroke() { strokes += 1; },
+  };
+  M.drawBokehField(fakeCtx, { t: 1.2, count: 10 });
+  M.drawLightBeam(fakeCtx, { t: 1.2, count: 3 });
+  M.drawContourLines(fakeCtx, { t: 1.2, rings: 8 });
+  assert.equal(fills, 13, 'bokeh (10) + light beams (3) drew expected fill calls');
+  assert.equal(strokes, 8, 'contour lines (8 rings) drew expected stroke calls');
 });
 
 test('decoupled spring camera rig & cue transitions render cleanly without HTML camera code', async () => {

@@ -1,6 +1,7 @@
 import { ref } from 'vue';
 import { isCancelledError, triggerFileDownload } from './videoStudioConstants.js';
 import { useVideoStyleImport } from './useVideoStyleImport.js';
+import { BUILTIN_BGM_ID_SET } from './useVideoAudioPreview.js';
 
 export function useVideoAssetsAndExport(ctx) {
   const {
@@ -35,10 +36,9 @@ export function useVideoAssetsAndExport(ctx) {
     createForm.bgmBeatOffsetMs = found?.beatOffsetMs || 0;
   }
 
-  const BUILTIN_BGM_IDS = new Set(['warm-study-96', 'pulse-minimal-120', 'data-drive-128']);
   function isKnownBgmId(id) {
     if (!id) return false;
-    return BUILTIN_BGM_IDS.has(id) || bgmTracks.value.some((b) => b.id === id);
+    return BUILTIN_BGM_ID_SET.has(id) || bgmTracks.value.some((b) => b.id === id);
   }
 
   function onAudioModeChange(mode) {
@@ -408,6 +408,93 @@ export function useVideoAssetsAndExport(ctx) {
     }
   }
 
+  async function runApplyProjectSettings(draft = {}) {
+    if (draft.targetFps === 30 || draft.targetFps === 60) exportFps.value = draft.targetFps;
+    if (!activeProject.value || busy.value) return;
+    const projectId = activeProject.value.id;
+    const prevAudioMode = activeProject.value.audioMode ?? 'cinema_sfx';
+    const nextAudioMode = draft.audioMode ?? prevAudioMode;
+    const nextVoiceId = draft.voiceId ?? activeProject.value.voiceId ?? 'zh-CN-XiaoxiaoNeural';
+    let nextBgmId = draft.bgmId !== undefined ? draft.bgmId : (activeProject.value.bgmId || '');
+    if (nextAudioMode === 'beat_sync') {
+      if (!isKnownBgmId(nextBgmId)) nextBgmId = bgmTracks.value[0]?.id || 'pulse-minimal-120';
+    } else if (nextAudioMode === 'narrated') {
+      if (nextBgmId && !isKnownBgmId(nextBgmId)) nextBgmId = '';
+    } else {
+      nextBgmId = '';
+    }
+    const foundTrack = nextBgmId ? bgmTracks.value.find((b) => b.id === nextBgmId) : null;
+    const nextFps = (draft.targetFps === 30 || draft.targetFps === 60) ? draft.targetFps : exportFps.value;
+    const nextSubtitleStyle = draft.subtitleStyle !== undefined
+      ? draft.subtitleStyle
+      : (activeProject.value?.factBundle?.subtitleStyle || 'cinematic_serif');
+    const nextStyleId = draft.styleId !== undefined ? (draft.styleId || '') : (activeProject.value.styleId || '');
+
+    errorMsg.value = '';
+    busyAction.value = 'apply_settings';
+    let succeeded = false;
+    let previewWarning = '';
+    try {
+      const res = await wb.request(`/api/video/projects/${projectId}/apply-settings`, {
+        method: 'POST',
+        body: {
+          styleId: nextStyleId,
+          subtitleStyle: nextSubtitleStyle,
+          audioMode: nextAudioMode,
+          voiceId: nextVoiceId,
+          bgmId: nextBgmId,
+          bgmBpm: foundTrack?.bpm || activeProject.value.bgmBpm || 120,
+          bgmBeatOffsetMs: foundTrack?.beatOffsetMs ?? activeProject.value.bgmBeatOffsetMs ?? 0,
+          targetFps: nextFps,
+          previewSceneId: activeScene.value?.id || '',
+          async: true,
+        },
+      });
+      if (res.project) {
+        activeProject.value = res.project;
+        exportFps.value = res.project.targetFps === 30 ? 30 : 60;
+      }
+      if (Array.isArray(res.scenes) && res.scenes.length) scenes.value = res.scenes;
+
+      if (res.async && res.jobId) {
+        const finalRes = await awaitVideoJob(res.jobId, '正在应用项目设置并刷新预览…', {
+          label: '项目设置与预览同步',
+          projectId,
+          sceneId: activeScene.value?.id || '',
+        });
+        previewWarning = String(finalRes?.previewWarning || '');
+        await ctx.loadProjectDetail(projectId, {
+          preserveError: false,
+          targetSceneId: activeSceneId.value || activeScene.value?.id || '',
+        });
+      } else {
+        previewWarning = String(res.previewWarning || '');
+      }
+      succeeded = true;
+      const staleCount = scenes.value.filter((sc) => Boolean(sc?.qcReport?.previewStyleStale)).length;
+      if (previewWarning) {
+        wb.notify?.({ type: 'warning', title: previewWarning });
+      } else if (staleCount > 0) {
+        wb.notify?.({ type: 'success', title: `项目设置已生效，其余 ${staleCount} 段已标待刷新（点「整片预览」自动统一重绘）` });
+      } else {
+        wb.notify?.({ type: 'success', title: '项目设置已更新并同步' });
+      }
+    } catch (err) {
+      if (isCancelledError(err)) {
+        wb.notify?.({ type: 'info', title: '已停止后台预览刷新（新参数已保存，可随时重新预览）' });
+        await ctx.loadProjectDetail(projectId, { preserveError: true, targetSceneId: activeSceneId.value || '' }).catch(() => {});
+      } else {
+        errorMsg.value = err.message;
+      }
+    } finally {
+      endVideoProgress();
+      busyAction.value = '';
+      if (!succeeded && !errorMsg.value) {
+        // already handled cleanly
+      }
+    }
+  }
+
   async function runDeleteActiveProject() {
     if (!activeProject.value || busy.value) return;
     const ok = wb.confirmAction
@@ -469,6 +556,7 @@ export function useVideoAssetsAndExport(ctx) {
     onExportMenuSelect,
     runSwitchProjectStyle,
     runUpdateProjectSettings,
+    runApplyProjectSettings,
     runRenderProject,
     runDeleteActiveProject,
     runDeleteBgm,

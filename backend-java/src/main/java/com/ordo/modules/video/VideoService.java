@@ -85,6 +85,10 @@ public class VideoService {
         return assetService.listBgmCatalog(userId);
     }
 
+    public Map<String, Object> previewBgm(long userId, String bgmId) {
+        return assetService.previewBgm(userId, bgmId);
+    }
+
     public Map<String, Object> uploadBgm(long userId, MultipartFile file, String customName, Integer bpmOverride, Integer offsetOverride) {
         return assetService.uploadBgm(userId, file, customName, bpmOverride, offsetOverride);
     }
@@ -191,6 +195,10 @@ public class VideoService {
 
     public Map<String, Object> updateProjectSettings(long userId, String projectId, Map<String, Object> body) {
         return renderOrchestrator.updateProjectSettings(userId, projectId, body);
+    }
+
+    public Map<String, Object> applyProjectSettings(long userId, String projectId, Map<String, Object> body) {
+        return renderOrchestrator.applyProjectSettings(userId, projectId, body);
     }
 
     public Map<String, Object> renderProject(long userId, String projectId, Map<String, Object> body) {

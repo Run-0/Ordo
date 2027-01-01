@@ -78,9 +78,9 @@ def _build_deterministic_concepts(
             ("全屏反常识大字钩子", "巨型标题逐词放大撞击 + 核心关键词高亮定格（零卡片框）", "开场 3 秒制造强烈反差，立刻抓住注意力", "kinetic_typo"),
             ("全屏动态现象仿真舞台", "无边框全屏 SVG/Canvas 演进真实运动、传播或因果机制 + 镜头推拉", "演出来给观众看，而不是写 4 个文字盒子让人读", "simulation_stage"),
             ("系统拓扑与数据流拆解", "分层节点与发光脉冲沿路径流动，高亮关键瓶颈与放大链路", "把看不见的内部流转变成一眼看清的动态链路", "architecture_flow"),
-            ("左右对照 / AB 实验", "全屏中轴对比旧思路与新机制的关键指标差值", "正面对比立刻放大反差感与说服力", "split_comparison"),
+            ("策略象限与轨迹跃迁", "全屏 2×2 精密坐标象限演示旧范式向高杠杆新机制的轨迹跃迁", "精准象限对比与残影轨迹立刻建立高级认知反差", "strategy_matrix"),
             ("时间长河与演进节点", "横向时间轴跟拍关键转折点与阶段跃迁", "按演进顺序把因果连成一条清晰时间线", "timeline_journey"),
-            ("手绘白板机制收束", "手绘抖动线条、箭头与荧光笔划重点，一步步把底层逻辑画透", "把复杂规律沉淀成一眼记住的视觉草图", "whiteboard_sketch"),
+            ("刊物跨页机制收束", "Monocle 式 1px 发丝线跨页网格与巨型序号收束底层逻辑", "把复杂规律沉淀成极具收藏感的杂志级结论页", "editorial_spread"),
         )
         thesis = f"{topic[:24]}：从直觉现象演透底层机制"
         aha = "跳过枯燥文字卡片，用连续动态舞台直观演透核心反转"
@@ -113,7 +113,7 @@ def _build_deterministic_concepts(
     req_vmode = _normalize_visual_mode(visual_mode)
     if eff_track == "business_data" and any(k in topic for k in ("咖啡", "9.9", "饮品", "奶茶")) and desired_cnt <= 3:
         concepts_seed = ["单杯到底赚多少钱？", "快取模型改写了什么？", "规模拐点与复购护城河"][:desired_cnt]
-        coffee_modes = ("editorial_infographic", "split_comparison", "editorial_infographic")
+        coffee_modes = ("editorial_infographic", "strategy_matrix", "editorial_infographic")
         for i, c_title in enumerate(concepts_seed):
             obj_name, anchor, why = sample_objects[i % len(sample_objects)]
             metaphors.append({
@@ -214,8 +214,8 @@ def _build_deterministic_cinema_segments(
             ),
             (
                 "传统店 vs 快取模型",
-                "split_comparison",
-                "双栏 KPI 对比卡片并排展示传统堂食店与 9.9 快取模型效率差",
+                "strategy_matrix",
+                "2×2 策略象限展示传统堂食店向 9.9 快取模型的高周转跃迁轨迹",
                 [
                     {"index": 1, "startSec": 0.3, "endSec": 4.1, "text": "既然单杯这么薄，它靠什么活下来？", "mode": "bottom", "drawMode": "compare_cards", "subject": "传统堂食店卡片", "verb": "左侧传统店卡片滑入并展示大面积高房租指标", "camera": "微推进", "sfxHint": "whoosh"},
                     {"index": 2, "startSec": 4.5, "endSec": 8.8, "text": "答案是砍掉座位面积，把出杯效率翻三倍。", "mode": "bottom", "drawMode": "compare_cards", "subject": "9.9 快取模型卡片", "verb": "右侧高亮对比卡与中央 VS 徽章弹性入场", "camera": "稳态对焦", "sfxHint": "click"},

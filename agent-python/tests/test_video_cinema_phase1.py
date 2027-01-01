@@ -64,17 +64,94 @@ def test_style_compiler_detects_subtitle_style_and_atmosphere():
     assert res_karaoke["meta"]["atmosphere"]["scanlines"] is True
 
 
-def test_expanded_15_shot_recipes_and_deterministic_cinema_templates():
+def test_curated_19_shot_recipes_and_deterministic_luxury_templates():
     from app.video.workflows.scene_templates import generate_deterministic_cinema_16x9_code
     from app.video.workflows.shot_recipes import CONCRETE_VISUAL_MODES
 
-    assert len(CONCRETE_VISUAL_MODES) == 15
-    for mode in ("poetic_atmosphere", "comic_storyboard", "mindmap_canvas", "quote_spotlight", "anatomy_exploded"):
+    assert len(CONCRETE_VISUAL_MODES) == 19
+    for retired in ("mindmap_canvas", "comic_storyboard", "whiteboard_sketch", "split_comparison"):
+        assert retired not in CONCRETE_VISUAL_MODES
+    for mode in (
+        "poetic_atmosphere",
+        "optical_light_field",
+        "cinematic_chapter",
+        "editorial_spread",
+        "archival_dossier",
+        "spatial_map_trace",
+        "strategy_matrix",
+        "precision_blueprint",
+        "radial_data_sculpt",
+        "quote_spotlight",
+        "anatomy_exploded",
+    ):
         assert mode in CONCRETE_VISUAL_MODES
         code = generate_deterministic_cinema_16x9_code(
-            scene={"keyword": "测试意境", "durationSec": 10.0, "subtitles": [{"startSec": 0.0, "endSec": 5.0, "text": "短暂相遇"}]},
+            scene={"keyword": "高定测试主题", "durationSec": 10.0, "subtitles": [{"startSec": 0.0, "endSec": 5.0, "text": "短暂相遇"}]},
             style_meta={},
             visual_mode=mode,
         )
         assert "OrdoMotion.registerBackdrop" in code
         assert "@ordo-cue-start:0" in code
+        if mode == "optical_light_field":
+            assert "drawLightBeam" in code and "drawBokehField" in code
+        if mode == "spatial_map_trace":
+            assert "drawContourLines" in code
+
+
+def test_builtin_bgm_preview_and_short_tts_cache(monkeypatch):
+    import asyncio
+    import base64
+    from app.video.audio.bgm_catalog import BUILTIN_BGM_CATALOG, build_builtin_bgm_preview
+    from app.tts import router as tts_router
+
+    assert len(BUILTIN_BGM_CATALOG) == 15
+    import io
+    import wave
+
+    for track in BUILTIN_BGM_CATALOG:
+        prev = build_builtin_bgm_preview(track["id"], duration_sec=4.0)
+        assert prev is not None and prev["ok"] is True
+        assert prev["mimeType"] == "audio/wav"
+        raw = base64.b64decode(prev["audioBase64"])
+        assert raw[:4] == b"RIFF" and len(raw) > 40000
+        with wave.open(io.BytesIO(raw), "rb") as wf:
+            assert wf.getnchannels() == 2
+            assert wf.getsampwidth() == 2
+    assert build_builtin_bgm_preview("nonexistent-bgm-id") is None
+
+    tts_router._SHORT_SYNTH_CACHE.clear()
+    calls = {"count": 0}
+
+    async def fake_synth(*, text, voice, rate, timeout_sec):
+        calls["count"] += 1
+        return {
+            "audioBase64": base64.b64encode(b"ID3testaudio").decode("ascii"),
+            "mimeType": "audio/mpeg",
+            "durationMs": 2200,
+            "words": [],
+            "voice": voice,
+            "rate": 0,
+        }
+
+    monkeypatch.setattr(tts_router, "synthesize_speech", fake_synth)
+    req = tts_router.SynthesizeRequest(
+        text="生活就像海洋，只有意志坚强的人才能到达彼岸。",
+        voice="zh-CN-XiaoxiaoNeural",
+        rate=0,
+    )
+    first = asyncio.run(tts_router.post_synthesize(req))
+    second = asyncio.run(tts_router.post_synthesize(req))
+    assert first["audioBase64"] == second["audioBase64"]
+    assert calls["count"] == 1
+
+    # Curated 9-voice roster + retired legacy voices gracefully remap
+    from app.tts.edge_tts_service import VOICE_PRESETS, VALID_VOICE_IDS, resolve_voice_preset
+    assert len(VOICE_PRESETS) == 9
+    assert "zh-CN-YunyangNeural" not in VALID_VOICE_IDS
+    assert "zh-CN-XiaoyiNeural" not in VALID_VOICE_IDS
+    assert "zh-CN-YunjianNeural:cinema" in VALID_VOICE_IDS
+    assert "zh-TW-HsiaoChenNeural" in VALID_VOICE_IDS
+    assert resolve_voice_preset("zh-CN-YunyangNeural")["id"] == "zh-CN-YunjianNeural"
+    assert resolve_voice_preset("zh-CN-XiaoyiNeural")["id"] == "zh-CN-XiaoxiaoNeural:warm"
+
+

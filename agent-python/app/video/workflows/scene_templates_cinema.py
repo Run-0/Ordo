@@ -7,8 +7,8 @@ from typing import Any
 CINEMA_EXTENDED_MODES: frozenset[str] = frozenset(
     {
         "poetic_atmosphere",
-        "comic_storyboard",
-        "mindmap_canvas",
+        "optical_light_field",
+        "cinematic_chapter",
         "quote_spotlight",
         "anatomy_exploded",
     }
@@ -61,47 +61,55 @@ def render_cinema_recipe_template(
       pt.style.opacity = (0.2 + 0.8 * fade).toFixed(3);
       pt.style.transform = `translateY(${((1 - fade) * 18).toFixed(1)}px) scale(${(1 + p * 0.035).toFixed(4)})`;
     }"""
-    elif vmode == "comic_storyboard":
+    elif vmode == "optical_light_field":
         backdrop_stage = f"""
-  <svg id="comicSvg" viewBox="0 0 1920 920" style="position:absolute;inset:0;width:100%;height:100%;">
-    <g id="comicWorld">
-      <g id="panel0"><rect x="110" y="130" width="520" height="620" rx="14" fill="var(--surface)" stroke="var(--accent)" stroke-width="3.5" /><circle cx="370" cy="360" r="110" fill="none" stroke="var(--ink)" stroke-width="3" opacity="0.65" /><path d="M210 560 Q370 460 530 560" fill="none" stroke="var(--accent)" stroke-width="4" /><text x="148" y="190" fill="var(--accent)" font-size="24" font-family="var(--font-mono)" font-weight="700">01 · 起势</text></g>
-      <g id="panel1"><rect x="680" y="130" width="560" height="620" rx="14" fill="var(--surface)" stroke="var(--border)" stroke-width="3.5" /><polygon points="960,260 1090,480 830,480" fill="none" stroke="var(--ink)" stroke-width="3.5" opacity="0.8" /><line x1="760" y1="570" x2="1160" y2="570" stroke="var(--accent)" stroke-width="4" /><text x="718" y="190" fill="var(--muted)" font-size="24" font-family="var(--font-mono)" font-weight="700">02 · 冲突</text></g>
-      <g id="panel2"><rect x="1290" y="130" width="520" height="620" rx="14" fill="var(--surface)" stroke="var(--border)" stroke-width="3.5" /><rect x="1440" y="290" width="220" height="220" rx="22" fill="none" stroke="var(--accent)" stroke-width="4" /><circle cx="1550" cy="400" r="44" fill="var(--accent)" opacity="0.85" /><text x="1328" y="190" fill="var(--muted)" font-size="24" font-family="var(--font-mono)" font-weight="700">03 · 转折</text></g>
-    </g>
-  </svg>"""
+  <canvas id="opticalCanvas" width="1920" height="1080" style="position:absolute;inset:0;width:100%;height:100%;"></canvas>
+  <div style="position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;padding:88px 160px 210px;text-align:center;pointer-events:none;">
+    <div style="font-family:var(--font-mono);font-size:18px;letter-spacing:0.26em;color:var(--accent);opacity:0.86;margin-bottom:22px;">OPTICAL DEPTH · FIELD</div>
+    <div id="opticalTitle" style="font-family:var(--font-display);font-size:78px;font-weight:600;letter-spacing:0.10em;color:var(--ink);line-height:1.32;">{safe_title}</div>
+    <div style="width:120px;height:1px;background:var(--accent);opacity:0.75;margin:28px auto 0;"></div>
+  </div>"""
         backdrop_js = """
-    const activePanel = Math.min(2, Math.floor(p * 3));
-    for (let k = 0; k < 3; k++) {
-      const el = document.getElementById('panel' + k);
-      if (!el) continue;
-      el.style.opacity = k === activePanel ? '1' : '0.42';
-      el.style.transformOrigin = 'center center';
-      el.style.transform = k === activePanel ? 'translateY(-10px) scale(1.02)' : 'scale(0.985)';
-    }"""
-    elif vmode == "mindmap_canvas":
-        backdrop_stage = f"""
-  <svg id="mindSvg" viewBox="0 0 1920 920" style="position:absolute;inset:0;width:100%;height:100%;">
-    <g id="mindWorld">
-      <path id="b0" d="M 960 460 C 760 460 660 280 440 260" fill="none" stroke="var(--accent)" stroke-width="5" />
-      <path id="b1" d="M 960 460 C 1160 460 1260 280 1480 260" fill="none" stroke="var(--ink)" stroke-width="4" opacity="0.7" />
-      <path id="b2" d="M 960 460 C 760 460 660 640 440 660" fill="none" stroke="var(--ink)" stroke-width="4" opacity="0.7" />
-      <path id="b3" d="M 960 460 C 1160 460 1260 640 1480 660" fill="none" stroke="var(--accent)" stroke-width="5" />
-      <circle cx="960" cy="460" r="108" fill="var(--surface)" stroke="var(--accent)" stroke-width="4" />
-      <text x="960" y="470" text-anchor="middle" fill="var(--ink)" font-size="30" font-weight="800">{safe_title[:10]}</text>
-      <g id="mn0"><circle cx="420" cy="260" r="56" fill="var(--surface)" stroke="var(--accent)" stroke-width="3" /><text x="420" y="268" text-anchor="middle" fill="var(--ink)" font-size="22" font-weight="700">维度一</text></g>
-      <g id="mn1"><circle cx="1500" cy="260" r="56" fill="var(--surface)" stroke="var(--border)" stroke-width="3" /><text x="1500" y="268" text-anchor="middle" fill="var(--ink)" font-size="22" font-weight="700">维度二</text></g>
-      <g id="mn2"><circle cx="420" cy="660" r="56" fill="var(--surface)" stroke="var(--border)" stroke-width="3" /><text x="420" y="668" text-anchor="middle" fill="var(--ink)" font-size="22" font-weight="700">维度三</text></g>
-      <g id="mn3"><circle cx="1500" cy="660" r="56" fill="var(--surface)" stroke="var(--accent)" stroke-width="3" /><text x="1500" y="668" text-anchor="middle" fill="var(--ink)" font-size="22" font-weight="700">维度四</text></g>
-    </g>
-  </svg>"""
-        backdrop_js = """
-    for (let k = 0; k < 4; k++) {
-      const br = document.getElementById('b' + k);
-      if (br && OrdoMotion.drawStroke) OrdoMotion.drawStroke(br, OrdoMotion.seg(p, k * 0.14, k * 0.14 + 0.34));
+    const cv = document.getElementById('opticalCanvas');
+    if (cv) {
+      const ctx = cv.getContext('2d');
+      ctx.clearRect(0, 0, cv.width, cv.height);
+      if (OrdoMotion.drawLightBeam) {
+        OrdoMotion.drawLightBeam(ctx, { t, count: 4, angle: -0.32, opacity: 0.24 });
+      }
+      if (OrdoMotion.drawBokehField) {
+        OrdoMotion.drawBokehField(ctx, { t, count: 16, seed: 809, opacity: 0.30 });
+      }
     }
-    const mw = document.getElementById('mindWorld');
-    if (mw) OrdoMotion.camera(mw, { zoom: 1.0 + 0.06 * Math.sin(p * Math.PI), x: Math.sin(p * Math.PI * 2) * 32, y: 0 });"""
+    const ot = document.getElementById('opticalTitle');
+    if (ot && OrdoMotion.focusBlur) {
+      const sharp = OrdoMotion.easeOutCubic(OrdoMotion.seg(t, 0.05, 0.95));
+      OrdoMotion.focusBlur(ot, (1 - sharp) * 9, 0.22 + 0.78 * sharp);
+      ot.style.transform = `scale(${(0.97 + 0.045 * p).toFixed(4)})`;
+    }"""
+    elif vmode == "cinematic_chapter":
+        backdrop_stage = f"""
+  <div style="position:absolute;inset:0;display:flex;flex-direction:column;justify-content:space-between;padding:86px 112px 210px;">
+    <div style="display:flex;justify-content:space-between;align-items:center;border-bottom:1px solid var(--border);padding-bottom:16px;">
+      <span style="font-family:var(--font-mono);font-size:18px;letter-spacing:0.22em;color:var(--accent);">CHAPTER · EDITION</span>
+      <span style="font-family:var(--font-mono);font-size:18px;letter-spacing:0.18em;color:var(--muted);">00:00 — {dur:04.1f}S</span>
+    </div>
+    <div style="text-align:center;padding:24px 40px;">
+      <div style="overflow:hidden;padding:6px 0;"><div id="chMain" style="font-family:var(--font-display);font-size:92px;font-weight:700;letter-spacing:0.12em;color:var(--ink);line-height:1.22;">{safe_title}</div></div>
+      <div id="chRule" style="width:96px;height:1px;background:var(--accent);margin:26px auto 22px;transform-origin:center;"></div>
+      <div style="overflow:hidden;"><div id="chSub" style="font-family:var(--font-sans);font-size:28px;letter-spacing:0.08em;color:var(--muted);">{cue0}</div></div>
+    </div>
+    <div style="height:1px;background:var(--border);opacity:0.65;"></div>
+  </div>"""
+        backdrop_js = """
+    const main = document.getElementById('chMain');
+    const sub = document.getElementById('chSub');
+    const rule = document.getElementById('chRule');
+    const r1 = OrdoMotion.easeOutExpo(OrdoMotion.seg(t, 0.05, 0.85));
+    const r2 = OrdoMotion.easeOutCubic(OrdoMotion.seg(t, 0.30, 1.05));
+    if (main) { main.style.transform = `translateY(${((1 - r1) * 96).toFixed(1)}px)`; main.style.opacity = r1.toFixed(3); }
+    if (sub) { sub.style.transform = `translateY(${((1 - r2) * -48).toFixed(1)}px)`; sub.style.opacity = r2.toFixed(3); }
+    if (rule) { rule.style.transform = `scaleX(${(0.15 + 0.85 * r1).toFixed(3)})`; }"""
     elif vmode == "quote_spotlight":
         backdrop_stage = f"""
   <div style="position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;padding:90px 180px 210px;text-align:center;">

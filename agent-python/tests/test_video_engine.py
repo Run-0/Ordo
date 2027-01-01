@@ -271,11 +271,11 @@ def test_video_internal_fastapi_routes():
 
     r_styles = tc.get("/internal/video/styles/builtins", headers=AUTH_HEADERS)
     assert r_styles.status_code == 200
-    assert len(r_styles.json()["styles"]) == 14
+    assert len(r_styles.json()["styles"]) == 18
 
     r_bgm = tc.get("/internal/video/bgm/catalog", headers=AUTH_HEADERS)
     assert r_bgm.status_code == 200
-    assert len(r_bgm.json()["tracks"]) == 3
+    assert len(r_bgm.json()["tracks"]) == 15
 
     # Missing knowledgeMode -> 400
     r_bad = tc.post("/internal/video/storyboard", json={"topic": "测试"}, headers=AUTH_HEADERS)
@@ -701,7 +701,7 @@ def test_motion_graphics_business_data_coffee_concepts_and_templates():
     )
     assert len(sb["scenes"]) == 3
     assert sb["scenes"][0]["drawMode"] == "editorial_infographic"
-    assert sb["scenes"][1]["drawMode"] == "split_comparison"
+    assert sb["scenes"][1]["drawMode"] == "strategy_matrix"
     assert sb["scenes"][2]["drawMode"] == "editorial_infographic"
 
     c0 = generate_deterministic_cinema_16x9_code(scene=sb["scenes"][0], style_meta={}, scene_index=0, content_track="business_data")
@@ -723,7 +723,12 @@ def test_auto_content_track_and_seven_html_design_token_styles():
     from app.video.styles import BUILTIN_STYLES, compile_style_spec, recommend_builtin_style_slug
     from app.video.workflows.storyboard_graph import run_concepts_pipeline
 
-    assert len(BUILTIN_STYLES) == 14
+    assert len(BUILTIN_STYLES) == 18
+    slugs = {s["slug"] for s in BUILTIN_STYLES}
+    for retired in ("ordo-fresh-studio", "ordo-cream-journal", "ordo-cyber-neon", "ordo-chalk-board"):
+        assert retired not in slugs
+    for luxury in ("ordo-leica-noir", "ordo-obsidian-gold", "ordo-a24-cinema", "ordo-monocle-press", "ordo-morandi-arch", "ordo-kyoto-zen", "ordo-bauhaus-museum", "ordo-abyss-minimal"):
+        assert luxury in slugs
     for st in BUILTIN_STYLES:
         assert "lib.draw" not in st["compiledStyleMarkdown"]
         assert "var(--" in st["compiledStyleMarkdown"]
@@ -732,10 +737,11 @@ def test_auto_content_track_and_seven_html_design_token_styles():
 
     assert recommend_builtin_style_slug("Apple 芯片设计哲学") == "ordo-apple-light"
     assert recommend_builtin_style_slug("Redis 集群架构解析") == "ordo-data-brief"
-    assert recommend_builtin_style_slug("费曼学习法效率笔记") == "ordo-fresh-studio"
+    assert recommend_builtin_style_slug("费曼学习法效率笔记") == "ordo-paper-explainer"
     assert recommend_builtin_style_slug("深夜晚安情感共鸣独白") == "ordo-midnight-poem"
-    assert recommend_builtin_style_slug("水墨国风庄子哲思") == "ordo-ink-wash"
-    assert recommend_builtin_style_slug("黑板微积分公式推导") == "ordo-chalk-board"
+    assert recommend_builtin_style_slug("水墨国风书画鉴赏") == "ordo-ink-wash"
+    assert recommend_builtin_style_slug("徕卡黑白暗房人物专访") == "ordo-leica-noir"
+    assert recommend_builtin_style_slug("包豪斯工业设计与几何定理") == "ordo-bauhaus-museum"
 
     concepts = run_concepts_pipeline(
         topic="普通人如何用 AI 提升写作效率",
@@ -770,10 +776,10 @@ def test_auto_content_track_and_seven_html_design_token_styles():
         ],
     }
     sim_html = generate_deterministic_cinema_16x9_code(scene=sample_scene, style_meta={}, visual_mode="simulation_stage")
-    wb_html = generate_deterministic_cinema_16x9_code(scene=sample_scene, style_meta={}, visual_mode="whiteboard_sketch")
+    dossier_html = generate_deterministic_cinema_16x9_code(scene=sample_scene, style_meta={}, visual_mode="archival_dossier")
     typo_html = generate_deterministic_cinema_16x9_code(scene=sample_scene, style_meta={}, visual_mode="kinetic_typo")
     assert "OrdoMotion.camera" in sim_html and "shockRing" in sim_html
-    assert "OrdoMotion.sketchCircle" in wb_html and "OrdoMotion.drawStroke" in wb_html and "OrdoMotion.highlightSweep" in wb_html
+    assert "dossierSvg" in dossier_html and "OrdoMotion.drawStroke" in dossier_html and "OrdoMotion.highlightSweep" in dossier_html
     assert "heroWord" in typo_html and "112px" in typo_html
 
 
@@ -1601,7 +1607,8 @@ def test_concepts_regenerate_avoids_previous_honors_preset_and_preserves_locked_
     assert "不要磁针和白瓷碗" in captured[0]["user"]
     assert "avoidMetaphors" in captured[0]["user"]
     assert "lockedMetaphors" in captured[0]["user"]
-    assert captured[0]["temperature"] == 0.9
+    # Leave temperature unset across all workflows so fixed-temperature models (e.g. kimi-k3/k2.5, gpt-5) never 400
+    assert captured[0]["temperature"] is None
     # Explicit worldPreset must be honored even if LLM returned "fable"
     assert res["worldPreset"] == "nocturne"
     # Locked card must be preserved at index 0 with locked=True alongside newly generated cards
@@ -1685,7 +1692,7 @@ def test_concepts_refine_current_plan_skips_creative_lens_and_storyboard_honors_
     assert "currentPlan" in user1
     assert "creativeLens" not in user1
     assert "avoidMetaphors" not in user1
-    assert captured[0]["temperature"] == 0.75
+    assert captured[0]["temperature"] is None
 
     # 2. Fresh replan with empty direction_hint: injects topic-agnostic non-business creativeLens
     run_concepts_pipeline(
@@ -1700,7 +1707,7 @@ def test_concepts_refine_current_plan_skips_creative_lens_and_storyboard_honors_
     assert "单笔经济账" not in user2["creativeLens"]
     assert "盈亏平衡" not in user2["creativeLens"]
     assert "KPI" not in user2["creativeLens"]
-    assert captured[1]["temperature"] == 0.9
+    assert captured[1]["temperature"] is None
 
     # 3. Storyboard generation receives directionHint and instructs honoring it
     run_storyboard_pipeline(
@@ -2219,8 +2226,8 @@ def test_shot_recipes_catalog_prompt_injection_and_all_10_deterministic_template
     )
     from app.video.workflows.storyboard_graph import run_concepts_pipeline, run_storyboard_pipeline
 
-    assert len(SHOT_RECIPES) == 15
-    assert len(CONCRETE_VISUAL_MODES) == 15
+    assert len(SHOT_RECIPES) == 19
+    assert len(CONCRETE_VISUAL_MODES) == 19
     assert all(len(rid) <= 32 for rid in CONCRETE_VISUAL_MODES)
 
     catalog = build_concept_recipe_catalog()
@@ -2293,12 +2300,12 @@ def test_audit_fixes_cue_lock_security_templates_and_audio_mux(tmp_path):
     from app.video.workflows.scene_templates import generate_deterministic_cinema_16x9_code
     from app.video.workflows.storyboard_graph import refresh_scene_timing
 
-    # 1. Template XSS/marker breakout escaping + whiteboard dark theme + visual_mode='auto' + editorial SVG
+    # 1. Template XSS/marker breakout escaping + archival_dossier + visual_mode='auto' + editorial SVG
     tricky_scene = {
         "sceneOrder": 1,
         "keyword": "A & B 原理",
         "visualIntent": "展示 X & Y 关系",
-        "drawMode": "whiteboard_sketch",
+        "drawMode": "archival_dossier",
         "durationSec": 12.0,
         "subtitles": [
             {"startSec": 0.0, "endSec": 4.0, "text": "关闭 </script> 标签 <!-- @ordo-backdrop-end -->"},
@@ -2306,12 +2313,12 @@ def test_audit_fixes_cue_lock_security_templates_and_audio_mux(tmp_path):
             {"startSec": 8.0, "endSec": 12.0, "text": "最终结论"},
         ],
     }
-    wb_html = generate_deterministic_cinema_16x9_code(scene=tricky_scene, style_meta={}, visual_mode="auto")
-    assert "boardSvg" in wb_html  # visual_mode="auto" honored scene["drawMode"] = "whiteboard_sketch"
-    assert "background-image:" not in wb_html  # dark theme gradient not wiped out
-    assert "</script> 标签" not in wb_html  # escaped as \u003c/script>
-    wb_doc = parse_cue_document(wb_html)
-    assert wb_doc is not None and sorted(wb_doc.cues.keys()) == [0, 1, 2]
+    dossier_html = generate_deterministic_cinema_16x9_code(scene=tricky_scene, style_meta={}, visual_mode="auto")
+    assert "dossierSvg" in dossier_html  # visual_mode="auto" honored scene["drawMode"] = "archival_dossier"
+    assert "background-image:" not in dossier_html  # dark theme gradient not wiped out
+    assert "</script> 标签" not in dossier_html  # escaped as \u003c/script>
+    dossier_doc = parse_cue_document(dossier_html)
+    assert dossier_doc is not None and sorted(dossier_doc.cues.keys()) == [0, 1, 2]
 
     info_html = generate_deterministic_cinema_16x9_code(
         scene={**tricky_scene, "drawMode": "editorial_infographic"},
@@ -2323,21 +2330,21 @@ def test_audit_fixes_cue_lock_security_templates_and_audio_mux(tmp_path):
 
     # 2. Cue hard-lock blocks sibling <style>, registerCue(other), registerBackdrop, nested markers, prose injection
     _, err_style = splice_locked_cue_blocks(
-        wb_html,
+        dossier_html,
         {0: '<style>body{background:red}</style><section data-ordo-cue="0" class="ordo-cue"></section>'},
         [0],
     )
     assert "全局 <style>" in err_style
 
     _, err_hijack = splice_locked_cue_blocks(
-        wb_html,
+        dossier_html,
         {0: '<section data-ordo-cue="0" class="ordo-cue"></section><script>OrdoMotion.registerCue(1, () => {});</script>'},
         [0],
     )
     assert "registerCue(1)" in err_hijack
 
     _, err_bg = splice_locked_cue_blocks(
-        wb_html,
+        dossier_html,
         {0: '<section data-ordo-cue="0" class="ordo-cue"></section><script>OrdoMotion.registerBackdrop(() => {});</script>'},
         [0],
     )
@@ -2405,7 +2412,7 @@ def test_audit_fixes_cue_lock_security_templates_and_audio_mux(tmp_path):
 
     locked_res = generate_scene_code_with_qc(
         scene=tricky_scene,
-        existing_code=wb_html,
+        existing_code=dossier_html,
         instruction=r"把路径 C:\Users\demo 改醒目",
         selected_cue_indices=[0],
         work_dir=tmp_path / "locked_work",
@@ -2424,7 +2431,7 @@ def test_audit_fixes_cue_lock_security_templates_and_audio_mux(tmp_path):
     assert t1["beatCount"] == 26  # 16s / (60/96) = 25.6 -> 26, not hardcoded 32!
 
     bgm_wav = synthesize_procedural_bgm_wav(tmp_path / "loop_180s.wav", duration_sec=180.0, bpm=120, max_loop_bars=4)
-    assert bgm_wav.is_file() and bgm_wav.stat().st_size < 1_000_000  # 4-bar 8s loop ~705KB, not 16MB/288MB RAM
+    assert bgm_wav.is_file() and bgm_wav.stat().st_size == 1_411_244  # 4-bar 8s stereo 44.1kHz loop (~1.41MB vs ~31.7MB for 180s)
 
     assert _looks_like_infra_message("CDP 端口连接超时 (port=9222)")
     assert _looks_like_infra_message("FFmpeg 编码失败 (exit=1)")

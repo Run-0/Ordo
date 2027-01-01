@@ -1,7 +1,10 @@
 package com.ordo.modules.video;
 
 import com.ordo.gateway.PythonVideoClient;
+import jakarta.annotation.PreDestroy;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.support.TransactionOperations;
 
 import java.util.Map;
 
@@ -14,6 +17,7 @@ import java.util.Map;
 public class VideoRenderOrchestrator {
 
     private final VideoPreviewAndStyleService previewService;
+    private final VideoSettingsApplyService settingsApplyService;
     private final VideoSceneVersionService versionService;
     private final VideoSceneCodeService sceneCodeService;
     private final VideoSceneDirectTweakService directTweakService;
@@ -27,6 +31,7 @@ public class VideoRenderOrchestrator {
             VideoPlanningService planningService
     ) {
         this.previewService = new VideoPreviewAndStyleService(repository, pythonVideoClient, support, planningService);
+        this.settingsApplyService = new VideoSettingsApplyService(repository, pythonVideoClient, support, planningService, this.previewService);
         this.versionService = new VideoSceneVersionService(repository, support, this.previewService);
         this.sceneCodeService = new VideoSceneCodeService(repository, pythonVideoClient, support, this.previewService);
         this.directTweakService = new VideoSceneDirectTweakService(repository, pythonVideoClient, support, this.previewService);
@@ -38,6 +43,16 @@ public class VideoRenderOrchestrator {
                 this.sceneCodeService,
                 this.previewService
         );
+    }
+
+    @Autowired(required = false)
+    public void setTransactionOperations(TransactionOperations transactionOperations) {
+        this.settingsApplyService.setTransactionOperations(transactionOperations);
+    }
+
+    @PreDestroy
+    public void shutdown() {
+        this.settingsApplyService.shutdown();
     }
 
     public Map<String, Object> regenerateSceneCode(long userId, String sceneId, Map<String, Object> body) {
@@ -77,11 +92,15 @@ public class VideoRenderOrchestrator {
     }
 
     public Map<String, Object> switchProjectStyle(long userId, String projectId, Map<String, Object> body) {
-        return previewService.switchProjectStyle(userId, projectId, body);
+        return settingsApplyService.switchProjectStyle(userId, projectId, body);
     }
 
     public Map<String, Object> updateProjectSettings(long userId, String projectId, Map<String, Object> body) {
-        return previewService.updateProjectSettings(userId, projectId, body);
+        return settingsApplyService.updateProjectSettings(userId, projectId, body);
+    }
+
+    public Map<String, Object> applyProjectSettings(long userId, String projectId, Map<String, Object> body) {
+        return settingsApplyService.applyProjectSettings(userId, projectId, body);
     }
 
     public Map<String, Object> renderProject(long userId, String projectId, Map<String, Object> body) {

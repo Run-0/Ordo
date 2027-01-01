@@ -111,7 +111,6 @@ def _run_layer1a_concepts(state: dict[str, Any]) -> dict[str, Any]:
             client.chat(
                 concepts_msgs,
                 task_label="video_concepts",
-                temperature=0.75 if is_refining_current else (0.9 if is_regenerate else None),
             )
         )
     except WorkflowError as exc:

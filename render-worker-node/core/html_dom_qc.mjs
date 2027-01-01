@@ -330,19 +330,33 @@ export function evaluateDomQcSamples(samples, { width, height, hasSubtitles, hid
     } else if (
       (
         normMode === 'simulation_stage'
-        || normMode === 'whiteboard_sketch'
         || normMode === 'architecture_flow'
         || normMode === 'geometry_proof'
         || normMode === 'timeline_journey'
         || normMode === 'editorial_infographic'
+        || normMode === 'anatomy_exploded'
+        || normMode === 'poetic_atmosphere'
+        || normMode === 'spatial_map_trace'
+        || normMode === 'optical_light_field'
+        || normMode === 'strategy_matrix'
+        || normMode === 'precision_blueprint'
+        || normMode === 'radial_data_sculpt'
+        || normMode === 'archival_dossier'
       ) && maxSvgShapes < 3 && !anyCanvas
     ) {
       const modeHintMap = {
-        whiteboard_sketch: '请使用内联 <svg> 配合 OrdoMotion.sketchLine / sketchCircle / sketchArrow / drawStroke 逐笔画出可视化草图与标注',
         architecture_flow: '请使用全屏 <svg> 绘制分层拓扑节点、曲线连线与随时间流动的数据包脉冲，避免退化为静态文字方框',
         geometry_proof: '请使用全屏 <svg> 绘制坐标系网格、函数曲线或可变换向量/面积块，并用 drawStroke/spring 呈现几何推演',
         timeline_journey: '请使用宽幅 <svg> 绘制横向时间轴轨道、里程碑节点与推进游标，避免退化为多列静态文字卡片',
         editorial_infographic: '请使用占舞台 65%+ 面积的 <svg>/<canvas> 图表（瀑布条、折线图或排行柱图）并用细引线标注数据节点',
+        anatomy_exploded: '请使用全屏 <svg> 绘制 3–5 层等距立体透视薄片与垂直穿透路径，呈现分层拉开动效',
+        poetic_atmosphere: '请使用全屏 <canvas>/<svg> 结合 OrdoMotion.drawSmokeRibbon / drawBokehField / drawLightBeam 呈现光影意境',
+        spatial_map_trace: '请使用全屏 <canvas>/<svg> 绘制地形等高线（OrdoMotion.drawContourLines）与动态虚线轨迹描边',
+        optical_light_field: '请使用全屏 <canvas> 结合 OrdoMotion.drawLightBeam / drawBokehField 呈现丁达尔光束与光学散景景深',
+        strategy_matrix: '请使用全屏 <svg> 绘制 2×2 精密策略坐标象限与沿贝塞尔轨迹跃迁的标的点及残影',
+        precision_blueprint: '请使用全屏 <svg> 绘制精密剖面线框、尺寸双箭头标注与同心机械/建筑结构图',
+        radial_data_sculpt: '请使用全屏 <svg>/<canvas> 绘制同心弧形数据环、声波干涉谱或热力矩阵雕塑',
+        archival_dossier: '请使用微斜透视档案卷宗配 <svg> 荧光笔扫画（highlightSweep）与红圈/放大镜证据特写',
         simulation_stage: '请使用全屏 <svg> 或 <canvas> 绘制随时间 t 真实运动的物理/现象仿真舞台并搭配 OrdoMotion.camera 运镜',
       };
       const modeHint = modeHintMap[normMode] || modeHintMap.simulation_stage;

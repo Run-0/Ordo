@@ -1,7 +1,9 @@
 package com.ordo.modules.video;
 
+import com.ordo.guard.RedisRateLimiter;
 import com.ordo.security.AuthPrincipal;
 import jakarta.servlet.http.HttpServletRequest;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.core.io.FileSystemResource;
 import org.springframework.core.io.Resource;
 import org.springframework.http.CacheControl;
@@ -30,11 +32,16 @@ import java.util.concurrent.TimeUnit;
 @RestController
 public class VideoController {
 
+    private static final int BGM_PREVIEW_LIMIT_PER_MINUTE = 30;
+    private static final int APPLY_SETTINGS_LIMIT_PER_MINUTE = 20;
+    private static final long RATE_WINDOW_MS = 60_000L;
+
     private final VideoAssetService assetService;
     private final VideoPlanningService planningService;
     private final VideoRenderOrchestrator renderOrchestrator;
     private final VideoExecutionSupport executionSupport;
     private final VideoProgressHub progressHub;
+    private RedisRateLimiter rateLimiter;
 
     public VideoController(
             VideoAssetService assetService,
@@ -48,6 +55,11 @@ public class VideoController {
         this.renderOrchestrator = renderOrchestrator;
         this.executionSupport = executionSupport;
         this.progressHub = progressHub;
+    }
+
+    @Autowired(required = false)
+    public void setRateLimiter(RedisRateLimiter rateLimiter) {
+        this.rateLimiter = rateLimiter;
     }
 
     @GetMapping("/api/video/styles")
@@ -91,6 +103,23 @@ public class VideoController {
     @GetMapping("/api/video/bgm")
     public Map<String, Object> listBgm(@AuthenticationPrincipal AuthPrincipal principal) {
         return assetService.listBgmCatalog(principal.userId());
+    }
+
+    @GetMapping("/api/video/bgm/{id}/preview")
+    public Map<String, Object> previewBgm(
+            @AuthenticationPrincipal AuthPrincipal principal,
+            @PathVariable("id") String bgmId
+    ) {
+        if (rateLimiter != null) {
+            rateLimiter.consumeWindow(
+                    "video_bgm_preview",
+                    "u:" + principal.userId(),
+                    BGM_PREVIEW_LIMIT_PER_MINUTE,
+                    RATE_WINDOW_MS,
+                    "配乐试听请求过于频繁"
+            );
+        }
+        return assetService.previewBgm(principal.userId(), bgmId);
     }
 
     @PostMapping(value = "/api/video/bgm/upload", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
@@ -209,6 +238,24 @@ public class VideoController {
             @RequestBody(required = false) Map<String, Object> body
     ) {
         return renderOrchestrator.updateProjectSettings(principal.userId(), projectId, body);
+    }
+
+    @PostMapping("/api/video/projects/{id}/apply-settings")
+    public Map<String, Object> applyProjectSettings(
+            @AuthenticationPrincipal AuthPrincipal principal,
+            @PathVariable("id") String projectId,
+            @RequestBody(required = false) Map<String, Object> body
+    ) {
+        if (rateLimiter != null) {
+            rateLimiter.consumeWindow(
+                    "video_apply_settings",
+                    "u:" + principal.userId(),
+                    APPLY_SETTINGS_LIMIT_PER_MINUTE,
+                    RATE_WINDOW_MS,
+                    "项目设置保存过于频繁"
+            );
+        }
+        return renderOrchestrator.applyProjectSettings(principal.userId(), projectId, body);
     }
 
     @PutMapping("/api/video/scenes/{sceneId}")

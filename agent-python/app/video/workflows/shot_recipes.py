@@ -60,7 +60,7 @@ SHOT_RECIPES: tuple[dict[str, Any], ...] = (
     {
         "id": "editorial_infographic",
         "name": "数据图表信息图",
-        "group": "信息与对照",
+        "group": "数据与推演",
         "requires_visual_stage": True,
         "best_for": "成本账本、营收拆解、占比瀑布条、榜单排行与历史趋势折线",
         "concept_summary": "Vox/经济学人式无框紧凑信息图：瀑布占比条、双折线、动态柱图占舞台 65%+，细引线直接标注图形。",
@@ -75,26 +75,59 @@ SHOT_RECIPES: tuple[dict[str, Any], ...] = (
         "anti_patterns": "严禁画 3–4 个高度占满屏、顶部两行字中间一大片空白的「空心文字大卡片」。",
     },
     {
-        "id": "split_comparison",
-        "name": "左右对照 / AB 实验",
-        "group": "信息与对照",
-        "requires_visual_stage": False,
-        "best_for": "误区 vs 真相、旧方案 vs 新方案、成本/效率正面对决、对照组实验",
-        "concept_summary": "全屏 50/50 强对比舞台（动态中线分割、两侧同步演化或优劣差值直出）；适合对比评测与认知纠偏。",
+        "id": "strategy_matrix",
+        "name": "策略象限与轨迹跃迁",
+        "group": "数据与推演",
+        "requires_visual_stage": True,
+        "best_for": "定位取舍、旧策略 vs 新范式跃迁、博弈象限、高杠杆解与麦肯锡式分析",
+        "concept_summary": "麦肯锡/哈佛商业评论级 2×2 精密坐标象限，核心标的点沿贝塞尔弧线跃迁并留下渐隐残影与实时读数。",
         "anatomy": (
-            "整个舞台以一道清晰中轴线（含 `VS` 徽章或动态分隔游标）一分为二：左侧为基准/误区/旧做法（低饱和 `var(--muted)` 或 `var(--danger)`），"
-            "右侧为新方案/真相（高亮 `var(--accent)` / `var(--ok)`），两侧放对应可视化图形或核心指标条，直接给出差值倍数。"
+            "用全屏无边框 `<svg viewBox=\"0 0 1920 920\">` 绘制 1px 发丝十字坐标轴与四象限极简角标，"
+            "放置起点低效区坐标点与终点高杠杆区目标点，以细虚线/光轨连接跃迁路径并标注关键差值倍数。"
         ),
         "motion": (
-            "先入场左侧基准态，再由中轴扫描切入右侧对比态并动态拉开进度条/指标差距，"
-            "收束分句将获胜侧平滑放大或点亮差值勋章。"
+            "坐标骨架与参考虚线放进 `OrdoMotion.registerBackdrop`，主节点随全局时间 `t` 沿平滑贝塞尔曲线从旧象限跃迁至高价值象限并留下 3–5 枚渐隐轨迹残影；"
+            "各分句块仅叠放当前转折点的精简数据引线与象限定位角标。"
         ),
-        "anti_patterns": "严禁变成两坨密密麻麻的纯段落文字；每侧只放 1 个核心图形/大指标 + 2–3 条极短对比要点。",
+        "anti_patterns": "严禁退化成两列纯文字盒子或土味 VS 圆标；必须体现精密坐标系与连续位移轨迹。",
+    },
+    {
+        "id": "precision_blueprint",
+        "name": "精密工业剖面蓝图",
+        "group": "数据与推演",
+        "requires_visual_stage": True,
+        "best_for": "硬核产品拆骨、瑞士钟表式精密结构、建筑剖面、芯片/机械内部机理与公差解析",
+        "concept_summary": "CAD / 建筑剖面图风格：精密同心几何线框、尺寸双箭头标注（dimension lines）、剖面斜线与微距缩放检视。",
+        "anatomy": (
+            "用全屏 `<svg viewBox=\"0 0 1920 920\">` 构建精密同心圆/正交剖面结构线框，配 `0.8px–1px` 尺寸标注双箭头、十字准星、角度刻度与等宽工程编号。"
+        ),
+        "motion": (
+            "主结构线框放进 `OrdoMotion.registerBackdrop` 并随 `t` 逐层描边装配（`drawStroke`）或缓慢旋转啮合，"
+            "配合 `OrdoMotion.camera` 对关键构件做微距局部缩放检视，分句块仅叠放对应构件的工程引线标注。"
+        ),
+        "anti_patterns": "严禁画粗糙简笔画或大圆角彩色块；线条必须锐利、对称、具备真实工业图纸秩序感。",
+    },
+    {
+        "id": "radial_data_sculpt",
+        "name": "数据雕塑与声波谱",
+        "group": "数据与推演",
+        "requires_visual_stage": True,
+        "best_for": "宏观指标占比、能量/信号频谱、心理情绪波动、周期共振与现代艺术感数据表达",
+        "concept_summary": "Bloomberg / 现代艺术展风格：同心弧形仪表环、多相干涉正弦声波或热力点阵矩阵随节奏律动。",
+        "anatomy": (
+            "用全屏 `<canvas>` 或 `<svg viewBox=\"0 0 1920 920\">` 居中构建 3–6 层同心细弧线进度环或平滑多相干涉波形，"
+            "中心放置极大留白的核心大数字（`var(--font-mono)`）与单一主题强调色高光弧段。"
+        ),
+        "motion": (
+            "波形相位与弧线伸缩放进 `OrdoMotion.registerBackdrop` 随 `t` 持续呼吸演化，数字通过 `OrdoMotion.countTo` 平滑落定；"
+            "各分句仅点亮对应波段/弧环并浮现极简读数标签。"
+        ),
+        "anti_patterns": "严禁使用彩虹渐变色环或杂乱的仪表盘小卡片；全屏保持单一强调色与 40%+ 留白。",
     },
     {
         "id": "timeline_journey",
         "name": "时间长河与路线演进",
-        "group": "信息与对照",
+        "group": "叙事与纪实",
         "requires_visual_stage": True,
         "best_for": "历史演进、技术代际变迁、事件复盘、成长路线图与里程碑因果链",
         "concept_summary": "纪录片式横向时间轴/空间路线推进，配合镜头沿节点平移聚焦与时代刻度切换；适合历史与复盘。",
@@ -109,26 +142,75 @@ SHOT_RECIPES: tuple[dict[str, Any], ...] = (
         "anti_patterns": "严禁把时间轴硬塞成 4 列竖长文字卡片；必须体现连续流动的时间方向感与节点递进。",
     },
     {
-        "id": "whiteboard_sketch",
-        "name": "手绘白板草图",
-        "group": "板书与排版",
+        "id": "archival_dossier",
+        "name": "档案卷宗推镜",
+        "group": "叙事与纪实",
         "requires_visual_stage": True,
-        "best_for": "心智模型、方法论推导、读书笔记、因果草图与课堂板书感讲解",
-        "concept_summary": "纸面/黑板板书感：用 OrdoMotion 手绘抖动路径逐笔画出草图、圆圈、箭头与荧光笔划重点。",
+        "best_for": "深度调查、商业史复盘、一手文献/报告拆解、真凭实据揭秘与纪实解说",
+        "concept_summary": "Vox / Johnny Harris 招牌纪录片镜头：微斜透视的一手档案页慢推 + 荧光笔扫画重点 + 圆形红圈锁定证据。",
         "anatomy": (
-            "用全屏内联 `<svg viewBox=\"0 0 1920 920\">` 调用 `OrdoMotion.sketchLine`、`sketchRect`、`sketchCircle`、`sketchArrow`"
-            "生成有机手绘抖动线条，围绕核心概念绘制连线关系、圈注与手写感精简关键词。"
+            "舞台呈现一张干净的微斜透视刊物/档案文书底页（零圆角、1px 边框、顶部编号/日期栏 + 精炼摘录行），"
+            "核心证据词句上方叠加可扫画高亮带与极细圆形焦点圈注。"
         ),
         "motion": (
-            "整页白板共享画布放进 `OrdoMotion.registerBackdrop` 承载逐笔累积的板书线条（`OrdoMotion.drawStroke`），"
-            "各分句块只放本句新增的轻量荧光笔高亮（`OrdoMotion.highlightSweep`）或重点圈注，严禁在每个分句里重画整页白板。"
+            "档案底页放进 `OrdoMotion.registerBackdrop` 随 `t` 做极慢电影推镜（`zoom 1.0→1.07`），"
+            "在关键分句用 `OrdoMotion.highlightSweep` 扫亮核心证据句并以 `drawStroke` 画出圆圈/引线批注。"
         ),
-        "anti_patterns": "严禁画圆角毛玻璃卡片或后台仪表盘；所有图形必须具备真实逐笔绘制过程而非静态贴图。",
+        "anti_patterns": "严禁堆满密密麻麻看不清的长段落；摘录正文保持大字号精简 3–4 行，留出清晰视觉焦点。",
+    },
+    {
+        "id": "spatial_map_trace",
+        "name": "等高线与轨迹推演",
+        "group": "叙事与纪实",
+        "requires_visual_stage": True,
+        "best_for": "地缘商业扩张、历史迁徙路线、供应链地理格局、战略版图与空间演化叙事",
+        "concept_summary": "Johnny Harris 纪录片地图美学：极简地形等高线（drawContourLines）+ 动态虚线光轨描边 + 盖章式地标刻度。",
+        "anatomy": (
+            "底层用全屏 `<canvas>` 调用 `OrdoMotion.drawContourLines` 绘制精细地理等高线与经纬十字刻度，"
+            "上层 `<svg>` 绘制 2–4 个关键坐标节点与平滑弧形虚线轨迹，配等宽经纬坐标与简洁地标名。"
+        ),
+        "motion": (
+            "等高线底图缓慢呼吸流动，主路径在 `OrdoMotion.registerBackdrop` 中用 `drawStroke` 从起点向终点依次推进点亮；"
+            "各分句在对应节点处弹出脉冲扩散环与极简盖章式标签。"
+        ),
+        "anti_patterns": "严禁画五颜六色的卡通地图或粗糙手绘涂鸦；全屏坚持单色克制等高线 + 单一高亮轨迹线。",
+    },
+    {
+        "id": "editorial_spread",
+        "name": "刊物跨页网格",
+        "group": "刊物与排印",
+        "requires_visual_stage": False,
+        "best_for": "深度评论、核心论点对比、商业刊物专题、杂志风概念拆解与高雅综述",
+        "concept_summary": "Monocle / Ink Press 杂志跨页：零圆角 1px 发丝线不对称网格、巨型衬线序号（01/02）、权威主标与单色重点。",
+        "anatomy": (
+            "整个舞台以 `1px` 发丝水平/垂直线划分为不对称刊物双栏（左窄序号与微标签、右宽权威主标题与 1 个核心几何焦距块），"
+            "所有元素零圆角（`border-radius: 0`），保留 45%+ 纯粹留白。"
+        ),
+        "motion": (
+            "1px 网格线随 `t` 平滑伸展定格，巨型序号与标题以克制遮罩滑入或柔焦显现，关键短语以单一主题强调色点亮。"
+        ),
+        "anti_patterns": "严禁做成厚重圆角卡片或塞满小字的多列表格；每屏文字克制精炼，全靠网格比例与留白立住奢感。",
+    },
+    {
+        "id": "cinematic_chapter",
+        "name": "电影宽幕定场卡",
+        "group": "刊物与排印",
+        "requires_visual_stage": False,
+        "best_for": "影片开篇定调、大章节转场、核心反转揭幕、高定品牌宣言与片尾余韵收束",
+        "concept_summary": "Remocn / A24 电影定场卡：左上栏目标（Eyebrow）+ 右上时间码编号 + 遮罩对向切入巨型标题与上下宽幕呼吸留白。",
+        "anatomy": (
+            "顶部左右分别置放极简等宽微标签（章节名 + `CH.01 / 00:00` 时间码），中央为极宽字距的巨型对齐标题与 1px 短横线，"
+            "背景叠加克制微光或极淡散景光斑，严禁堆砌多余装饰。"
+        ),
+        "motion": (
+            "主副标题沿中轴线以干净的 `overflow: hidden` 遮罩上下对向切入落定（`easeOutExpo`），微标签与细横线轻柔淡入，节奏沉稳有力。"
+        ),
+        "anti_patterns": "严禁加花哨粒子爆炸、荧光描边或廉价旋转特效；宁少勿多，追求 A24/Apple 电影片头克制感。",
     },
     {
         "id": "kinetic_typo",
         "name": "全屏大字快剪",
-        "group": "板书与排版",
+        "group": "刊物与排印",
         "requires_visual_stage": False,
         "best_for": "黄金开篇钩子、反常识宣言、震撼大数字揭晓、观点金句收尾",
         "concept_summary": "Apple 发布会式巨型动态排版画布（88–148px 粗体、超大对比数字、反色色块揭示、利落切幕）。",
@@ -141,6 +223,56 @@ SHOT_RECIPES: tuple[dict[str, Any], ...] = (
             "节奏干净脆爽，不拖泥带水。"
         ),
         "anti_patterns": "严禁套外框卡片盒子；严禁在一屏堆超过 20 个小字破坏巨型排版冲击力。",
+    },
+    {
+        "id": "quote_spotlight",
+        "name": "金句聚光引语",
+        "group": "刊物与排印",
+        "requires_visual_stage": False,
+        "best_for": "开篇定调金句、名人名言、书籍原句摘录、思想反转宣言与情绪收尾",
+        "concept_summary": "舞台聚光灯下的巨型引语排印：装饰引号、柔和径向光束、细分割线与出处落款，营造书页/剧院级仪式感。",
+        "anatomy": (
+            "舞台中央布置大号装饰性引号或细竖线，核心引语以 56–84px 衬线/粗体分 2–3 行错落排布，"
+            "下方配细短横线与作者/出处小字落款，背景叠加柔和聚光径向光晕与微尘。"
+        ),
+        "motion": (
+            "聚光灯随 `t` 轻微呼吸移动，引语逐行/逐短语柔焦浮现（`OrdoMotion.easeOutCubic`），"
+            "关键核心词在重音时刻被主题强调色（`var(--accent)`）点亮。"
+        ),
+        "anti_patterns": "严禁套用圆角方框卡片把金句关进盒子里；严禁单屏堆超过 35 字破坏呼吸感。",
+    },
+    {
+        "id": "poetic_atmosphere",
+        "name": "情绪意境微景",
+        "group": "情绪与光影",
+        "requires_visual_stage": True,
+        "best_for": "情感共鸣、深夜独白、人生哲思、治愈系晚安文案与氛围感短片",
+        "concept_summary": "全屏电影氛围光影：缓慢飘升的白烟丝带、微光浮尘粒子、水波/剪影意象与大留白诗意标题；严禁任何图表或卡片框。",
+        "anatomy": (
+            "用全屏 `<canvas>` 或无框 `<svg>` 构建单一纯粹的意象舞台（如缓慢上升并渐散的白烟 `OrdoMotion.drawSmokeRibbon`、"
+            "漂浮微光粒子 `createParticleField`、雨丝波纹、远山剪影或暖光灯影），四周留出 60%+ 呼吸暗调/留白空间。"
+        ),
+        "motion": (
+            "持续流动的烟雾、粒子与径向微光放进 `OrdoMotion.registerBackdrop`，配合极克制的缓推镜头与虚实拉焦（`OrdoMotion.focusBlur`）；"
+            "每个分句只在中上部以大留白衬线短词轻量浮现，严禁堆叠信息标签或统计数字。"
+        ),
+        "anti_patterns": "严禁出现任何图表、进度条、列表卡片、科技网格或拥挤小字；画面必须克制、安静、有余韵。",
+    },
+    {
+        "id": "optical_light_field",
+        "name": "光学景深与光场",
+        "group": "情绪与光影",
+        "requires_visual_stage": True,
+        "best_for": "高定片头、意识流转场、抽象哲思、科技发布光影序幕与情绪高潮定格",
+        "concept_summary": "借鉴 video-shotcraft 光场切幕：Canvas 丁达尔光束（drawLightBeam）+ 焦外散景光斑（drawBokehField）+ 虚实拉焦排印。",
+        "anatomy": (
+            "用全屏 `<canvas>` 叠加斜向丁达尔光束与多层柔和焦外散景光斑，中央极简排布 1 组高对比大字与极细光学标尺刻度，全屏保持 55%+ 留白。"
+        ),
+        "motion": (
+            "丁达尔光束与散景光斑在 `OrdoMotion.registerBackdrop` 中随 `t` 缓慢漂移呼吸；"
+            "各分句通过 `OrdoMotion.focusBlur` 完成由虚入实的电影镜头拉焦切换。"
+        ),
+        "anti_patterns": "严禁做成高饱和迪厅光效或杂乱炫光；光场必须柔和、低饱和、单色克制。",
     },
     {
         "id": "code_terminal",
@@ -175,74 +307,6 @@ SHOT_RECIPES: tuple[dict[str, Any], ...] = (
             "（如输入文字显现、结果列表展开、状态徽章从处理中变为完成），可叠加局部微放大运镜。"
         ),
         "anti_patterns": "严禁做成静态表单截图；必须有明确的光标交互/点击反馈与前后状态变化。",
-    },
-    {
-        "id": "poetic_atmosphere",
-        "name": "情绪意境微景",
-        "group": "情绪与叙事",
-        "requires_visual_stage": True,
-        "best_for": "情感共鸣、深夜独白、人生哲思、治愈系晚安文案与氛围感短片",
-        "concept_summary": "全屏电影氛围光影：缓慢飘升的白烟丝带、微光浮尘粒子、水波/剪影意象与大留白诗意标题；严禁任何图表或卡片框。",
-        "anatomy": (
-            "用全屏 `<canvas>` 或无框 `<svg>` 构建单一纯粹的意象舞台（如缓慢上升并渐散的白烟 `OrdoMotion.drawSmokeRibbon`、"
-            "漂浮微光粒子 `createParticleField`、雨丝波纹、远山剪影或暖光灯影），四周留出 60%+ 呼吸暗调/留白空间。"
-        ),
-        "motion": (
-            "持续流动的烟雾、粒子与径向微光放进 `OrdoMotion.registerBackdrop`，配合极克制的缓推镜头与虚实拉焦（`OrdoMotion.focusBlur`）；"
-            "每个分句只在中上部以大留白衬线短词轻量浮现，严禁堆叠信息标签或统计数字。"
-        ),
-        "anti_patterns": "严禁出现任何图表、进度条、列表卡片、科技网格或拥挤小字；画面必须克制、安静、有余韵。",
-    },
-    {
-        "id": "comic_storyboard",
-        "name": "分格故事漫镜",
-        "group": "情绪与叙事",
-        "requires_visual_stage": True,
-        "best_for": "人物故事、历史案例、日常痛点场景剧、前后遭遇反转与叙事短片",
-        "concept_summary": "电影/漫画式 2–3 格不对称分镜画框，随台词逐格点亮不同景别矢量插画与场景演进，自带叙事推进感。",
-        "anatomy": (
-            "用全屏 `<svg viewBox=\"0 0 1920 920\">` 划分 2–3 个不对称电影分镜格（带细框线与微斜切或留白槽），"
-            "每格绘制一个干净的矢量场景剪影/动作意象（远景建立 → 中景冲突 → 特写转折），配简短章节时间或地点角标。"
-        ),
-        "motion": (
-            "分镜骨架放进 `OrdoMotion.registerBackdrop`，随全局时间 `t` 依次点亮当前格（未讲到的格压暗或柔焦，当前格高亮并微放大），"
-            "格内主体用 `OrdoMotion.drawStroke` 或平移动画产生镜头内运动，绝不做静态贴图。"
-        ),
-        "anti_patterns": "严禁退化成 3 个等宽网页文字卡片；每格必须是视觉场景图形而非大段正文。",
-    },
-    {
-        "id": "mindmap_canvas",
-        "name": "思维导图漫游",
-        "group": "信息与对照",
-        "requires_visual_stage": True,
-        "best_for": "书评拆解、方法论全景、知识框架体系、多维度因果发散与结构总结",
-        "concept_summary": "无限画布式思维导图：中心核心议题放射出 3–5 条平滑曲线枝干，镜头沿枝干逐一缩放聚焦展开子节点。",
-        "anatomy": (
-            "用全屏 `<svg viewBox=\"0 0 1920 920\">` 在中央放置核心主题圆环/徽标，向外放射 3–5 条贝塞尔曲线主干与二级节点，"
-            "节点用简洁图形标记 + 2–6 字核心词构成，保持充分留白与清晰父子层级。"
-        ),
-        "motion": (
-            "整张导图骨架统一写 1 份放进 `OrdoMotion.registerBackdrop`，随时间 `t` 用 `OrdoMotion.drawStroke` 逐枝生长并点亮节点，"
-            "配合 `OrdoMotion.camera` 沿当前讲解的枝干平滑平移与聚焦放大，收束时拉回全景。"
-        ),
-        "anti_patterns": "严禁把导图画成密密麻麻看不清的小字蜘蛛网；每枝仅 1 个关键词节点 + 1–2 个精炼短注。",
-    },
-    {
-        "id": "quote_spotlight",
-        "name": "金句聚光引语",
-        "group": "板书与排版",
-        "requires_visual_stage": False,
-        "best_for": "开篇定调金句、名人名言、书籍原句摘录、思想反转宣言与情绪收尾",
-        "concept_summary": "舞台聚光灯下的巨型引语排印：装饰引号、柔和径向光束、细分割线与出处落款，营造书页/剧院级仪式感。",
-        "anatomy": (
-            "舞台中央布置大号装饰性引号或细竖线，核心引语以 56–84px 衬线/粗体分 2–3 行错落排布，"
-            "下方配细短横线与作者/出处小字落款，背景叠加柔和聚光径向光晕与微尘。"
-        ),
-        "motion": (
-            "聚光灯随 `t` 轻微呼吸移动，引语逐行/逐短语柔焦浮现（`OrdoMotion.easeOutCubic`），"
-            "关键核心词在重音时刻被荧光色或主题强调色（`var(--accent)`）点亮。"
-        ),
-        "anti_patterns": "严禁套用圆角方框卡片把金句关进盒子里；严禁单屏堆超过 35 字破坏呼吸感。",
     },
     {
         "id": "anatomy_exploded",

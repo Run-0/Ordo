@@ -6,7 +6,7 @@
         v-if="s.settingsDrawerOpen"
         class="vp-drawer-backdrop"
         aria-hidden="true"
-        @click="s.settingsDrawerOpen = false"
+        @click="closeDrawerDiscard"
       />
     </Transition>
     <Transition name="vp-drawer-slide">
@@ -22,10 +22,34 @@
           <div class="vp-drawer-title-wrap">
             <h3>生成与项目设置</h3>
             <p class="vp-drawer-sub">
-              {{ s.activeProject ? '修改后左侧预演与导出自动同步' : '设置默认导出规格与自定义画风库' }}
+              {{ s.activeProject ? '可自由调整多项参数，点击底部「完成」后统一应用' : '设置默认导出规格与自定义画风库' }}
             </p>
           </div>
-          <button type="button" class="vp-icon-close vp-drawer-close" aria-label="关闭设置抽屉" @click="s.settingsDrawerOpen = false">×</button>
+          <button type="button" class="vp-icon-close vp-drawer-close" aria-label="关闭设置抽屉" @click="closeDrawerDiscard">×</button>
+        </div>
+
+        <div v-if="s.jobProgress?.active" class="vp-drawer-progress" role="status" aria-live="polite">
+          <div class="vp-drawer-progress-top">
+            <span class="vp-drawer-progress-msg">{{ s.jobProgress.message || '后台任务执行中…' }}</span>
+            <strong v-if="!s.jobProgress.indeterminate">{{ s.jobProgress.percent }}%</strong>
+            <n-button
+              size="tiny"
+              type="error"
+              secondary
+              :loading="s.jobProgress.cancelling"
+              :disabled="s.jobProgress.cancelling"
+              @click="s.stopActiveVideoTask"
+            >
+              {{ s.jobProgress.cancelling ? '停止中…' : '停止' }}
+            </n-button>
+          </div>
+          <div class="vp-progress-track">
+            <div
+              class="vp-progress-fill"
+              :class="{ indeterminate: s.jobProgress.indeterminate }"
+              :style="s.jobProgress.indeterminate ? undefined : { width: `${s.jobProgress.percent}%` }"
+            />
+          </div>
         </div>
 
         <div v-if="s.errorMsg" class="vp-modal-inline-error vp-drawer-inline-error" role="alert">
@@ -34,7 +58,7 @@
         </div>
 
         <div class="vp-drawer-body">
-          <!-- 项目内：画风、电影字幕与背景声音（统一整齐下拉框） -->
+          <!-- 项目内：画风、电影字幕与背景声音（自由草稿态，绝不中途锁死） -->
           <section v-if="s.activeProject" class="vp-drawer-card">
             <div class="vp-drawer-card-title">当前项目音画参数</div>
 
@@ -47,12 +71,11 @@
               </div>
               <VideoRichSelect
                 id="video-settings-style-select"
-                :model-value="s.activeProject.styleId || ''"
+                v-model="draft.styleId"
                 :options="richStyleOptions"
                 :disabled="s.busy"
                 aria-label="项目视觉风格"
                 compact
-                @update:model-value="s.runSwitchProjectStyle"
               >
                 <template #footer>
                   <button type="button" class="vrs-footer-action" :disabled="s.busy" @click="openStyleFromDrawer">
@@ -66,12 +89,11 @@
               <label>电影字幕</label>
               <VideoRichSelect
                 id="video-settings-subtitle-picker"
-                :model-value="s.activeSubtitleStyle"
+                v-model="draft.subtitleStyle"
                 :options="richSubtitleOptions"
                 :disabled="s.busy"
                 aria-label="电影字幕风格"
                 compact
-                @update:model-value="val => s.runUpdateProjectSettings({ subtitleStyle: val })"
               />
             </div>
 
@@ -79,39 +101,45 @@
               <label>背景声音</label>
               <VideoRichSelect
                 id="video-settings-audio-picker"
-                :model-value="s.activeProject.audioMode || 'cinema_sfx'"
+                :model-value="draft.audioMode"
                 :options="richAudioOptions"
                 :disabled="s.busy"
                 aria-label="项目背景声音"
                 compact
-                @update:model-value="val => s.runUpdateProjectSettings({ audioMode: val })"
+                @update:model-value="onDraftAudioModeChange"
               />
             </div>
 
             <div class="vp-collapse-panel" :class="{ open: showDrawerAudioExtras }">
               <div class="vp-collapse-inner">
                 <div class="vp-drawer-audio-extras">
-                  <div v-if="s.activeProject.audioMode === 'narrated'" class="vp-field">
-                    <label>配音声线</label>
-                    <n-select
+                  <div v-if="draft.audioMode === 'narrated'" class="vp-field">
+                    <label>配音声线（可试听）</label>
+                    <VideoRichSelect
                       id="video-settings-voice-select"
-                      :value="s.activeProject.voiceId || 'zh-CN-XiaoxiaoNeural'"
-                      size="small"
-                      :options="s.voicePresetOptions"
+                      v-model="draft.voiceId"
+                      :options="richVoiceOptions"
                       :disabled="s.busy"
-                      @update:value="val => s.runUpdateProjectSettings({ audioMode: 'narrated', voiceId: val })"
+                      :preview-playing-key="s.audioPreviewPlayingKey"
+                      :preview-loading-key="s.audioPreviewLoadingKey"
+                      aria-label="项目配音声线"
+                      compact
+                      @preview="s.previewAudioOption"
                     />
                   </div>
 
-                  <div v-if="s.activeProject.audioMode === 'beat_sync' || s.activeProject.audioMode === 'narrated'" class="vp-field">
-                    <label>{{ s.activeProject.audioMode === 'narrated' ? '背景配乐（轻柔垫底）' : '配乐曲目' }}</label>
-                    <n-select
+                  <div v-if="draft.audioMode === 'beat_sync' || draft.audioMode === 'narrated'" class="vp-field">
+                    <label>{{ draft.audioMode === 'narrated' ? '背景配乐（轻柔垫底 · 可试听）' : '配乐曲目（可试听）' }}</label>
+                    <VideoRichSelect
                       id="video-settings-bgm-select"
-                      :value="s.activeProject.audioMode === 'narrated' ? (s.activeProject.bgmId || '') : (s.activeProject.bgmId || (s.bgmSelectOptions[0]?.value || ''))"
-                      size="small"
-                      :options="s.activeProject.audioMode === 'narrated' ? s.narratedBgmSelectOptions : s.bgmSelectOptions"
+                      v-model="draft.bgmId"
+                      :options="richDrawerBgmOptions"
                       :disabled="s.busy"
-                      @update:value="val => s.runUpdateProjectSettings({ audioMode: s.activeProject.audioMode, bgmId: val })"
+                      :preview-playing-key="s.audioPreviewPlayingKey"
+                      :preview-loading-key="s.audioPreviewLoadingKey"
+                      aria-label="项目背景配乐"
+                      compact
+                      @preview="s.previewAudioOption"
                     />
                   </div>
                 </div>
@@ -131,22 +159,22 @@
                 <button
                   type="button"
                   role="radio"
-                  :aria-checked="s.exportFps === 60"
+                  :aria-checked="draft.targetFps === 60"
                   class="vp-audio-seg-btn"
-                  :class="{ active: s.exportFps === 60 }"
+                  :class="{ active: draft.targetFps === 60 }"
                   :disabled="s.busy"
-                  @click="s.runUpdateProjectSettings({ targetFps: 60 })"
+                  @click="draft.targetFps = 60"
                 >
                   60fps
                 </button>
                 <button
                   type="button"
                   role="radio"
-                  :aria-checked="s.exportFps === 30"
+                  :aria-checked="draft.targetFps === 30"
                   class="vp-audio-seg-btn"
-                  :class="{ active: s.exportFps === 30 }"
+                  :class="{ active: draft.targetFps === 30 }"
                   :disabled="s.busy"
-                  @click="s.runUpdateProjectSettings({ targetFps: 30 })"
+                  @click="draft.targetFps = 30"
                 >
                   30fps
                 </button>
@@ -208,8 +236,23 @@
         </div>
 
         <div class="vp-drawer-foot">
-          <span class="vp-drawer-foot-hint">设置修改即时生效</span>
-          <n-button size="small" type="primary" @click="s.settingsDrawerOpen = false">完成</n-button>
+          <span class="vp-drawer-foot-hint" :class="{ 'is-dirty': pendingChangeCount > 0 }">
+            {{ pendingChangeCount > 0 ? `有 ${pendingChangeCount} 项修改，点击「完成」开始应用` : '调整完后点击「完成」统一生效' }}
+          </span>
+          <div class="vp-drawer-foot-actions">
+            <n-button v-if="pendingChangeCount > 0" size="small" quaternary @click="closeDrawerDiscard">
+              取消
+            </n-button>
+            <n-button
+              id="video-settings-apply-btn"
+              size="small"
+              type="primary"
+              :disabled="s.busy && pendingChangeCount > 0"
+              @click="applyDrawerAndClose"
+            >
+              {{ pendingChangeCount > 0 ? '完成并应用' : '完成' }}
+            </n-button>
+          </div>
         </div>
       </aside>
     </Transition>
@@ -283,16 +326,131 @@
 </template>
 
 <script setup>
-import { computed, onBeforeUnmount, onMounted } from 'vue';
+import { computed, onBeforeUnmount, onMounted, reactive, watch } from 'vue';
 import { NButton, NInput, NModal, NSelect } from 'naive-ui';
 import VideoRichSelect from './VideoRichSelect.vue';
 import VideoStyleStudioModal from './VideoStyleStudioModal.vue';
 import { SUBTITLE_STYLE_META, buildGroupedRichStyleOptions } from '../../composables/video/videoStudioConstants.js';
+import { BUILTIN_BGM_ID_SET, buildGroupedRichBgmOptions, buildGroupedRichVoiceOptions, normalizeFrontendVoiceId } from '../../composables/video/useVideoAudioPreview.js';
 
 const props = defineProps({
   wb: { type: Object, required: true },
   s: { type: Object, required: true },
 });
+
+const draft = reactive({
+  styleId: '',
+  subtitleStyle: 'cinematic_serif',
+  audioMode: 'cinema_sfx',
+  voiceId: 'zh-CN-XiaoxiaoNeural',
+  bgmId: '',
+  targetFps: 60,
+});
+
+function isKnownDrawerBgm(id) {
+  if (!id) return false;
+  return BUILTIN_BGM_ID_SET.has(id) || (props.s.bgmTracks || []).some((b) => b.id === id);
+}
+
+function syncDraftFromProject() {
+  const proj = props.s.activeProject;
+  draft.styleId = proj?.styleId || '';
+  draft.subtitleStyle = props.s.activeSubtitleStyle || 'cinematic_serif';
+  draft.audioMode = proj?.audioMode || 'cinema_sfx';
+  draft.voiceId = normalizeFrontendVoiceId(proj?.voiceId);
+  const rawBgm = proj?.bgmId || '';
+  if (draft.audioMode === 'beat_sync') {
+    draft.bgmId = isKnownDrawerBgm(rawBgm) ? rawBgm : (props.s.bgmSelectOptions?.[0]?.value || 'pulse-minimal-120');
+  } else if (draft.audioMode === 'narrated') {
+    draft.bgmId = isKnownDrawerBgm(rawBgm) ? rawBgm : '';
+  } else {
+    draft.bgmId = '';
+  }
+  draft.targetFps = props.s.exportFps === 30 ? 30 : 60;
+}
+
+watch(
+  () => props.s.settingsDrawerOpen,
+  (isOpen) => {
+    if (isOpen) {
+      syncDraftFromProject();
+    } else {
+      props.s.stopAudioPreview?.();
+    }
+  },
+  { immediate: true },
+);
+
+watch(
+  () => props.s.activeProject?.id,
+  () => {
+    if (props.s.settingsDrawerOpen) syncDraftFromProject();
+  },
+);
+
+function onDraftAudioModeChange(nextMode) {
+  const prevMode = draft.audioMode;
+  draft.audioMode = nextMode;
+  if (nextMode === 'beat_sync') {
+    if (!isKnownDrawerBgm(draft.bgmId)) {
+      draft.bgmId = props.s.bgmSelectOptions?.[0]?.value || 'pulse-minimal-120';
+    }
+  } else if (nextMode === 'narrated') {
+    if (prevMode === 'beat_sync' || !isKnownDrawerBgm(draft.bgmId)) {
+      draft.bgmId = '';
+    }
+  } else {
+    draft.bgmId = '';
+  }
+}
+
+const pendingChangeCount = computed(() => {
+  const proj = props.s.activeProject;
+  if (!proj) {
+    return draft.targetFps !== (props.s.exportFps === 30 ? 30 : 60) ? 1 : 0;
+  }
+  let count = 0;
+  if ((draft.styleId || '') !== (proj.styleId || '')) count += 1;
+  if ((draft.subtitleStyle || 'cinematic_serif') !== (props.s.activeSubtitleStyle || 'cinematic_serif')) count += 1;
+  const savedAudio = proj.audioMode || 'cinema_sfx';
+  if (draft.audioMode !== savedAudio) count += 1;
+  if (draft.audioMode === 'narrated' && draft.voiceId !== normalizeFrontendVoiceId(proj.voiceId)) {
+    count += 1;
+  }
+  const savedBgm = savedAudio === 'beat_sync'
+    ? (proj.bgmId || (props.s.bgmSelectOptions?.[0]?.value || 'pulse-minimal-120'))
+    : (savedAudio === 'narrated' ? (proj.bgmId || '') : '');
+  const nextBgm = draft.audioMode === 'beat_sync' || draft.audioMode === 'narrated' ? (draft.bgmId || '') : '';
+  if (nextBgm !== savedBgm) count += 1;
+  if (draft.targetFps !== (props.s.exportFps === 30 ? 30 : 60)) count += 1;
+  return count;
+});
+
+function closeDrawerDiscard() {
+  props.s.stopAudioPreview?.();
+  props.s.settingsDrawerOpen = false;
+}
+
+function applyDrawerAndClose() {
+  props.s.stopAudioPreview?.();
+  const payload = {
+    styleId: draft.styleId || '',
+    subtitleStyle: draft.subtitleStyle || 'cinematic_serif',
+    audioMode: draft.audioMode || 'cinema_sfx',
+    voiceId: draft.voiceId || 'zh-CN-XiaoxiaoNeural',
+    bgmId: (draft.audioMode === 'beat_sync' || draft.audioMode === 'narrated') ? (draft.bgmId || '') : '',
+    targetFps: draft.targetFps === 30 ? 30 : 60,
+  };
+  const hasChanges = pendingChangeCount.value > 0;
+  props.s.settingsDrawerOpen = false;
+  if (!hasChanges) return;
+  if (!props.s.activeProject) {
+    props.s.exportFps = payload.targetFps;
+    props.wb.notify?.({ type: 'success', title: `默认导出帧率已切换为 ${payload.targetFps}fps` });
+    return;
+  }
+  void props.s.runApplyProjectSettings(payload);
+}
 
 const AUDIO_META = {
   narrated: { glyph: 'mic', hint: '自然声线 + 词级对齐' },
@@ -328,8 +486,18 @@ const richAudioOptions = computed(() =>
   })),
 );
 
+const richVoiceOptions = computed(() =>
+  buildGroupedRichVoiceOptions(props.s.voicePresetOptions || []),
+);
+
+const richDrawerBgmOptions = computed(() =>
+  buildGroupedRichBgmOptions(props.s.bgmTracks || [], {
+    includeNone: draft.audioMode === 'narrated',
+  }),
+);
+
 const showDrawerAudioExtras = computed(() => {
-  const mode = props.s.activeProject?.audioMode;
+  const mode = draft.audioMode;
   return mode === 'narrated' || mode === 'beat_sync';
 });
 
@@ -347,7 +515,7 @@ function isDrawerOverlayVisible(el) {
 }
 
 function hasDrawerInnerOverlay() {
-  const sels = ['.vrs-root.is-open', '.n-base-select-menu', '.n-dropdown-menu', '.n-modal-body-wrapper .n-modal'];
+  const sels = ['.vrs-root.is-open', '.vrs-menu.is-open', '.n-base-select-menu', '.n-dropdown-menu', '.n-modal-body-wrapper .n-modal'];
   return sels.some((sel) => Array.from(document.querySelectorAll(sel)).some(isDrawerOverlayVisible));
 }
 
@@ -373,7 +541,7 @@ function onDrawerEsc(event) {
     }
     return;
   }
-  props.s.settingsDrawerOpen = false;
+  closeDrawerDiscard();
 }
 
 onMounted(() => {

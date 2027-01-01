@@ -5,6 +5,7 @@ import re
 from typing import Any
 
 from app.video.workflows.scene_templates_cinema import CINEMA_EXTENDED_MODES, render_cinema_recipe_template
+from app.video.workflows.scene_templates_editorial import EDITORIAL_EXTENDED_MODES, render_editorial_recipe_template
 from app.video.workflows.shot_recipes import CONCRETE_VISUAL_MODES
 
 
@@ -154,7 +155,10 @@ def generate_deterministic_cinema_16x9_code(
     if vmode in CINEMA_EXTENDED_MODES:
         return render_cinema_recipe_template(vmode=vmode, cues=cues, title=title, visual_intent=visual_intent, dur=dur, subs_json=subs_json)
 
-    if vmode in ("architecture_flow", "geometry_proof", "split_comparison", "timeline_journey", "code_terminal", "ui_mockup"):
+    if vmode in EDITORIAL_EXTENDED_MODES:
+        return render_editorial_recipe_template(vmode=vmode, cues=cues, title=title, visual_intent=visual_intent, dur=dur, subs_json=subs_json)
+
+    if vmode in ("architecture_flow", "geometry_proof", "timeline_journey", "code_terminal", "ui_mockup"):
         return _render_extended_recipe_template(vmode=vmode, cues=cues, title=title, visual_intent=visual_intent, dur=dur, subs_json=subs_json)
 
     if vmode == "simulation_stage":
@@ -721,7 +725,6 @@ def _render_extended_recipe_template(
     recipe_meta = {
         "architecture_flow": ("ARCHITECTURE FLOW", "系统拓扑与数据流"),
         "geometry_proof": ("GEOMETRY & COORDINATE", "几何与坐标推演"),
-        "split_comparison": ("SPLIT COMPARISON · A/B", "左右对照实验"),
         "timeline_journey": ("TIMELINE JOURNEY", "时间长河演进"),
         "code_terminal": ("CODE & TERMINAL", "代码与终端演示"),
         "ui_mockup": ("UI INTERACTION", "产品界面微演示"),
@@ -781,34 +784,6 @@ def _render_extended_recipe_template(
       dot.setAttribute('cx', pt.x.toFixed(1));
       dot.setAttribute('cy', pt.y.toFixed(1));
     }"""
-    elif vmode == "split_comparison":
-        left_tag = _html_escape(_smart_clip_text(cues[0]["full_text"] if cues else "传统低效路径", 16, fallback="传统低效路径"))
-        right_tag = _html_escape(_smart_clip_text(cues[-1]["full_text"] if len(cues) > 1 else "优化高杠杆方案", 16, fallback="优化高杠杆方案"))
-        backdrop_stage = f"""
-  <svg id="recipeSvg" viewBox="0 0 1920 920" style="position:absolute;inset:0;width:1920px;height:920px;">
-    <rect x="96" y="210" width="820" height="510" rx="22" fill="var(--surface)" stroke="var(--border)" stroke-width="2" />
-    <rect x="1004" y="210" width="820" height="510" rx="22" fill="var(--accent-soft)" stroke="var(--accent)" stroke-width="3" />
-    <line x1="960" y1="190" x2="960" y2="740" stroke="var(--accent)" stroke-width="3" stroke-dasharray="10 8" />
-    <circle cx="960" cy="465" r="36" fill="var(--bg)" stroke="var(--accent)" stroke-width="4" />
-    <text x="960" y="476" text-anchor="middle" fill="var(--accent)" font-size="24" font-weight="900">VS</text>
-    <text x="150" y="278" fill="var(--muted)" font-size="26" font-weight="800">传统基准路径</text>
-    <text x="150" y="346" fill="var(--ink)" font-size="36" font-weight="800">{left_tag}</text>
-    <text x="150" y="468" fill="var(--muted)" font-size="78" font-family="monospace" font-weight="800">1.0x</text>
-    <text x="1058" y="278" fill="var(--accent)" font-size="26" font-weight="800">优化对比路径</text>
-    <text x="1058" y="346" fill="var(--ink)" font-size="36" font-weight="800">{right_tag}</text>
-    <text id="rightMult" x="1058" y="468" fill="var(--ok)" font-size="78" font-family="monospace" font-weight="800">3.2x</text>
-    <rect x="150" y="610" width="660" height="24" rx="12" fill="rgba(148,163,184,0.22)" />
-    <rect id="barLeft" x="150" y="610" width="220" height="24" rx="12" fill="var(--muted)" />
-    <rect x="1058" y="610" width="660" height="24" rx="12" fill="rgba(148,163,184,0.22)" />
-    <rect id="barRight" x="1058" y="610" width="120" height="24" rx="12" fill="var(--ok)" />
-  </svg>"""
-        backdrop_js = """
-    const bL = document.getElementById('barLeft');
-    const bR = document.getElementById('barRight');
-    const rm = document.getElementById('rightMult');
-    if (bL) bL.setAttribute('width', (180 + 140 * OrdoMotion.easeOutCubic(p)).toFixed(1));
-    if (bR) bR.setAttribute('width', (160 + 460 * OrdoMotion.easeOutQuart(p)).toFixed(1));
-    if (rm) rm.textContent = OrdoMotion.countTo(1.0, 3.2, OrdoMotion.easeOutCubic(p), 1) + 'x';"""
     elif vmode == "timeline_journey":
         backdrop_stage = """
   <svg id="recipeSvg" viewBox="0 0 1920 920" style="position:absolute;inset:0;width:1920px;height:920px;">

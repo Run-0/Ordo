@@ -432,6 +432,124 @@
     pill.style.opacity = M.clamp01(0.25 + 0.75 * Math.min(fadeIn, Math.max(0.22, tailFade))).toFixed(3);
   };
 
+  function drawBokehField(ctx, opts = {}) {
+    if (!ctx) return;
+    const t = Number(opts.t) || 0;
+    const vp = getViewport();
+    const w = Number(opts.width) || (ctx.canvas && ctx.canvas.width) || vp.width;
+    const h = Number(opts.height) || (ctx.canvas && ctx.canvas.height) || vp.height;
+    const count = Math.max(4, Math.min(36, Math.round(Number(opts.count) || 14)));
+    const seed = Number(opts.seed) || 701;
+    const color = opts.color || M.style?.accent || '#E2A45B';
+    const secondary = opts.secondaryColor || (M.style?.isLight ? '#8C7A6B' : '#CBD5E1');
+    const opacity = M.clamp01(opts.opacity ?? (M.style?.isLight ? 0.18 : 0.28));
+    const minR = Math.max(12, Number(opts.minRadius) || 34);
+    const maxR = Math.max(minR + 10, Number(opts.maxRadius) || 148);
+    ctx.save();
+    ctx.globalCompositeOperation = M.style?.isLight ? 'multiply' : 'screen';
+    for (let i = 0; i < count; i++) {
+      const bx = _hash2(i, 1, seed) * w;
+      const by = _hash2(i, 2, seed) * h;
+      const r = minR + _hash2(i, 3, seed) * (maxR - minR);
+      const speedX = (_hash2(i, 4, seed) - 0.5) * 14;
+      const speedY = -6 - _hash2(i, 5, seed) * 14;
+      const phase = _hash2(i, 6, seed) * Math.PI * 2;
+      const x = ((bx + speedX * t + Math.sin(t * 0.45 + phase) * 22) % (w + r * 2) + (w + r * 2)) % (w + r * 2) - r;
+      const y = ((by + speedY * t) % (h + r * 2) + (h + r * 2)) % (h + r * 2) - r;
+      const pulse = 0.72 + 0.28 * Math.sin(t * 0.9 + phase);
+      const col = i % 3 === 0 ? color : secondary;
+      const grad = ctx.createRadialGradient(x, y, r * 0.12, x, y, r);
+      grad.addColorStop(0, _hexToRgba(col, opacity * 0.45 * pulse));
+      grad.addColorStop(0.74, _hexToRgba(col, opacity * 0.85 * pulse));
+      grad.addColorStop(0.92, _hexToRgba(col, opacity * 0.32 * pulse));
+      grad.addColorStop(1, 'rgba(0,0,0,0)');
+      ctx.fillStyle = grad;
+      ctx.beginPath();
+      ctx.arc(x, y, r, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
+  }
+
+  function drawLightBeam(ctx, opts = {}) {
+    if (!ctx) return;
+    const t = Number(opts.t) || 0;
+    const vp = getViewport();
+    const w = Number(opts.width) || (ctx.canvas && ctx.canvas.width) || vp.width;
+    const h = Number(opts.height) || (ctx.canvas && ctx.canvas.height) || vp.height;
+    const shafts = Math.max(1, Math.min(6, Math.round(Number(opts.count) || 3)));
+    const angle = Number(opts.angle ?? -0.34);
+    const color = opts.color || M.style?.accent || '#E2A45B';
+    const opacity = M.clamp01(opts.opacity ?? (M.style?.isLight ? 0.12 : 0.22));
+    const originX = Number(opts.originX ?? w * 0.24);
+    const originY = Number(opts.originY ?? -h * 0.1);
+    const length = Math.max(200, Number(opts.length) || Math.hypot(w, h) * 1.15);
+    ctx.save();
+    ctx.globalCompositeOperation = M.style?.isLight ? 'source-over' : 'screen';
+    for (let i = 0; i < shafts; i++) {
+      const spread = (i - (shafts - 1) / 2) * 0.11;
+      const sway = Math.sin(t * 0.55 + i * 1.4) * 0.028;
+      const a = angle + spread + sway;
+      const topW = 46 + i * 18;
+      const botW = 240 + i * 68;
+      const pulse = 0.76 + 0.24 * Math.sin(t * 0.72 + i * 1.9);
+      ctx.save();
+      ctx.translate(originX + i * 120, originY);
+      ctx.rotate(a);
+      const grad = ctx.createLinearGradient(0, 0, 0, length);
+      grad.addColorStop(0, _hexToRgba(color, opacity * pulse));
+      grad.addColorStop(0.55, _hexToRgba(color, opacity * 0.42 * pulse));
+      grad.addColorStop(1, 'rgba(0,0,0,0)');
+      ctx.fillStyle = grad;
+      ctx.beginPath();
+      ctx.moveTo(-topW * 0.5, 0);
+      ctx.lineTo(topW * 0.5, 0);
+      ctx.lineTo(botW * 0.5, length);
+      ctx.lineTo(-botW * 0.5, length);
+      ctx.closePath();
+      ctx.fill();
+      ctx.restore();
+    }
+    ctx.restore();
+  }
+
+  function drawContourLines(ctx, opts = {}) {
+    if (!ctx) return;
+    const t = Number(opts.t) || 0;
+    const vp = getViewport();
+    const w = Number(opts.width) || (ctx.canvas && ctx.canvas.width) || vp.width;
+    const h = Number(opts.height) || (ctx.canvas && ctx.canvas.height) || vp.height;
+    const rings = Math.max(4, Math.min(20, Math.round(Number(opts.rings) || 11)));
+    const cx = Number(opts.cx ?? w * 0.52);
+    const cy = Number(opts.cy ?? h * 0.46);
+    const seed = Number(opts.seed) || 919;
+    const color = opts.color || (M.style?.isLight ? '#2C2A27' : '#CBD5E1');
+    const accent = opts.accentColor || M.style?.accent || '#C9A96E';
+    const opacity = M.clamp01(opts.opacity ?? (M.style?.isLight ? 0.16 : 0.22));
+    const drift = Number(opts.drift ?? 0.14);
+    ctx.save();
+    for (let rIdx = 0; rIdx < rings; rIdx++) {
+      const baseR = 72 + rIdx * (Math.min(w, h) * 0.058);
+      const isMajor = rIdx % 3 === 0;
+      ctx.strokeStyle = isMajor ? _hexToRgba(accent, opacity * 1.45) : _hexToRgba(color, opacity);
+      ctx.lineWidth = isMajor ? 1.5 : 0.9;
+      ctx.beginPath();
+      const segs = 72;
+      for (let s = 0; s <= segs; s++) {
+        const theta = (s / segs) * Math.PI * 2;
+        const n = fbm2D(Math.cos(theta) * 1.6 + rIdx * 0.22, Math.sin(theta) * 1.6 + t * drift, 3, seed);
+        const rad = baseR * (1 + n * 0.24);
+        const px = cx + Math.cos(theta) * rad * 1.32;
+        const py = cy + Math.sin(theta) * rad * 0.84;
+        if (s === 0) ctx.moveTo(px, py);
+        else ctx.lineTo(px, py);
+      }
+      ctx.closePath();
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
   Object.assign(M, {
     noise2D,
     fbm2D,
@@ -440,6 +558,9 @@
     drawParticles,
     drawRadialGlow,
     drawSmokeRibbon,
+    drawBokehField,
+    drawLightBeam,
+    drawContourLines,
     focusBlur,
     mountAtmosphere,
   });

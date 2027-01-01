@@ -56,9 +56,9 @@ public class VideoExecutionSupport {
     static final Set<String> VALID_CONTENT_TRACKS = Set.of("auto", "business_data", "tech_architecture", "thinking_cards");
     static final Set<String> VALID_VISUAL_MODES = Set.of(
             "auto", "simulation_stage", "architecture_flow", "geometry_proof", "anatomy_exploded",
-            "editorial_infographic", "split_comparison", "timeline_journey", "mindmap_canvas",
-            "whiteboard_sketch", "kinetic_typo", "quote_spotlight",
-            "poetic_atmosphere", "comic_storyboard", "code_terminal", "ui_mockup"
+            "editorial_infographic", "strategy_matrix", "precision_blueprint", "radial_data_sculpt", "timeline_journey",
+            "archival_dossier", "spatial_map_trace", "editorial_spread", "cinematic_chapter", "kinetic_typo",
+            "quote_spotlight", "poetic_atmosphere", "optical_light_field", "code_terminal", "ui_mockup"
     );
     static final Set<String> VALID_SCENE_STATUSES = Set.of(
             "DRAFT", "TIMING_READY", "CODE_READY", "QC_WARN", "QC_FAILED", "RENDERED"
@@ -168,6 +168,7 @@ public class VideoExecutionSupport {
 
     static String videoJobTaskLabel(String jobType) {
         return switch (jobType == null ? "" : jobType.trim().toUpperCase()) {
+            case "STYLE_PREVIEW" -> "项目设置与预览同步";
             case "SCENE_CODE" -> "视频单段代码生成";
             case "GENERATE_ALL" -> "视频全片并发生成";
             case "PROP_LIBRARY" -> "视频本片专属道具生成";
@@ -177,7 +178,6 @@ public class VideoExecutionSupport {
             default -> "视频制作任务";
         };
     }
-
     @SuppressWarnings("unchecked")
     public Map<String, Object> handleInternalCallback(String providedToken, String jobId, Map<String, Object> body) {
         if (!verifyInternalToken(providedToken)) {

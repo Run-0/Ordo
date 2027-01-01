@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from app.video.styles.builtins import BUILTIN_STYLES
 from app.video.workflows.shot_recipes import (
     CONCRETE_VISUAL_MODES,
     build_concept_recipe_catalog,
@@ -13,14 +14,11 @@ _CONCEPT_CREATIVE_LENSES: tuple[tuple[str, str], ...] = (
     ("视角翻转与本质收束流", "先呈现大众习以为常的表象，再切换高维视角完成认知反转与克制而有余韵的收尾"),
 )
 
-STYLE_SLUG_CHOICES = (
-    "ordo-swiss-cinema（深空金融终端：商业/数据/发布会） | "
-    "ordo-paper-explainer（经济学人暖纸：人文/经济/认知） | "
-    "ordo-data-brief（工程蓝图暗格：技术/代码/系统架构） | "
-    "ordo-apple-light（极简苹果纯白：产品/数码/极简评测） | "
-    "ordo-editorial-poster（高对比杂志海报：锐利观点/反常识反转） | "
-    "ordo-warm-film（复古胶片纪实：历史/人物/故事叙事） | "
-    "ordo-fresh-studio（清爽薄荷浅绿：效率/学习/轻盈干货）"
+STYLE_SLUG_CHOICES = " | ".join(
+    f"{s['slug']}（{s['name']}）" for s in BUILTIN_STYLES
+)
+_LIGHT_STYLE_SLUGS = " / ".join(
+    s["slug"] for s in BUILTIN_STYLES if str((s.get("meta") or {}).get("tone") or "").lower() == "light"
 )
 
 
@@ -77,7 +75,7 @@ def build_concepts_system_prompt(
         "请根据选题与事实包，输出严格 JSON：\n"
         "{\n"
         "  \"worldPreset\": \"nocturne\" | \"fable\",\n"
-        "  \"recommendedStyleSlug\": \"从下方 7 个风格标识中挑选最贴合本选题的 1 个\",\n"
+        "  \"recommendedStyleSlug\": \"从下方精选风格标识中挑选最贴合本选题的 1 个\",\n"
         "  \"oneLineThesis\": \"一句话核心论点（<=28字）\",\n"
         "  \"ahaMoment\": \"全片最让人恍然大悟的视觉反转或结构结论是什么\",\n"
         "  \"visualBible\": \"全片统一的视觉舞台语言、共享主角造型（跨段连贯锚点）、光影氛围与数据口径（80-160字）\",\n"
@@ -92,7 +90,7 @@ def build_concepts_system_prompt(
         "  ]\n"
         "}\n\n"
         f"可选视觉风格（recommendedStyleSlug）：{STYLE_SLUG_CHOICES}\n"
-        "- 若选浅色风格（ordo-paper-explainer / ordo-apple-light / ordo-fresh-studio），worldPreset 填 fable；其余深色风格填 nocturne。\n"
+        f"- 若选浅色风格（{_LIGHT_STYLE_SLUGS}），worldPreset 填 fable；其余深色风格填 nocturne。\n"
         "- 若用户输入中指定了 `requiredWorldPreset`，则 `worldPreset` 须遵从该值。\n\n"
         "硬性门槛：\n"
         f"1. {duration_guidance} 每段只聚焦 1 个充满生命力的动态主角，禁止设计 3–4 个并排空心文字卡片。\n"

@@ -3,6 +3,7 @@ from __future__ import annotations
 from typing import Any
 
 from app.video.styles.builtins_cinema_pack import CINEMA_PACK_STYLES
+from app.video.styles.builtins_luxury_pack import LUXURY_PACK_STYLES
 
 CORE_BUILTIN_STYLES: tuple[dict[str, Any], ...] = (
     {
@@ -266,51 +267,9 @@ CORE_BUILTIN_STYLES: tuple[dict[str, Any], ...] = (
             },
         },
     },
-    {
-        "slug": "ordo-fresh-studio",
-        "name": "清爽薄荷浅绿",
-        "description": "雾白浅青底色 + 深森林绿字色与清晰笔触 + 翠绿荧光高亮，极配手绘白板与轻盈科普。",
-        "visibility": "system",
-        "sourceType": "builtin",
-        "compiledStyleMarkdown": """# Ordo Style Spec: 清爽薄荷浅绿 (ordo-fresh-studio)
-
-## 1. 材质与空间层次
-- 使用 `var(--bg)` → `var(--bg-2)` → `var(--bg-3)` 雾白浅青渐变底 + 细腻点阵底格 `var(--grid)`。
-- 极配手绘白板笔记、清晰步骤图示、轻快动态示意与明快大字排版。
-
-## 2. 配色逻辑
-- 背景渐变：`#F2F7F5` → `#E7F1ED` → `#DCEAE4`
-- 主文字与墨线：`#132A24`（深森林绿 `var(--ink)`），次级标注：`#4B6860`（`var(--muted)`）
-- 唯一强调色：翠绿 `#059669`（`var(--accent)`）
-
-## 3. 字体与排印
-- 标题清晰饱满 `var(--font-sans)` 700，重点词可用半透明荧光高亮条扫过强调。
-
-## 4. 运动与镜头
-- 轻快流畅 `OrdoMotion.easeOutCubic` + `OrdoMotion.drawStroke` 与 `OrdoMotion.highlightSweep`。
-
-## 5. 反廉价与反空心卡片禁令
-- 严禁空心多列文字卡片、禁止暗黑厚重块、禁止浅底写白字、禁止重写 `:root` 变量。""",
-        "meta": {
-            "category": "creative",
-            "bgStops": ["#F2F7F5", "#E7F1ED", "#DCEAE4"],
-            "surface": "rgba(255, 255, 255, 0.94)",
-            "surfaceBorder": "rgba(19, 42, 36, 0.12)",
-            "textPrimary": "#132A24",
-            "textSecondary": "#4B6860",
-            "accent": "#059669",
-            "gridColor": "rgba(19, 42, 36, 0.06)",
-            "cardRadius": "18px",
-            "tone": "light",
-            "fontTone": "sans",
-            "defaultBgmId": "warm-study-96",
-            "defaultBpm": 96,
-            "motionStyle": "fresh_pop",
-        },
-    },
 )
 
-BUILTIN_STYLES: tuple[dict[str, Any], ...] = (*CORE_BUILTIN_STYLES, *CINEMA_PACK_STYLES)
+BUILTIN_STYLES: tuple[dict[str, Any], ...] = (*CORE_BUILTIN_STYLES, *CINEMA_PACK_STYLES, *LUXURY_PACK_STYLES)
 BUILTIN_STYLES_BY_SLUG: dict[str, dict[str, Any]] = {s["slug"]: s for s in BUILTIN_STYLES}
 
 
@@ -320,32 +279,40 @@ def get_builtin_style(slug: str | None) -> dict[str, Any]:
 
 
 def recommend_builtin_style_slug(topic: str, hint: str = "") -> str:
-    """Heuristically picks the best-fitting built-in visual theme slug for a topic."""
+    """Heuristically picks the best-fitting curated built-in visual theme slug for a topic."""
     blob = f"{topic or ''} {hint or ''}".lower()
     if any(k in blob for k in ("深夜", "晚安", "忧郁", "孤独", "治愈", "情感", "相遇", "陪伴", "独白", "失眠", "共鸣")):
         return "ordo-midnight-poem"
-    if any(k in blob for k in ("王家卫", "港风", "爱情", "遗憾", "都市", "霓虹", "怀旧", "电影感", "和好")):
+    if any(k in blob for k in ("王家卫", "港风", "爱情", "遗憾", "都市", "怀旧", "和好")):
         return "ordo-wong-cinema"
-    if any(k in blob for k in ("水墨", "国风", "古风", "诗词", "国学", "禅", "东方", "道家", "庄子", "书法")):
+    if any(k in blob for k in ("徕卡", "黑白", "摄影", "暗房", "人物专访", "访谈", "思辨")):
+        return "ordo-leica-noir"
+    if any(k in blob for k in ("奢品", "高定", "品牌", "黑曜石", "顶层", "豪车", "腕表", "年度复盘")):
+        return "ordo-obsidian-gold"
+    if any(k in blob for k in ("电影", "影评", "a24", "导演", "镜头语言", "剧本", "叙事")):
+        return "ordo-a24-cinema"
+    if any(k in blob for k in ("禅", "枯山水", "侘寂", "冥想", "慢生活", "京都", "疗愈", "庄子", "道家")):
+        return "ordo-kyoto-zen"
+    if any(k in blob for k in ("水墨", "国风", "古风", "诗词", "国学", "东方", "书法")):
         return "ordo-ink-wash"
-    if any(k in blob for k in ("数学", "微积分", "线性代数", "几何", "物理", "定理", "推导", "公式", "黑板", "课堂")):
-        return "ordo-chalk-board"
-    if any(k in blob for k in ("赛博", "黑客", "未来", "科幻", "游戏", "显卡", "算力", "agent", "ai工具")):
-        return "ordo-cyber-neon"
     if any(k in blob for k in ("报纸", "调查", "档案", "内幕", "丑闻", "商业史", "崩盘", "危机")):
         return "ordo-vintage-press"
-    if any(k in blob for k in ("手账", "小红书", "日常", "清单", "护肤", "旅行", "穿搭", "生活", "温馨")):
-        return "ordo-cream-journal"
+    if any(k in blob for k in ("monocle", "国际", "地缘", "全球化", "刊物", "深度评论", "商业周刊")):
+        return "ordo-monocle-press"
+    if any(k in blob for k in ("建筑", "室内", "美学", "生活方式", "莫兰迪", "空间", "家具")):
+        return "ordo-morandi-arch"
+    if any(k in blob for k in ("包豪斯", "工业设计", "美术馆", "数学", "几何", "物理", "定理", "推导", "方法论")):
+        return "ordo-bauhaus-museum"
+    if any(k in blob for k in ("宇宙", "深海", "脑科学", "量子", "宏观", "天文", "前沿", "ai趋势")):
+        return "ordo-abyss-minimal"
     if any(k in blob for k in ("iphone", "苹果", "apple", "评测", "数码", "手机", "产品", "设计", "体验", "极简", "saas", "app")):
         return "ordo-apple-light"
     if any(k in blob for k in ("redis", "架构", "算法", "源码", "协议", "数据库", "芯片", "模型原理", "代码", "api", "并发", "tcp", "gpu", "llm")):
         return "ordo-data-brief"
     if any(k in blob for k in ("历史", "故事", "人物", "传记", "十年", "兴衰", "泡沫", "案例", "纪录", "年代", "复盘")):
         return "ordo-warm-film"
-    if any(k in blob for k in ("学习", "效率", "习惯", "笔记", "费曼", "健康", "睡眠", "职场", "自律", "方法论", "干货")):
-        return "ordo-fresh-studio"
     if any(k in blob for k in ("反常识", "真相", "谎言", "颠覆", "为什么", "误区", "暴论", "本质", "陷阱")):
         return "ordo-editorial-poster"
-    if any(k in blob for k in ("心理", "人文", "社会", "经济", "认知", "哲学", "博弈", "行为", "读书")):
+    if any(k in blob for k in ("心理", "人文", "社会", "经济", "认知", "哲学", "博弈", "行为", "读书", "学习", "效率", "习惯", "笔记", "费曼")):
         return "ordo-paper-explainer"
     return "ordo-swiss-cinema"

@@ -28,6 +28,7 @@ import { useVideoJobRunner } from './video/useVideoJobRunner.js';
 import { useVideoConcepts } from './video/useVideoConcepts.js';
 import { useVideoSceneEditor } from './video/useVideoSceneEditor.js';
 import { useVideoAssetsAndExport } from './video/useVideoAssetsAndExport.js';
+import { useVideoAudioPreview, FALLBACK_BUILTIN_BGMS } from './video/useVideoAudioPreview.js';
 
 export function useVideoStudio(wb) {
   const busyAction = ref('');
@@ -37,6 +38,7 @@ export function useVideoStudio(wb) {
 
   const styles = ref([]);
   const bgmTracks = ref([]);
+  const voicePresets = ref([...voicePresetOptions]);
   const knowledgeSourceCount = ref(0);
   const projects = ref([]);
   const activeProjectId = ref(null);
@@ -123,14 +125,9 @@ export function useVideoStudio(wb) {
     { label: 'AI 自动匹配', value: '' },
     ...styles.value.map((s) => ({ label: s.name, value: s.id })),
   ]);
-  const FALLBACK_BUILTIN_BGM_OPTIONS = [
-    { label: '轻盈 Lo-Fi 鼓点 · 沉静解说 (96 BPM)', value: 'warm-study-96' },
-    { label: '极简鼓点 · 科技律动 (120 BPM)', value: 'pulse-minimal-120' },
-    { label: '利落卡点 · 动感节拍 (128 BPM)', value: 'data-drive-128' },
-  ];
   const bgmSelectOptions = computed(() => {
-    const list = bgmTracks.value.map((b) => ({ label: `${b.name} (${b.bpm} BPM)`, value: b.id }));
-    return list.length ? list : FALLBACK_BUILTIN_BGM_OPTIONS;
+    const source = bgmTracks.value.length ? bgmTracks.value : FALLBACK_BUILTIN_BGMS;
+    return source.map((b) => ({ label: `${b.name} (${b.bpm} BPM)`, value: b.id }));
   });
   const narratedBgmSelectOptions = computed(() => [
     { label: '无配乐（人声 + 微弱氛围音）', value: '' },
@@ -237,6 +234,7 @@ export function useVideoStudio(wb) {
   const concepts = useVideoConcepts(sharedCtx);
   const sceneEditor = useVideoSceneEditor(sharedCtx);
   const assetsExport = useVideoAssetsAndExport(sharedCtx);
+  const audioPreview = useVideoAudioPreview({ wb, bgmTracks });
 
   const errorRecoveryActions = computed(() => {
     const msg = String(errorMsg.value || '');
@@ -383,15 +381,26 @@ export function useVideoStudio(wb) {
   async function bootstrapVideoStudio() {
     if (wb.authRequired?.value) return;
     try {
-      const [stRes, bgmRes, projRes, activeRes] = await Promise.all([
+      const [stRes, bgmRes, voiceRes, projRes, activeRes] = await Promise.all([
         wb.request('/api/video/styles').catch(() => ({ styles: [], knowledgeSourceCount: 0 })),
         wb.request('/api/video/bgm').catch(() => ({ tracks: [] })),
+        wb.request('/api/tts/voices').catch(() => ({ voices: [] })),
         wb.request('/api/video/projects').catch(() => ({ projects: [], knowledgeSourceCount: 0 })),
         wb.request('/api/video/jobs/active').catch(() => ({ activeJob: null })),
       ]);
       styles.value = stRes.styles || [];
       knowledgeSourceCount.value = Number(stRes.knowledgeSourceCount ?? projRes.knowledgeSourceCount ?? 0);
       bgmTracks.value = bgmRes.tracks || [];
+      if (Array.isArray(voiceRes?.voices) && voiceRes.voices.length) {
+        voicePresets.value = voiceRes.voices
+          .filter((v) => v && v.id)
+          .map((v) => ({
+            value: String(v.id),
+            label: String(v.label || v.id),
+            category: String(v.category || 'mandarin'),
+            hint: String(v.hint || ''),
+          }));
+      }
       projects.value = projRes.projects || [];
       if (createForm.audioMode === 'beat_sync' && !createForm.bgmId && bgmTracks.value.length) {
         createForm.bgmId = bgmTracks.value[0].id;
@@ -453,6 +462,7 @@ export function useVideoStudio(wb) {
   onUnmounted(() => {
     detailReqSeq += 1;
     jobRunner.abortLocalTracking();
+    audioPreview.disposeAudioPreview();
   });
 
   return reactive({
@@ -460,6 +470,7 @@ export function useVideoStudio(wb) {
     ...concepts,
     ...sceneEditor,
     ...assetsExport,
+    ...audioPreview,
     busyAction,
     busy,
     errorMsg,
@@ -486,7 +497,7 @@ export function useVideoStudio(wb) {
     aspectRatioOptions,
     subtitleStyleOptions,
     audioModeOptions,
-    voicePresetOptions,
+    voicePresetOptions: voicePresets,
     cameraPresetOptions,
     cueTransitionOptions,
     segmentVisualModeOptions,
