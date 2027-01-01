@@ -58,3 +58,23 @@ def test_style_compiler_detects_subtitle_style_and_atmosphere():
 
     res_pill = compile_style_spec("高对比胶囊黑条字幕科技风", name="科技胶囊")
     assert res_pill["meta"]["subtitleStyle"] == "pill"
+
+    res_karaoke = compile_style_spec("赛博霓虹扫描线配卡拉OK逐字扫亮字幕", name="赛博卡拉OK")
+    assert res_karaoke["meta"]["subtitleStyle"] == "karaoke_gold"
+    assert res_karaoke["meta"]["atmosphere"]["scanlines"] is True
+
+
+def test_expanded_15_shot_recipes_and_deterministic_cinema_templates():
+    from app.video.workflows.scene_templates import generate_deterministic_cinema_16x9_code
+    from app.video.workflows.shot_recipes import CONCRETE_VISUAL_MODES
+
+    assert len(CONCRETE_VISUAL_MODES) == 15
+    for mode in ("poetic_atmosphere", "comic_storyboard", "mindmap_canvas", "quote_spotlight", "anatomy_exploded"):
+        assert mode in CONCRETE_VISUAL_MODES
+        code = generate_deterministic_cinema_16x9_code(
+            scene={"keyword": "测试意境", "durationSec": 10.0, "subtitles": [{"startSec": 0.0, "endSec": 5.0, "text": "短暂相遇"}]},
+            style_meta={},
+            visual_mode=mode,
+        )
+        assert "OrdoMotion.registerBackdrop" in code
+        assert "@ordo-cue-start:0" in code

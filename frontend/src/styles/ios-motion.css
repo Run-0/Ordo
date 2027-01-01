@@ -1,0 +1,335 @@
+/* ==========================================================================
+   Ordo v2 Global iOS Physics Motion & Micro-Interactions
+   Clean, native Apple feel across both standard and Liquid Glass themes.
+   ========================================================================== */
+
+:root {
+  --ios-spring: cubic-bezier(0.22, 1.24, 0.36, 1);
+  --ios-glide: cubic-bezier(0.22, 1.14, 0.36, 1);
+  --ios-ease: cubic-bezier(0.22, 1, 0.36, 1);
+  --ios-fast: 160ms;
+  --ios-med: 260ms;
+  --ios-slow: 360ms;
+}
+
+/* ---------- 1. Page Switch Smooth Entrance (works with v-show) ---------- */
+.ios-page-enter-active {
+  animation: iosPageIn 280ms var(--ios-ease) both;
+}
+
+.ios-page-leave-active {
+  display: none !important;
+}
+
+.settings-page {
+  animation: iosPageIn 260ms var(--ios-ease) both;
+}
+
+@keyframes iosPageIn {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 9px, 0) scale(0.996);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+/* ---------- 2. Global Naive UI Modals, Popovers & Menus ---------- */
+.n-modal-mask {
+  background-color: rgba(15, 23, 42, 0.34) !important;
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
+  transition: opacity 220ms ease !important;
+}
+
+:root[data-theme="dark"] .n-modal-mask {
+  background-color: rgba(0, 0, 0, 0.56) !important;
+}
+
+.edit-source-card,
+.versions-modal-card,
+.weak-modal-card,
+.pw-modal-card {
+  background: var(--bg-surface) !important;
+}
+
+.n-modal-body-wrapper .n-modal {
+  will-change: transform, opacity;
+}
+
+.n-modal-body-wrapper .fade-in-scale-up-transition-enter-active {
+  transition:
+    opacity 200ms ease,
+    transform 300ms var(--ios-spring) !important;
+}
+
+.n-modal-body-wrapper .fade-in-scale-up-transition-leave-active {
+  transition:
+    opacity 160ms ease,
+    transform 200ms cubic-bezier(0.4, 0, 0.8, 1) !important;
+}
+
+.n-base-select-menu,
+.n-dropdown-menu {
+  border-radius: 13px !important;
+  backdrop-filter: blur(24px) saturate(180%);
+  -webkit-backdrop-filter: blur(24px) saturate(180%);
+  box-shadow: 0 18px 46px rgba(15, 23, 42, 0.15), 0 2px 8px rgba(15, 23, 42, 0.05) !important;
+  animation: iosPopMenu 220ms var(--ios-spring) both;
+}
+
+:root[data-theme="dark"] .n-base-select-menu,
+:root[data-theme="dark"] .n-dropdown-menu {
+  box-shadow: 0 22px 54px rgba(0, 0, 0, 0.56), inset 0 0.5px 0 rgba(255, 255, 255, 0.10) !important;
+}
+
+@keyframes iosPopMenu {
+  from {
+    opacity: 0;
+    transform: translate3d(0, -4px, 0) scale(0.97);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+.n-base-select-option,
+.n-dropdown-option-body {
+  transition: background-color 140ms ease, color 140ms ease !important;
+}
+
+/* ---------- 3. iOS Sliding Segmented Indicator (v-ios-slide) ---------- */
+.ios-slide-host {
+  position: relative;
+}
+
+.ios-slide-host > *:not(.ios-seg-thumb) {
+  position: relative;
+  z-index: 1;
+}
+
+.ios-seg-thumb {
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: 0;
+  pointer-events: none;
+  border-radius: 8px;
+  background: var(--bg-surface, #ffffff);
+  box-shadow: 0 1.5px 5px rgba(15, 23, 42, 0.11), 0 0.5px 1px rgba(15, 23, 42, 0.06);
+  opacity: 0;
+  will-change: transform, width, height;
+  transition:
+    transform 300ms var(--ios-glide),
+    width 300ms var(--ios-glide),
+    height 260ms var(--ios-glide),
+    opacity 160ms ease;
+}
+
+:root[data-theme="dark"] .ios-seg-thumb {
+  background: rgba(255, 255, 255, 0.14);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.34), inset 0 0.5px 0 rgba(255, 255, 255, 0.16);
+}
+
+.ios-seg-thumb.is-instant {
+  transition: none !important;
+}
+
+.ios-slide-host.is-pill-radius .ios-seg-thumb {
+  border-radius: 999px;
+}
+
+.ios-slide-host.has-ios-thumb .vp-seg-tab.active,
+.ios-slide-host.has-ios-thumb .vp-step-item.active,
+.ios-slide-host.has-ios-thumb .vp-audio-seg-btn.active {
+  background: transparent !important;
+  box-shadow: none !important;
+}
+
+/* ---------- 4. Tactile Press & Hover Micro-Interactions ---------- */
+/* Standard mode buttons & nav (Liquid Glass has its own pointer physics) */
+:root:not([data-glass="liquid"]) .n-button:not(.n-button--disabled) {
+  transition:
+    transform var(--ios-fast) var(--ios-spring),
+    background-color var(--ios-fast) ease,
+    border-color var(--ios-fast) ease,
+    box-shadow var(--ios-fast) ease,
+    color var(--ios-fast) ease !important;
+}
+
+:root:not([data-glass="liquid"]) .n-button:not(.n-button--disabled):active {
+  transform: scale(0.968);
+}
+
+:root:not([data-glass="liquid"]) .nav-link,
+:root:not([data-glass="liquid"]) .tree-parent,
+:root:not([data-glass="liquid"]) .settings-nav-btn,
+:root:not([data-glass="liquid"]) .icon-btn {
+  transition:
+    background-color var(--ios-fast) ease,
+    color var(--ios-fast) ease,
+    transform var(--ios-fast) var(--ios-spring);
+}
+
+:root:not([data-glass="liquid"]) .nav-link:active,
+:root:not([data-glass="liquid"]) .tree-parent:active,
+:root:not([data-glass="liquid"]) .settings-nav-btn:active,
+:root:not([data-glass="liquid"]) .icon-btn:active {
+  transform: scale(0.97);
+}
+
+/* Shared tactile feedback across both themes */
+.vp-scene-pill,
+.vp-step-item,
+.vp-seg-tab,
+.vp-audio-seg-btn,
+.vp-concepts-ver-pill,
+.vp-metaphor-lock-btn,
+.vp-cue-time-btn {
+  transition:
+    transform var(--ios-fast) var(--ios-spring),
+    background-color var(--ios-fast) ease,
+    border-color var(--ios-fast) ease,
+    color var(--ios-fast) ease,
+    box-shadow var(--ios-fast) ease;
+}
+
+.vp-scene-pill:active:not(:disabled),
+.vp-step-item:active:not(:disabled),
+.vp-seg-tab:active:not(:disabled),
+.vp-audio-seg-btn:active:not(:disabled),
+.vp-concepts-ver-pill:active:not(:disabled) {
+  transform: scale(0.965);
+}
+
+.vp-scene-pill:hover:not(.active):not(:disabled) {
+  transform: translateY(-1px);
+}
+
+.ios-row[role="button"] {
+  transition:
+    background-color var(--ios-fast) ease,
+    border-color var(--ios-fast) ease,
+    transform var(--ios-fast) var(--ios-spring),
+    box-shadow var(--ios-fast) ease;
+}
+
+.ios-row[role="button"]:hover {
+  transform: translateY(-1px);
+}
+
+.ios-row[role="button"]:active {
+  transform: scale(0.992);
+}
+
+/* Smooth switch spring */
+.n-switch .n-switch__button {
+  transition:
+    left 240ms var(--ios-spring),
+    right 240ms var(--ios-spring),
+    width 220ms var(--ios-spring),
+    transform 200ms var(--ios-spring) !important;
+}
+
+/* ---------- 5. Subtle Staggered Entrance & Panel Reveals ---------- */
+.vp-metaphor-card,
+.vp-cue-card,
+.vp-version-item {
+  transition:
+    border-color var(--ios-fast) ease,
+    background-color var(--ios-fast) ease,
+    box-shadow var(--ios-med) var(--ios-ease),
+    transform var(--ios-fast) var(--ios-spring);
+}
+
+.vp-metaphor-card {
+  animation: iosCardRise 260ms var(--ios-ease) both;
+}
+
+.vp-metaphor-card:nth-child(2) { animation-delay: 28ms; }
+.vp-metaphor-card:nth-child(3) { animation-delay: 56ms; }
+.vp-metaphor-card:nth-child(4) { animation-delay: 84ms; }
+.vp-metaphor-card:nth-child(5) { animation-delay: 112ms; }
+.vp-metaphor-card:nth-child(n+6) { animation-delay: 130ms; }
+
+.vp-metaphor-card:hover {
+  transform: translateY(-2px);
+  box-shadow: 0 10px 26px rgba(15, 23, 42, 0.08);
+}
+
+:root[data-theme="dark"] .vp-metaphor-card:hover {
+  box-shadow: 0 12px 30px rgba(0, 0, 0, 0.34);
+}
+
+.vp-cue-card:hover {
+  transform: translateY(-1px);
+}
+
+.vp-visual-bible-drawer,
+.vp-version-panel,
+.vp-qc-diag-list,
+.vp-error-bar,
+.vp-progress-bar {
+  animation: iosPanelReveal 220ms var(--ios-ease) both;
+}
+
+@keyframes iosCardRise {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 10px, 0) scale(0.99);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@keyframes iosPanelReveal {
+  from {
+    opacity: 0;
+    transform: translate3d(0, -6px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+/* ---------- 6. Subtle Live Status Pulses ---------- */
+.vp-status-dot.st-qc_warn {
+  animation: iosSoftPulse 2.2s ease-in-out infinite;
+}
+
+@keyframes iosSoftPulse {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.52; transform: scale(0.86); }
+}
+
+/* ---------- 7. Accessibility: Respect OS Reduced Motion ---------- */
+@media (prefers-reduced-motion: reduce) {
+  .ios-page-enter-active,
+  .settings-page,
+  .n-base-select-menu,
+  .n-dropdown-menu,
+  .vp-metaphor-card,
+  .vp-visual-bible-drawer,
+  .vp-version-panel,
+  .vp-qc-diag-list,
+  .vp-error-bar,
+  .vp-progress-bar,
+  .vp-status-dot.st-qc_warn {
+    animation: none !important;
+  }
+
+  .ios-seg-thumb,
+  .vrs-menu,
+  .vp-collapse-panel,
+  .vp-drawer-slide-enter-active,
+  .vp-drawer-slide-leave-active,
+  .vp-live-frame {
+    transition-duration: 0.01ms !important;
+  }
+}

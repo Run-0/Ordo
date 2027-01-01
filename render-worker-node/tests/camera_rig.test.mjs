@@ -130,3 +130,32 @@ test('decoupled spring camera rig & cue transitions render cleanly without HTML 
     });
     assert.equal(qcRes.qcReport.passed, true, JSON.stringify(qcRes.qcReport.issues));
 });
+
+test('all 9 subtitle skins and 6 atmosphere textures wrap and evaluate cleanly', () => {
+  const skins = [
+    'cinematic_serif', 'clean_sans', 'pill', 'cinema_bar',
+    'karaoke_gold', 'viral_pop', 'marker_highlight', 'editorial_mono', 'none',
+  ];
+  for (const skin of skins) {
+    const wrapped = wrapHtmlSceneDocument('<div class="ordo-backdrop"></div>', {
+      width: 1080,
+      height: 1920,
+      duration: 4.0,
+      beats: [0, 0.5, 1.0],
+      styleMeta: {
+        tone: 'dark',
+        accent: '#22D3EE',
+        subtitleStyle: skin,
+        atmosphere: { enabled: true, vignette: true, glow: true, filmGrain: true, scanlines: true, halftone: true, paperFiber: true },
+      },
+      subtitles: [{ startSec: 0, endSec: 4, text: '测试九款电影字幕样式' }],
+    });
+    assert.ok(wrapped.includes(`window.__ORDO_SUBTITLE_STYLE__ = "${skin}"`), `skin ${skin} embedded`);
+    if (skin === 'cinema_bar') {
+      assert.ok(wrapped.includes('linear-gradient(to top'), 'cinema_bar backdrop gradient applied');
+    }
+    if (skin === 'viral_pop') {
+      assert.ok(wrapped.includes('-webkit-text-stroke'), 'viral_pop outline stroke applied');
+    }
+  }
+});

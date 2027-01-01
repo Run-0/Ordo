@@ -380,7 +380,7 @@ final class VideoPreviewAndStyleService {
                 ? VideoCinemaOptions.resolveSubtitleStyle(req, project)
                 : currentSubtitleStyle;
         if (req.containsKey("subtitleStyle") && !VideoCinemaOptions.VALID_SUBTITLE_STYLES.contains(stringVal(req.get("subtitleStyle")).trim().toLowerCase())) {
-            throw ApiException.badRequest("subtitleStyle 仅支持 cinematic_serif、clean_sans、pill 或 none。");
+            throw ApiException.badRequest("不支持的电影字幕样式。");
         }
         boolean subtitleStyleChanged = !nextSubtitleStyle.equals(currentSubtitleStyle);
 

@@ -176,6 +176,91 @@ SHOT_RECIPES: tuple[dict[str, Any], ...] = (
         ),
         "anti_patterns": "严禁做成静态表单截图；必须有明确的光标交互/点击反馈与前后状态变化。",
     },
+    {
+        "id": "poetic_atmosphere",
+        "name": "情绪意境微景",
+        "group": "情绪与叙事",
+        "requires_visual_stage": True,
+        "best_for": "情感共鸣、深夜独白、人生哲思、治愈系晚安文案与氛围感短片",
+        "concept_summary": "全屏电影氛围光影：缓慢飘升的白烟丝带、微光浮尘粒子、水波/剪影意象与大留白诗意标题；严禁任何图表或卡片框。",
+        "anatomy": (
+            "用全屏 `<canvas>` 或无框 `<svg>` 构建单一纯粹的意象舞台（如缓慢上升并渐散的白烟 `OrdoMotion.drawSmokeRibbon`、"
+            "漂浮微光粒子 `createParticleField`、雨丝波纹、远山剪影或暖光灯影），四周留出 60%+ 呼吸暗调/留白空间。"
+        ),
+        "motion": (
+            "持续流动的烟雾、粒子与径向微光放进 `OrdoMotion.registerBackdrop`，配合极克制的缓推镜头与虚实拉焦（`OrdoMotion.focusBlur`）；"
+            "每个分句只在中上部以大留白衬线短词轻量浮现，严禁堆叠信息标签或统计数字。"
+        ),
+        "anti_patterns": "严禁出现任何图表、进度条、列表卡片、科技网格或拥挤小字；画面必须克制、安静、有余韵。",
+    },
+    {
+        "id": "comic_storyboard",
+        "name": "分格故事漫镜",
+        "group": "情绪与叙事",
+        "requires_visual_stage": True,
+        "best_for": "人物故事、历史案例、日常痛点场景剧、前后遭遇反转与叙事短片",
+        "concept_summary": "电影/漫画式 2–3 格不对称分镜画框，随台词逐格点亮不同景别矢量插画与场景演进，自带叙事推进感。",
+        "anatomy": (
+            "用全屏 `<svg viewBox=\"0 0 1920 920\">` 划分 2–3 个不对称电影分镜格（带细框线与微斜切或留白槽），"
+            "每格绘制一个干净的矢量场景剪影/动作意象（远景建立 → 中景冲突 → 特写转折），配简短章节时间或地点角标。"
+        ),
+        "motion": (
+            "分镜骨架放进 `OrdoMotion.registerBackdrop`，随全局时间 `t` 依次点亮当前格（未讲到的格压暗或柔焦，当前格高亮并微放大），"
+            "格内主体用 `OrdoMotion.drawStroke` 或平移动画产生镜头内运动，绝不做静态贴图。"
+        ),
+        "anti_patterns": "严禁退化成 3 个等宽网页文字卡片；每格必须是视觉场景图形而非大段正文。",
+    },
+    {
+        "id": "mindmap_canvas",
+        "name": "思维导图漫游",
+        "group": "信息与对照",
+        "requires_visual_stage": True,
+        "best_for": "书评拆解、方法论全景、知识框架体系、多维度因果发散与结构总结",
+        "concept_summary": "无限画布式思维导图：中心核心议题放射出 3–5 条平滑曲线枝干，镜头沿枝干逐一缩放聚焦展开子节点。",
+        "anatomy": (
+            "用全屏 `<svg viewBox=\"0 0 1920 920\">` 在中央放置核心主题圆环/徽标，向外放射 3–5 条贝塞尔曲线主干与二级节点，"
+            "节点用简洁图形标记 + 2–6 字核心词构成，保持充分留白与清晰父子层级。"
+        ),
+        "motion": (
+            "整张导图骨架统一写 1 份放进 `OrdoMotion.registerBackdrop`，随时间 `t` 用 `OrdoMotion.drawStroke` 逐枝生长并点亮节点，"
+            "配合 `OrdoMotion.camera` 沿当前讲解的枝干平滑平移与聚焦放大，收束时拉回全景。"
+        ),
+        "anti_patterns": "严禁把导图画成密密麻麻看不清的小字蜘蛛网；每枝仅 1 个关键词节点 + 1–2 个精炼短注。",
+    },
+    {
+        "id": "quote_spotlight",
+        "name": "金句聚光引语",
+        "group": "板书与排版",
+        "requires_visual_stage": False,
+        "best_for": "开篇定调金句、名人名言、书籍原句摘录、思想反转宣言与情绪收尾",
+        "concept_summary": "舞台聚光灯下的巨型引语排印：装饰引号、柔和径向光束、细分割线与出处落款，营造书页/剧院级仪式感。",
+        "anatomy": (
+            "舞台中央布置大号装饰性引号或细竖线，核心引语以 56–84px 衬线/粗体分 2–3 行错落排布，"
+            "下方配细短横线与作者/出处小字落款，背景叠加柔和聚光径向光晕与微尘。"
+        ),
+        "motion": (
+            "聚光灯随 `t` 轻微呼吸移动，引语逐行/逐短语柔焦浮现（`OrdoMotion.easeOutCubic`），"
+            "关键核心词在重音时刻被荧光色或主题强调色（`var(--accent)`）点亮。"
+        ),
+        "anti_patterns": "严禁套用圆角方框卡片把金句关进盒子里；严禁单屏堆超过 35 字破坏呼吸感。",
+    },
+    {
+        "id": "anatomy_exploded",
+        "name": "层次拆解透视",
+        "group": "动态演示",
+        "requires_visual_stage": True,
+        "best_for": "产品内部结构剖析、AI/软件分层栈、商业模式拆骨、概念多层嵌套原理",
+        "concept_summary": "等距分层爆炸透视图：3–5 层几何薄片沿纵轴平稳拉开间距，细引线直指核心层并逐层高亮拆解。",
+        "anatomy": (
+            "用全屏 `<svg viewBox=\"0 0 1920 920\">` 绘制 3–5 层等距菱形/平行四边形透视薄片（自下而上堆叠），"
+            "每层带清晰图标或结构纹路，右侧用极细水平引线连接简洁层名与核心作用短语。"
+        ),
+        "motion": (
+            "先以紧凑叠合态入场，随后沿 Y 轴平稳「爆炸拉开」露出各层内部结构；"
+            "各分句依次将当前讲解层高亮上浮并柔化其余层，展示层间数据或能量垂直穿透路径。"
+        ),
+        "anti_patterns": "严禁画成平面堆叠的横条表格或空心文字块；必须体现清晰的等距立体透视与层间拉开动效。",
+    },
 )
 
 SHOT_RECIPES_BY_ID: dict[str, dict[str, Any]] = {r["id"]: r for r in SHOT_RECIPES}

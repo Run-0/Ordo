@@ -5,10 +5,81 @@ export const aspectRatioOptions = [
 
 export const subtitleStyleOptions = [
   { label: '电影宋体', value: 'cinematic_serif' },
+  { label: '影院宽幕暗条', value: 'cinema_bar' },
+  { label: '逐字扫亮', value: 'karaoke_gold' },
+  { label: '爆款粗体描边', value: 'viral_pop' },
+  { label: '荧光笔底纹', value: 'marker_highlight' },
+  { label: '胶片打字机', value: 'editorial_mono' },
   { label: '极简无衬线', value: 'clean_sans' },
   { label: '经典胶囊', value: 'pill' },
   { label: '隐藏字幕', value: 'none' },
 ];
+
+export const SUBTITLE_STYLE_META = {
+  cinematic_serif: { badge: '宋', badgeClass: 'is-serif', hint: '影院级典雅衬线 · 柔焦淡入' },
+  cinema_bar: { badge: '幕', badgeClass: 'is-bar', hint: '底部柔雾黑幕 · 强可读纪录片感' },
+  karaoke_gold: { badge: '亮', badgeClass: 'is-karaoke', hint: '随进度逐字点亮主题色' },
+  viral_pop: { badge: '爆', badgeClass: 'is-pop', hint: '超粗描边弹跳 · 适配竖屏口播' },
+  marker_highlight: { badge: '笔', badgeClass: 'is-marker', hint: '荧光高亮笔触扫过 · 暖纸/手账绝配' },
+  editorial_mono: { badge: '>_', badgeClass: 'is-mono', hint: '等宽刊物打字机 · 科技/报刊感' },
+  clean_sans: { badge: 'Aa', badgeClass: 'is-sans', hint: '干净现代无衬线阴影' },
+  pill: { badge: 'Aa', badgeClass: 'is-pill', hint: '高对比胶囊底条' },
+  none: { badge: '无', badgeClass: 'is-none', hint: '纯画面不叠字幕' },
+};
+
+export const STYLE_CATEGORY_ORDER = ['custom', 'cinema', 'tech', 'paper', 'creative'];
+
+export const STYLE_CATEGORY_LABELS = {
+  custom: '我的自定义风格',
+  cinema: '情绪与电影',
+  tech: '商业与科技',
+  paper: '纸感与东方',
+  creative: '潮流与手账',
+};
+
+export function inferStyleCategory(st) {
+  if (!st) return 'tech';
+  if (st.userId != null) return 'custom';
+  const cat = String(st?.meta?.category || '').trim().toLowerCase();
+  if (STYLE_CATEGORY_LABELS[cat]) return cat;
+  const slug = String(st.slug || '').toLowerCase();
+  if (slug.includes('midnight') || slug.includes('wong') || slug.includes('film')) return 'cinema';
+  if (slug.includes('ink') || slug.includes('chalk') || slug.includes('paper') || slug.includes('press')) return 'paper';
+  if (slug.includes('editorial') || slug.includes('journal') || slug.includes('fresh')) return 'creative';
+  return 'tech';
+}
+
+export function buildGroupedRichStyleOptions(styles, getBg, getAccent) {
+  const autoOpt = {
+    value: '',
+    label: 'AI 自动匹配',
+    hint: '按主题自动挑选配色、纹理与气质',
+    swatch: { auto: true },
+  };
+  const buckets = new Map(STYLE_CATEGORY_ORDER.map((k) => [k, []]));
+  (styles || []).forEach((st) => {
+    const cat = inferStyleCategory(st);
+    const list = buckets.get(cat) || buckets.get('tech');
+    list.push({
+      value: st.id,
+      label: st.name,
+      hint: st.userId != null ? '自定义风格' : (st.description || '').slice(0, 22),
+      swatch: {
+        auto: false,
+        bgStyle: getBg(st),
+        accentStyle: getAccent(st),
+      },
+    });
+  });
+  const out = [autoOpt];
+  STYLE_CATEGORY_ORDER.forEach((cat) => {
+    const items = buckets.get(cat) || [];
+    if (!items.length) return;
+    out.push({ isGroupHeader: true, key: `grp-${cat}`, label: STYLE_CATEGORY_LABELS[cat] || cat });
+    items.forEach((item) => out.push(item));
+  });
+  return out;
+}
 
 export const audioModeOptions = [
   { label: 'AI 配音旁白', value: 'narrated' },
@@ -47,12 +118,22 @@ export const cueTransitionOptions = [
 export const segmentVisualModeOptions = [
   {
     type: 'group',
+    label: '情绪与叙事',
+    key: 'grp-narrative',
+    children: [
+      { label: '情绪意境微景', value: 'poetic_atmosphere' },
+      { label: '分格故事漫镜', value: 'comic_storyboard' },
+    ],
+  },
+  {
+    type: 'group',
     label: '动态演示',
     key: 'grp-dynamic',
     children: [
       { label: '动态物理仿真', value: 'simulation_stage' },
       { label: '系统拓扑与数据流', value: 'architecture_flow' },
       { label: '几何与坐标推演', value: 'geometry_proof' },
+      { label: '层次拆解透视', value: 'anatomy_exploded' },
     ],
   },
   {
@@ -63,6 +144,7 @@ export const segmentVisualModeOptions = [
       { label: '数据图表信息图', value: 'editorial_infographic' },
       { label: '左右对照 / AB 实验', value: 'split_comparison' },
       { label: '时间长河与路线演进', value: 'timeline_journey' },
+      { label: '思维导图漫游', value: 'mindmap_canvas' },
     ],
   },
   {
@@ -72,6 +154,7 @@ export const segmentVisualModeOptions = [
     children: [
       { label: '手绘白板草图', value: 'whiteboard_sketch' },
       { label: '全屏大字快剪', value: 'kinetic_typo' },
+      { label: '金句聚光引语', value: 'quote_spotlight' },
     ],
   },
   {

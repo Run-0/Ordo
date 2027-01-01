@@ -532,11 +532,19 @@ function adoptDiagnosedTopic(topic) {
   });
 }
 
-function deleteDiagnosisRecord(id) {
+async function deleteDiagnosisRecord(id) {
   if (props.wb.busy.value || !id) return;
+  const ok = await props.wb.confirmAction({
+    title: props.wb.l('删除诊断记录', 'Delete Diagnosis'),
+    content: props.wb.l('删除后无法恢复该条历史复盘诊断，确认删除吗？', 'This diagnosis record will be permanently deleted. Continue?'),
+    positiveText: props.wb.l('确认删除', 'Delete'),
+    negativeText: props.wb.l('取消', 'Cancel'),
+    type: 'error',
+  });
+  if (!ok) return;
   props.wb.runAction(diagnoseError, async () => {
     await props.wb.writeState(`/api/report/diagnoses/${encodeURIComponent(id)}`, 'DELETE', {});
-    props.wb.showToast('已删除该条诊断记录');
+    props.wb.showToast(props.wb.l('已删除该条诊断记录', 'Diagnosis record deleted'));
   });
 }
 </script>
@@ -728,55 +736,13 @@ function deleteDiagnosisRecord(id) {
   border: 1px solid var(--border-subtle);
 }
 
-.diag-rule-rows {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.diag-rule-inline {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  flex-wrap: wrap;
-}
-
-.topics-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
-  gap: 12px;
-}
-
-.diag-topic-card {
-  background: var(--bg-surface);
-  border: 1px solid var(--border-subtle);
-  border-radius: 12px;
-  padding: 14px 16px;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
-.diag-topic-card.is-duplicate {
-  border-color: rgba(220, 38, 38, 0.34);
-  background: rgba(220, 38, 38, 0.04);
-}
-
-.diag-topic-conflict {
-  margin: 0;
-  font-size: 12px;
-  line-height: 1.5;
-  color: #dc2626;
-}
-
-.diag-topic-desc {
-  margin: 0;
-  font-size: 13px;
-  line-height: 1.6;
-  color: var(--text-secondary);
-}
+.diag-rule-rows { display: flex; flex-direction: column; gap: 8px; }
+.diag-rule-inline { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+.topics-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 12px; }
+.diag-topic-card { background: var(--bg-surface); border: 1px solid var(--border-subtle); border-radius: 12px; padding: 14px 16px; min-width: 0; display: flex; flex-direction: column; gap: 6px; }
+.diag-topic-card.is-duplicate { border-color: rgba(220, 38, 38, 0.34); background: rgba(220, 38, 38, 0.04); }
+.diag-topic-conflict { margin: 0; font-size: 12px; line-height: 1.5; color: #dc2626; }
+.diag-topic-desc { margin: 0; font-size: 13px; line-height: 1.6; color: var(--text-secondary); }
 
 @media (max-width: 560px) {
   .topics-grid {

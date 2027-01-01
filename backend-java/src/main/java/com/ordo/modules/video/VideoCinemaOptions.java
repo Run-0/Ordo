@@ -18,7 +18,17 @@ import static com.ordo.modules.video.VideoSceneHistoryMemory.collectAppliedMemor
  */
 final class VideoCinemaOptions {
 
-    static final Set<String> VALID_SUBTITLE_STYLES = Set.of("cinematic_serif", "clean_sans", "pill", "none");
+    static final Set<String> VALID_SUBTITLE_STYLES = Set.of(
+            "cinematic_serif",
+            "clean_sans",
+            "pill",
+            "cinema_bar",
+            "karaoke_gold",
+            "viral_pop",
+            "marker_highlight",
+            "editorial_mono",
+            "none"
+    );
     static final String DEFAULT_SUBTITLE_STYLE = "cinematic_serif";
     static final Set<String> VALID_VOICE_IDS = Set.of(
             "zh-CN-XiaoxiaoNeural",

@@ -30,8 +30,8 @@
         </div>
       </div>
 
-      <div class="vp-create-grid">
-        <!-- 左：选题、画面画法与参考素材 -->
+      <!-- 方案 C：左列专注选题与素材，右列 2×3 整齐下拉参数 + 生成入口 -->
+      <div class="vp-create-grid vp-create-grid-v2">
         <div class="vp-col-main">
           <div class="vp-field">
             <label for="video-topic-input">视频选题</label>
@@ -44,68 +44,14 @@
           </div>
 
           <div class="vp-field">
-            <label>画面比例</label>
-            <div id="video-aspect-ratio-chips" class="vp-chip-row" role="radiogroup" aria-label="画面比例">
-              <button
-                v-for="opt in s.aspectRatioOptions"
-                :key="opt.value"
-                type="button"
-                role="radio"
-                :aria-checked="s.createForm.aspectRatio === opt.value"
-                class="vp-dir-chip"
-                :class="{ active: s.createForm.aspectRatio === opt.value }"
-                :disabled="s.busy"
-                @click="s.createForm.aspectRatio = opt.value"
-              >
-                {{ opt.label }}
-              </button>
-            </div>
-          </div>
-
-          <div class="vp-field">
-            <label>画面画法</label>
-            <div id="video-visual-mode-chips" class="vp-chip-row" role="radiogroup" aria-label="画面画法">
-              <button
-                v-for="opt in s.visualModeOptions"
-                :key="opt.value"
-                type="button"
-                role="radio"
-                :aria-checked="s.createForm.visualMode === opt.value"
-                class="vp-dir-chip"
-                :class="{ active: s.createForm.visualMode === opt.value }"
-                :disabled="s.busy"
-                @click="s.createForm.visualMode = opt.value"
-              >
-                {{ opt.label }}
-              </button>
-            </div>
+            <label for="video-direction-input">补充画面或讲法要求（选填）</label>
             <n-input
               v-model:value="s.createForm.directionNote"
               :input-props="{ id: 'video-direction-input', maxlength: 240 }"
-              size="small"
               clearable
-              placeholder="补充画面或讲法要求（选填）"
+              placeholder="例如：多用俯视动态演示、节奏紧凑、开头直击痛点"
               :disabled="s.busy"
             />
-          </div>
-
-          <div class="vp-field">
-            <label>目标时长</label>
-            <div id="video-duration-chips" class="vp-chip-row" role="radiogroup" aria-label="目标时长">
-              <button
-                v-for="opt in s.targetDurationOptions"
-                :key="opt.value"
-                type="button"
-                role="radio"
-                :aria-checked="s.createForm.targetDurationSec === opt.value"
-                class="vp-dir-chip"
-                :class="{ active: s.createForm.targetDurationSec === opt.value }"
-                :disabled="s.busy"
-                @click="s.createForm.targetDurationSec = opt.value"
-              >
-                {{ opt.label }}
-              </button>
-            </div>
           </div>
 
           <div class="vp-field vp-field-grow">
@@ -113,145 +59,144 @@
             <n-input
               v-model:value="s.createForm.referenceText"
               type="textarea"
-              :autosize="{ minRows: 6, maxRows: 11 }"
+              :autosize="{ minRows: 7, maxRows: 12 }"
               placeholder="粘贴提纲、正文或数据"
               :disabled="s.busy"
             />
           </div>
         </div>
 
-        <!-- 右：可视化风格卡与合并后的背景声音 -->
-        <div class="vp-col-side">
-          <div class="vp-field">
-            <div class="vp-field-head">
-              <label>视觉风格</label>
-              <n-button id="video-open-style-modal-btn" text size="tiny" type="primary" :disabled="s.busy" @click="s.openStyleModal">
-                + 自定义风格
-              </n-button>
-            </div>
-            <div id="video-style-grid" class="vp-style-grid" role="radiogroup" aria-label="视觉风格">
-              <button
-                type="button"
-                role="radio"
-                :aria-checked="!s.createForm.styleId"
-                class="vp-style-card"
-                :class="{ active: !s.createForm.styleId }"
+        <div class="vp-col-side vp-col-side-v2">
+          <div class="vp-param-grid">
+            <div class="vp-field">
+              <label>画面比例</label>
+              <VideoRichSelect
+                id="video-aspect-ratio-chips"
+                v-model="s.createForm.aspectRatio"
+                :options="richAspectOptions"
                 :disabled="s.busy"
-                @click="s.createForm.styleId = ''"
-              >
-                <span class="vp-style-swatch vp-style-swatch-auto" aria-hidden="true">
-                  <span class="vp-swatch-auto-dot" />
-                </span>
-                <span class="vp-style-name">AI 自动匹配</span>
-              </button>
-              <button
-                v-for="st in s.styles"
-                :key="st.id"
-                type="button"
-                role="radio"
-                :aria-checked="s.createForm.styleId === st.id"
-                class="vp-style-card"
-                :class="{ active: s.createForm.styleId === st.id }"
-                :title="st.name"
-                :disabled="s.busy"
-                @click="s.createForm.styleId = st.id"
-              >
-                <span class="vp-style-swatch" :style="s.getStyleSwatchBg(st)" aria-hidden="true">
-                  <span class="vp-swatch-card" :style="s.getStyleSwatchCard(st)">
-                    <span class="vp-swatch-line" :style="s.getStyleSwatchInk(st)" />
-                    <span class="vp-swatch-bar" :style="s.getStyleSwatchAccent(st)" />
-                  </span>
-                </span>
-                <span class="vp-style-name">{{ st.name }}</span>
-              </button>
+                aria-label="画面比例"
+              />
             </div>
-          </div>
 
-          <div class="vp-field">
-            <label>电影字幕</label>
-            <div id="video-subtitle-style-picker" class="vp-audio-seg" role="radiogroup" aria-label="电影字幕样式">
-              <button
-                v-for="opt in s.subtitleStyleOptions"
-                :key="opt.value"
-                type="button"
-                role="radio"
-                :aria-checked="s.createForm.subtitleStyle === opt.value"
-                class="vp-audio-seg-btn"
-                :class="{ active: s.createForm.subtitleStyle === opt.value }"
+            <div class="vp-field">
+              <label>目标时长</label>
+              <VideoRichSelect
+                id="video-duration-chips"
+                v-model="s.createForm.targetDurationSec"
+                :options="richDurationOptions"
                 :disabled="s.busy"
-                @click="s.createForm.subtitleStyle = opt.value"
-              >
-                {{ opt.label }}
-              </button>
+                aria-label="目标时长"
+              />
             </div>
-          </div>
 
-          <div class="vp-field">
-            <label>背景声音</label>
-            <div id="video-audio-mode-picker" class="vp-audio-seg" role="radiogroup" aria-label="背景声音">
-              <button
-                v-for="opt in s.audioModeOptions"
-                :key="opt.value"
-                type="button"
-                role="radio"
-                :aria-checked="s.createForm.audioMode === opt.value"
-                class="vp-audio-seg-btn"
-                :class="{ active: s.createForm.audioMode === opt.value }"
-                :disabled="s.busy"
-                @click="s.onAudioModeChange(opt.value)"
-              >
-                {{ opt.label }}
-              </button>
-            </div>
-          </div>
-
-          <div v-if="s.createForm.audioMode === 'narrated'" class="vp-field">
-            <label>配音声线（免费本地对齐）</label>
-            <n-select
-              id="video-voice-select"
-              v-model:value="s.createForm.voiceId"
-              :options="s.voicePresetOptions"
-              :disabled="s.busy"
-            />
-          </div>
-
-          <div v-if="s.createForm.audioMode === 'beat_sync' || s.createForm.audioMode === 'narrated'" class="vp-field">
-            <div class="vp-field-head">
-              <label>{{ s.createForm.audioMode === 'narrated' ? '背景配乐（轻柔垫底）' : '选择配乐' }}</label>
-              <div class="vp-field-ops">
-                <n-button
-                  v-if="s.createForm.bgmId && !s.createForm.bgmId.startsWith('pulse-') && !s.createForm.bgmId.startsWith('data-') && !s.createForm.bgmId.startsWith('warm-')"
-                  text
-                  size="tiny"
-                  type="error"
-                  :disabled="s.busy"
-                  @click="s.runDeleteBgm(s.createForm.bgmId)"
-                >
-                  删除
-                </n-button>
-                <n-button
-                  id="video-upload-bgm-btn"
-                  text
-                  size="tiny"
-                  type="primary"
-                  :loading="s.busyAction === 'upload_bgm'"
-                  :disabled="s.busy"
-                  @click="s.triggerBgmUpload"
-                >
-                  + 上传 MP3
+            <div class="vp-field vp-field-span2">
+              <div class="vp-field-head">
+                <label>视觉风格</label>
+                <n-button id="video-open-style-modal-btn" text size="tiny" type="primary" :disabled="s.busy" @click="s.openStyleModal">
+                  + 自定义
                 </n-button>
               </div>
+              <VideoRichSelect
+                id="video-style-grid"
+                v-model="s.createForm.styleId"
+                :options="richStyleOptions"
+                :disabled="s.busy"
+                aria-label="视觉风格"
+              >
+                <template #footer>
+                  <button
+                    type="button"
+                    class="vrs-footer-action"
+                    :disabled="s.busy"
+                    @click="s.openStyleModal"
+                  >
+                    + 自定义视觉风格…
+                  </button>
+                </template>
+              </VideoRichSelect>
             </div>
-            <n-select
-              id="video-bgm-select"
-              v-model:value="s.createForm.bgmId"
-              :options="s.createForm.audioMode === 'narrated' ? s.narratedBgmSelectOptions : s.bgmSelectOptions"
-              :disabled="s.busy"
-              @update:value="s.onBgmChange"
-            />
+
+            <div class="vp-field">
+              <label>电影字幕</label>
+              <VideoRichSelect
+                id="video-subtitle-style-picker"
+                v-model="s.createForm.subtitleStyle"
+                :options="richSubtitleOptions"
+                :disabled="s.busy"
+                aria-label="电影字幕样式"
+              />
+            </div>
+
+            <div class="vp-field">
+              <label>背景声音</label>
+              <VideoRichSelect
+                id="video-audio-mode-picker"
+                :model-value="s.createForm.audioMode"
+                :options="richAudioOptions"
+                :disabled="s.busy"
+                aria-label="背景声音"
+                @update:model-value="s.onAudioModeChange"
+              />
+            </div>
           </div>
 
-          <div class="vp-side-foot">
+          <!-- 条件展开：配音声线与背景配乐（平滑高度过渡） -->
+          <div class="vp-collapse-panel" :class="{ open: showVoiceOrBgm }">
+            <div class="vp-collapse-inner">
+              <div class="vp-audio-extra-box">
+                <div v-if="s.createForm.audioMode === 'narrated'" class="vp-field">
+                  <label>配音声线（免费本地对齐）</label>
+                  <n-select
+                    id="video-voice-select"
+                    v-model:value="s.createForm.voiceId"
+                    size="small"
+                    :options="s.voicePresetOptions"
+                    :disabled="s.busy"
+                  />
+                </div>
+
+                <div v-if="s.createForm.audioMode === 'beat_sync' || s.createForm.audioMode === 'narrated'" class="vp-field">
+                  <div class="vp-field-head">
+                    <label>{{ s.createForm.audioMode === 'narrated' ? '背景配乐（轻柔垫底）' : '选择配乐' }}</label>
+                    <div class="vp-field-ops">
+                      <n-button
+                        v-if="canDeleteSelectedBgm"
+                        text
+                        size="tiny"
+                        type="error"
+                        :disabled="s.busy"
+                        @click="s.runDeleteBgm(s.createForm.bgmId)"
+                      >
+                        删除
+                      </n-button>
+                      <n-button
+                        id="video-upload-bgm-btn"
+                        text
+                        size="tiny"
+                        type="primary"
+                        :loading="s.busyAction === 'upload_bgm'"
+                        :disabled="s.busy"
+                        @click="s.triggerBgmUpload"
+                      >
+                        + 上传 MP3
+                      </n-button>
+                    </div>
+                  </div>
+                  <n-select
+                    id="video-bgm-select"
+                    v-model:value="s.createForm.bgmId"
+                    size="small"
+                    :options="s.createForm.audioMode === 'narrated' ? s.narratedBgmSelectOptions : s.bgmSelectOptions"
+                    :disabled="s.busy"
+                    @update:value="s.onBgmChange"
+                  />
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="vp-side-foot vp-side-foot-v2">
             <n-button
               id="video-start-create-btn"
               type="primary"
@@ -281,11 +226,88 @@
 </template>
 
 <script setup>
+import { computed } from 'vue';
 import { NButton, NInput, NSelect, NSwitch } from 'naive-ui';
+import VideoRichSelect from './VideoRichSelect.vue';
+import { SUBTITLE_STYLE_META, buildGroupedRichStyleOptions } from '../../composables/video/videoStudioConstants.js';
 
 const props = defineProps({
   wb: { type: Object, required: true },
   s: { type: Object, required: true },
+});
+
+const ASPECT_HINTS = {
+  '16:9': { label: '16:9 横屏', hint: 'B站 / 深度长视频', ratioIcon: 'landscape' },
+  '9:16': { label: '9:16 竖屏', hint: '抖音 / 小红书', ratioIcon: 'portrait' },
+};
+
+const DURATION_HINTS = {
+  0: '按素材体量自动规划',
+  30: '短平快爆点',
+  60: '标准知识短视频',
+  120: '完整案例拆解',
+  180: '深度专题讲解',
+};
+
+const AUDIO_META = {
+  narrated: { glyph: 'mic', hint: '自然声线 + 词级对齐' },
+  cinema_sfx: { glyph: 'spark', hint: '镜头切换与动作音效' },
+  beat_sync: { glyph: 'music', hint: '卡点节奏配乐' },
+  silent: { glyph: 'mute', hint: '方便自行后期配音' },
+};
+
+const richAspectOptions = computed(() =>
+  (props.s.aspectRatioOptions || []).map((opt) => ({
+    value: opt.value,
+    label: ASPECT_HINTS[opt.value]?.label || opt.label,
+    hint: ASPECT_HINTS[opt.value]?.hint || '',
+    ratioIcon: ASPECT_HINTS[opt.value]?.ratioIcon || 'landscape',
+  })),
+);
+
+const richDurationOptions = computed(() =>
+  (props.s.targetDurationOptions || []).map((opt) => ({
+    value: opt.value,
+    label: opt.label,
+    hint: DURATION_HINTS[opt.value] || '',
+    glyph: 'clock',
+  })),
+);
+
+const richStyleOptions = computed(() =>
+  buildGroupedRichStyleOptions(
+    props.s.styles || [],
+    props.s.getStyleSwatchBg,
+    props.s.getStyleSwatchAccent,
+  ),
+);
+
+const richSubtitleOptions = computed(() =>
+  (props.s.subtitleStyleOptions || []).map((opt) => ({
+    value: opt.value,
+    label: opt.label,
+    hint: SUBTITLE_STYLE_META[opt.value]?.hint || '',
+    badge: SUBTITLE_STYLE_META[opt.value]?.badge || 'Aa',
+    badgeClass: SUBTITLE_STYLE_META[opt.value]?.badgeClass || '',
+  })),
+);
+
+const richAudioOptions = computed(() =>
+  (props.s.audioModeOptions || []).map((opt) => ({
+    value: opt.value,
+    label: opt.label,
+    hint: AUDIO_META[opt.value]?.hint || '',
+    glyph: AUDIO_META[opt.value]?.glyph || 'spark',
+  })),
+);
+
+const showVoiceOrBgm = computed(() =>
+  props.s.createForm.audioMode === 'narrated' || props.s.createForm.audioMode === 'beat_sync',
+);
+
+const canDeleteSelectedBgm = computed(() => {
+  const id = String(props.s.createForm.bgmId || '');
+  return Boolean(id) && !id.startsWith('pulse-') && !id.startsWith('data-') && !id.startsWith('warm-');
 });
 
 function onToggleKnowledgeBase(event) {

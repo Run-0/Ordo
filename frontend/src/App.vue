@@ -5,8 +5,7 @@
     :locale="wb.isEn.value ? enUS : zhCN"
     :date-locale="wb.isEn.value ? dateEnUS : dateZhCN"
   >
-    <n-notification-provider placement="bottom-right" :max="4">
-      <NotificationBridge :wb="wb" />
+    <AppToastHost :wb="wb" />
     <!-- 仅在开启液态玻璃时挂载 @wxperia/liquid-glass-vue 按键折射滤镜 -->
     <LiquidGlassStage v-if="wb.prefs.liquidGlass" />
     <a class="skip-link" href="#main-content">{{ wb.l('跳到主要内容', 'Skip to main content') }}</a>
@@ -42,14 +41,14 @@
         </div>
 
         <div v-else id="pages">
-          <PlanningPage v-show="!wb.settingsOpen.value && wb.page.value === 'planning'" :wb="wb" />
-          <IdeaPage v-show="!wb.settingsOpen.value && wb.page.value === 'idea'" :wb="wb" />
-          <StudioPage v-show="!wb.settingsOpen.value && wb.page.value === 'studio'" :wb="wb" />
-          <VideoPage v-if="videoMounted" v-show="!wb.settingsOpen.value && wb.page.value === 'video'" :wb="wb" />
-          <SourcesPage v-show="!wb.settingsOpen.value && wb.page.value === 'sources'" :wb="wb" />
-          <PublishPage v-show="!wb.settingsOpen.value && wb.page.value === 'publish'" :wb="wb" />
-          <ReportPage v-show="!wb.settingsOpen.value && wb.page.value === 'report'" :wb="wb" />
-          <DiagnosePage v-show="!wb.settingsOpen.value && wb.page.value === 'diagnose'" :wb="wb" />
+          <Transition name="ios-page"><PlanningPage v-show="!wb.settingsOpen.value && wb.page.value === 'planning'" :wb="wb" /></Transition>
+          <Transition name="ios-page"><IdeaPage v-show="!wb.settingsOpen.value && wb.page.value === 'idea'" :wb="wb" /></Transition>
+          <Transition name="ios-page"><StudioPage v-show="!wb.settingsOpen.value && wb.page.value === 'studio'" :wb="wb" /></Transition>
+          <Transition name="ios-page"><VideoPage v-if="videoMounted" v-show="!wb.settingsOpen.value && wb.page.value === 'video'" :wb="wb" /></Transition>
+          <Transition name="ios-page"><SourcesPage v-show="!wb.settingsOpen.value && wb.page.value === 'sources'" :wb="wb" /></Transition>
+          <Transition name="ios-page"><PublishPage v-show="!wb.settingsOpen.value && wb.page.value === 'publish'" :wb="wb" /></Transition>
+          <Transition name="ios-page"><ReportPage v-show="!wb.settingsOpen.value && wb.page.value === 'report'" :wb="wb" /></Transition>
+          <Transition name="ios-page"><DiagnosePage v-show="!wb.settingsOpen.value && wb.page.value === 'diagnose'" :wb="wb" /></Transition>
           <SettingsModal :wb="wb" />
         </div>
       </main>
@@ -65,29 +64,36 @@
       <div
         id="confirm-dialog"
         class="confirm-dialog-card"
+        :class="{ 'is-dark': wb.resolvedDark.value }"
         role="alertdialog"
         aria-modal="true"
         aria-labelledby="confirm-dialog-title"
         aria-describedby="confirm-dialog-desc"
       >
-        <h3 id="confirm-dialog-title" style="font-size:16px;font-weight:650;color:var(--text-primary);margin:0;">
+        <h3 id="confirm-dialog-title" class="confirm-dialog-title">
           {{ wb.confirmModal.title }}
         </h3>
-        <p id="confirm-dialog-desc" style="font-size:13.5px;color:var(--text-secondary);line-height:1.6;margin:0;">
+        <p id="confirm-dialog-desc" class="confirm-dialog-desc">
           {{ wb.confirmModal.content }}
         </p>
-        <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:4px;">
-          <n-button id="confirm-dialog-cancel" size="small" quaternary @click="wb.resolveConfirm(false)">
+        <div class="confirm-dialog-actions">
+          <button
+            id="confirm-dialog-cancel"
+            type="button"
+            class="ios-alert-btn ios-alert-btn-cancel"
+            @click="wb.resolveConfirm(false)"
+          >
             {{ wb.confirmModal.negativeText }}
-          </n-button>
-          <n-button
+          </button>
+          <button
             id="confirm-dialog-ok"
-            size="small"
-            :type="wb.confirmModal.type === 'error' ? 'error' : wb.confirmModal.type === 'warning' ? 'warning' : 'primary'"
+            type="button"
+            class="ios-alert-btn"
+            :class="wb.confirmModal.type === 'error' ? 'ios-alert-btn-error' : wb.confirmModal.type === 'warning' ? 'ios-alert-btn-warning' : 'ios-alert-btn-primary'"
             @click="wb.resolveConfirm(true)"
           >
             {{ wb.confirmModal.positiveText }}
-          </n-button>
+          </button>
         </div>
       </div>
     </n-modal>
@@ -114,16 +120,15 @@
         {{ wb.toast.message }}
       </div>
     </div>
-    </n-notification-provider>
   </n-config-provider>
 </template>
 
 <script setup>
 import { computed, defineAsyncComponent, onMounted, onBeforeUnmount, ref, watch } from 'vue';
-import { NConfigProvider, NNotificationProvider, NSpin, NButton, NModal, darkTheme, zhCN, dateZhCN, enUS, dateEnUS } from 'naive-ui';
+import { NConfigProvider, NSpin, NButton, NModal, darkTheme, zhCN, dateZhCN, enUS, dateEnUS } from 'naive-ui';
 import { buildThemeOverrides } from './theme.js';
 import { useWorkbench } from './composables/useWorkbench.js';
-import NotificationBridge from './components/NotificationBridge.vue';
+import AppToastHost from './components/AppToastHost.vue';
 import SidebarNav from './components/SidebarNav.vue';
 import LiquidGlassStage from './components/LiquidGlassStage.vue';
 import AuthPage from './components/AuthPage.vue';
@@ -258,8 +263,54 @@ function onBeforeUnload(event) {
   }
 }
 
+let escBlockedByOverlay = false;
+
+const FLOATING_MENU_SELS = [
+  '.n-base-select-menu',
+  '.n-dropdown-menu',
+  '.n-popover:not(.n-tooltip)',
+];
+
+function isOverlayVisible(el) {
+  const st = window.getComputedStyle(el);
+  if (st.display === 'none' || st.visibility === 'hidden' || parseFloat(st.opacity) <= 0.05) return false;
+  return el.getBoundingClientRect().height > 0;
+}
+
+function hasVisibleSelector(selectors) {
+  return selectors.some((sel) => Array.from(document.querySelectorAll(sel)).some(isOverlayVisible));
+}
+
+function hasOpenFloatingOverlay() {
+  return hasVisibleSelector([
+    ...FLOATING_MENU_SELS,
+    '.n-modal-body-wrapper .n-modal',
+    '.vrs-root.is-open',
+  ]);
+}
+
+function onKeyDownCapture(event) {
+  if (event.key === 'Escape') {
+    escBlockedByOverlay = hasOpenFloatingOverlay();
+  }
+}
+
 function onKeyDown(event) {
-  if (event.key === 'Escape' && wb.settingsOpen.value && !wb.confirmModal.show) {
+  if (event.key !== 'Escape') return;
+  const blocked = escBlockedByOverlay;
+  escBlockedByOverlay = false;
+  if (blocked || event.defaultPrevented || hasOpenFloatingOverlay()) {
+    if (hasVisibleSelector(FLOATING_MENU_SELS)) {
+      window.setTimeout(() => {
+        if (hasVisibleSelector(FLOATING_MENU_SELS)) {
+          document.body.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, composed: true }));
+          document.body.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true, composed: true }));
+        }
+      }, 0);
+    }
+    return;
+  }
+  if (wb.settingsOpen.value && !wb.confirmModal.show) {
     wb.closeSettings();
   }
 }
@@ -269,6 +320,7 @@ onMounted(() => {
   window.addEventListener('focus', onWindowFocus);
   document.addEventListener('visibilitychange', onVisibilityChange);
   window.addEventListener('beforeunload', onBeforeUnload);
+  window.addEventListener('keydown', onKeyDownCapture, true);
   window.addEventListener('keydown', onKeyDown);
   window.addEventListener('pointermove', onGlassPointerMove, { passive: true });
   document.addEventListener('pointerdown', triggerLiquidSwitchMorph, { passive: true });
@@ -282,6 +334,7 @@ onBeforeUnmount(() => {
   window.removeEventListener('focus', onWindowFocus);
   document.removeEventListener('visibilitychange', onVisibilityChange);
   window.removeEventListener('beforeunload', onBeforeUnload);
+  window.removeEventListener('keydown', onKeyDownCapture, true);
   window.removeEventListener('keydown', onKeyDown);
   window.removeEventListener('pointermove', onGlassPointerMove);
   document.removeEventListener('pointerdown', triggerLiquidSwitchMorph);
@@ -295,9 +348,10 @@ onBeforeUnmount(() => {
 <style scoped>
 .toast-region {
   position: fixed;
-  right: 24px;
-  bottom: 24px;
-  z-index: 3000;
+  top: 16px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 3600;
   pointer-events: none;
 }
 
@@ -312,14 +366,20 @@ onBeforeUnmount(() => {
   padding: 8px 12px 8px 14px;
   border-radius: 999px;
   background: var(--bg-elevated);
-  backdrop-filter: blur(18px);
-  -webkit-backdrop-filter: blur(18px);
+  backdrop-filter: blur(22px) saturate(180%);
+  -webkit-backdrop-filter: blur(22px) saturate(180%);
   border: 1px solid var(--accent-border);
   box-shadow: var(--shadow-float);
   font-size: 13px;
   color: var(--text-primary);
   font-weight: 500;
   font-variant-numeric: tabular-nums;
+  animation: aiPillIn 340ms cubic-bezier(0.22, 1.24, 0.36, 1) both;
+}
+
+@keyframes aiPillIn {
+  from { opacity: 0; transform: translate3d(0, 14px, 0) scale(0.94); }
+  to { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
 }
 
 .ai-bg-dot {
@@ -337,32 +397,109 @@ onBeforeUnmount(() => {
 }
 
 .ios-toast {
-  background: var(--toast-bg);
-  backdrop-filter: blur(16px);
-  -webkit-backdrop-filter: blur(16px);
-  color: var(--toast-text);
-  padding: 10px 18px;
-  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.86);
+  backdrop-filter: blur(24px) saturate(180%);
+  -webkit-backdrop-filter: blur(24px) saturate(180%);
+  color: #1d1d1f;
+  padding: 9px 18px;
+  border-radius: 999px;
   font-size: 13.5px;
-  box-shadow: var(--shadow-float);
+  font-weight: 550;
+  box-shadow: 0 10px 30px rgba(15, 23, 42, 0.12);
 }
 
 .ios-toast.error {
-  background: var(--accent);
+  background: #141416;
   color: #ffffff;
 }
 
 .confirm-dialog-card {
-  width: min(440px, 90vw);
-  background: var(--bg-elevated);
-  backdrop-filter: blur(24px) saturate(180%);
-  -webkit-backdrop-filter: blur(24px) saturate(180%);
-  border: 1px solid var(--border-default);
-  border-radius: 16px;
-  padding: 20px 22px;
-  box-shadow: var(--shadow-float);
+  width: min(340px, 88vw);
+  background: rgba(255, 255, 255, 0.98);
+  backdrop-filter: blur(26px) saturate(140%);
+  -webkit-backdrop-filter: blur(26px) saturate(140%);
+  border: 0.5px solid rgba(255, 255, 255, 0.92);
+  border-radius: 22px;
+  padding: 22px 20px 18px;
+  box-shadow: 0 24px 56px rgba(15, 23, 42, 0.20), 0 2px 8px rgba(15, 23, 42, 0.08);
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  align-items: center;
+  text-align: center;
+  gap: 8px;
+}
+
+.confirm-dialog-card.is-dark {
+  background: rgba(30, 33, 42, 0.98);
+  border-color: rgba(255, 255, 255, 0.14);
+  box-shadow: 0 28px 64px rgba(0, 0, 0, 0.62);
+}
+
+.confirm-dialog-title {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 650;
+  letter-spacing: -0.015em;
+  color: var(--text-primary);
+}
+
+.confirm-dialog-desc {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.55;
+  color: var(--text-secondary);
+}
+
+.confirm-dialog-actions {
+  width: 100%;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  margin-top: 12px;
+}
+
+.ios-alert-btn {
+  appearance: none;
+  border: none;
+  border-radius: 999px;
+  padding: 9px 14px;
+  font-size: 13.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: transform 150ms cubic-bezier(0.22, 1.3, 0.36, 1), filter 150ms ease, background-color 150ms ease;
+}
+
+.ios-alert-btn:active {
+  transform: scale(0.96);
+}
+
+.ios-alert-btn-cancel {
+  background: rgba(120, 120, 128, 0.14);
+  color: var(--text-primary);
+}
+
+.ios-alert-btn-cancel:hover {
+  background: rgba(120, 120, 128, 0.22);
+}
+
+.ios-alert-btn-primary {
+  background: var(--accent);
+  color: #ffffff;
+}
+
+.ios-alert-btn-warning {
+  background: #ff9f0a;
+  color: #ffffff;
+}
+
+.ios-alert-btn-error {
+  background: #ff3b30;
+  color: #ffffff;
+}
+
+.ios-alert-btn-primary:hover,
+.ios-alert-btn-warning:hover,
+.ios-alert-btn-error:hover {
+  filter: brightness(0.94);
 }
 </style>

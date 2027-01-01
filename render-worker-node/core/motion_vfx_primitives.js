@@ -212,6 +212,23 @@
     }
   }
 
+  function _hexToRgba(hex, alpha) {
+    const s = String(hex || '').trim().replace('#', '');
+    if (s.length !== 6 && s.length !== 3) return `rgba(245, 158, 11, ${alpha})`;
+    const full = s.length === 3 ? s[0] + s[0] + s[1] + s[1] + s[2] + s[2] : s;
+    const r = parseInt(full.slice(0, 2), 16);
+    const g = parseInt(full.slice(2, 4), 16);
+    const b = parseInt(full.slice(4, 6), 16);
+    if (!Number.isFinite(r) || !Number.isFinite(g) || !Number.isFinite(b)) return `rgba(245, 158, 11, ${alpha})`;
+    return `rgba(${r}, ${g}, ${b}, ${alpha})`;
+  }
+
+  function _buildGrainDataUri(isLight) {
+    const c1 = isLight ? '%231c1917' : '%23ffffff';
+    const c2 = isLight ? '%2357534e' : '%23cbd5e1';
+    return `url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='24' height='24' viewBox='0 0 24 24'%3E%3Crect x='2' y='3' width='1' height='1' fill='${c1}' fill-opacity='0.55'/%3E%3Crect x='11' y='7' width='1' height='1' fill='${c2}' fill-opacity='0.45'/%3E%3Crect x='19' y='2' width='1' height='1' fill='${c1}' fill-opacity='0.40'/%3E%3Crect x='6' y='15' width='1' height='1' fill='${c2}' fill-opacity='0.50'/%3E%3Crect x='15' y='18' width='1' height='1' fill='${c1}' fill-opacity='0.48'/%3E%3Crect x='21' y='13' width='1' height='1' fill='${c2}' fill-opacity='0.42'/%3E%3Crect x='3' y='21' width='1' height='1' fill='${c1}' fill-opacity='0.38'/%3E%3Crect x='13' y='11' width='1' height='1' fill='${c2}' fill-opacity='0.36'/%3E%3C/svg%3E")`;
+  }
+
   function mountAtmosphere(opts = {}) {
     if (typeof document === 'undefined' || !document.body) return null;
     let layer = document.getElementById('ordo-atmosphere-layer');
@@ -224,14 +241,22 @@
     }
     const isLight = Boolean(M.style?.isLight);
     const accent = opts.glowColor || M.style?.accent || '#F59E0B';
-    const halftone = opts.halftone !== false;
+    const halftone = Boolean(opts.halftone);
     const vignette = opts.vignette !== false;
     const glow = opts.glow !== false;
-    const dotColor = isLight ? 'rgba(28,25,23,0.055)' : 'rgba(248,250,252,0.065)';
+    const filmGrain = Boolean(opts.filmGrain);
+    const scanlines = Boolean(opts.scanlines);
+    const paperFiber = Boolean(opts.paperFiber);
+    const dotColor = isLight ? 'rgba(28,25,23,0.06)' : 'rgba(248,250,252,0.065)';
     const dotStep = Math.max(12, Number(opts.dotStep) || 26);
     const vigOpacity = M.clamp01(opts.vignetteOpacity ?? (isLight ? 0.14 : 0.56));
     const glowOpacity = M.clamp01(opts.glowOpacity ?? (isLight ? 0.10 : 0.22));
+    const grainOpacity = M.clamp01(opts.grainOpacity ?? (isLight ? 0.12 : 0.14));
     const parts = [];
+    if (paperFiber) {
+      const fCol = isLight ? 'rgba(92,74,56,0.038)' : 'rgba(244,235,221,0.035)';
+      parts.push(`<div style="position:absolute;inset:0;background-image:repeating-linear-gradient(12deg, transparent 0px, transparent 11px, ${fCol} 11px, ${fCol} 12px), repeating-linear-gradient(-78deg, transparent 0px, transparent 17px, ${fCol} 17px, ${fCol} 18px);"></div>`);
+    }
     if (halftone) {
       parts.push(`<div style="position:absolute;inset:0;background-image:radial-gradient(${dotColor} 1.25px, transparent 1.25px);background-size:${dotStep}px ${dotStep}px;"></div>`);
     }
@@ -240,11 +265,43 @@
       const gy = opts.glowY || '44%';
       parts.push(`<div style="position:absolute;inset:0;opacity:${glowOpacity};background:radial-gradient(circle at ${gx} ${gy}, ${accent} 0%, transparent 62%);"></div>`);
     }
+    if (scanlines) {
+      const sCol = isLight ? 'rgba(15,23,42,0.055)' : 'rgba(0,0,0,0.22)';
+      parts.push(`<div style="position:absolute;inset:0;background-image:repeating-linear-gradient(0deg, transparent 0px, transparent 3px, ${sCol} 3px, ${sCol} 4px);"></div>`);
+    }
+    if (filmGrain) {
+      parts.push(`<div style="position:absolute;inset:0;opacity:${grainOpacity};background-image:${_buildGrainDataUri(isLight)};background-size:24px 24px;"></div>`);
+    }
     if (vignette) {
-      parts.push(`<div style="position:absolute;inset:0;background:radial-gradient(ellipse at 50% 50%, transparent 48%, rgba(4,6,14,${vigOpacity}) 100%);"></div>`);
+      const vigCol = isLight ? `rgba(42,32,20,${vigOpacity})` : `rgba(4,6,14,${vigOpacity})`;
+      parts.push(`<div style="position:absolute;inset:0;background:radial-gradient(ellipse at 50% 50%, transparent 48%, ${vigCol} 100%);"></div>`);
     }
     layer.innerHTML = parts.join('');
     return layer;
+  }
+
+  function _ensureCharSpans(pill, text, mode) {
+    if (pill.dataset.ordoRenderedText === text && pill.dataset.ordoRenderedMode === mode) {
+      return pill.children;
+    }
+    pill.textContent = '';
+    pill.style.backgroundImage = '';
+    pill.style.backgroundSize = '';
+    pill.style.transform = '';
+    const chars = Array.from(text);
+    const frag = document.createDocumentFragment();
+    for (let i = 0; i < chars.length; i++) {
+      const sp = document.createElement('span');
+      sp.className = 'ordo-sub-ch';
+      sp.textContent = chars[i];
+      sp.style.display = 'inline-block';
+      sp.style.whiteSpace = 'pre';
+      frag.appendChild(sp);
+    }
+    pill.appendChild(frag);
+    pill.dataset.ordoRenderedText = text;
+    pill.dataset.ordoRenderedMode = mode;
+    return pill.children;
   }
 
   window.__ORDO_RENDER_SUBTITLE__ = function (zone, pill, active, time, safeDur) {
@@ -255,26 +312,12 @@
     const tailFade = active.isLast
       ? 1 - M.easeInQuad(M.seg(time, Math.max(active.effStart + 0.3, safeDur - 0.22), safeDur))
       : 1 - 0.55 * M.easeInQuad(M.seg(time, Math.max(active.effStart + 0.3, active.effEnd - 0.14), active.effEnd));
+    const text = String(active.text || '');
+    const accent = M.style?.accent || '#F59E0B';
+    const isLight = Boolean(M.style?.isLight);
 
     if (mode === 'cinematic_serif') {
-      const text = String(active.text || '');
-      if (pill.dataset.ordoRenderedText !== text || pill.dataset.ordoRenderedMode !== mode) {
-        pill.textContent = '';
-        const chars = Array.from(text);
-        const frag = document.createDocumentFragment();
-        for (let i = 0; i < chars.length; i++) {
-          const sp = document.createElement('span');
-          sp.className = 'ordo-sub-ch';
-          sp.textContent = chars[i];
-          sp.style.display = 'inline-block';
-          sp.style.whiteSpace = 'pre';
-          frag.appendChild(sp);
-        }
-        pill.appendChild(frag);
-        pill.dataset.ordoRenderedText = text;
-        pill.dataset.ordoRenderedMode = mode;
-      }
-      const spans = pill.children;
+      const spans = _ensureCharSpans(pill, text, mode);
       const total = Math.max(1, spans.length);
       const revealSpan = Math.min(0.52, cueDur * 0.32);
       const perCharDur = 0.20;
@@ -288,16 +331,103 @@
         st.opacity = alpha.toFixed(3);
         st.filter = blur > 0.12 ? `blur(${blur.toFixed(2)}px)` : 'none';
         st.transform = dy > 0.12 ? `translateY(${dy.toFixed(2)}px)` : 'none';
+        st.color = '';
       }
       pill.style.opacity = '1';
       return;
     }
 
-    if (pill.dataset.ordoRenderedMode === 'cinematic_serif') {
-      pill.dataset.ordoRenderedMode = mode;
-      pill.dataset.ordoRenderedText = '';
+    if (mode === 'karaoke_gold') {
+      const spans = _ensureCharSpans(pill, text, mode);
+      const total = Math.max(1, spans.length);
+      const sweepDur = Math.max(0.24, cueDur * 0.88);
+      const progress = M.clamp01(localT / sweepDur) * total;
+      const dimCol = isLight ? 'rgba(28, 25, 23, 0.38)' : 'rgba(248, 250, 252, 0.46)';
+      const fadeIn = M.easeOutCubic(M.seg(localT, 0, 0.14));
+      for (let i = 0; i < spans.length; i++) {
+        const st = spans[i].style;
+        const dist = progress - i;
+        if (dist >= 0) {
+          const pop = dist < 1.2 ? 1 + 0.08 * Math.sin(Math.min(1, dist / 1.2) * Math.PI) : 1;
+          st.color = accent;
+          st.opacity = '1';
+          st.filter = 'none';
+          st.transform = pop > 1.005 ? `scale(${pop.toFixed(3)}) translateY(-2px)` : 'none';
+        } else {
+          st.color = dimCol;
+          st.opacity = '0.92';
+          st.filter = 'none';
+          st.transform = 'none';
+        }
+      }
+      pill.style.opacity = M.clamp01(fadeIn * Math.max(0.25, tailFade)).toFixed(3);
+      return;
     }
-    pill.textContent = active.text;
+
+    if (mode === 'viral_pop') {
+      const spans = _ensureCharSpans(pill, text, mode);
+      const total = Math.max(1, spans.length);
+      const popIn = typeof M.spring === 'function'
+        ? M.spring(localT, 0, { stiffness: 320, damping: 18 })
+        : M.easeOutBack(M.seg(localT, 0, 0.22));
+      const scale = M.lerp(0.84, 1.0, popIn);
+      const dy = (1 - M.clamp01(popIn)) * 12;
+      const activeIdx = Math.min(total - 1, Math.floor(M.clamp01(localT / Math.max(0.24, cueDur * 0.90)) * total));
+      const activeWindow = Math.max(1, Math.min(3, Math.ceil(total * 0.18)));
+      for (let i = 0; i < spans.length; i++) {
+        const st = spans[i].style;
+        const inBurst = i >= activeIdx && i < activeIdx + activeWindow;
+        st.color = inBurst ? accent : '#FFFFFF';
+        st.opacity = '1';
+        st.filter = 'none';
+        st.transform = inBurst ? 'scale(1.09) translateY(-2px)' : 'none';
+      }
+      pill.style.transform = `translateY(${dy.toFixed(1)}px) scale(${scale.toFixed(3)})`;
+      pill.style.opacity = M.clamp01(M.seg(localT, 0, 0.08) * Math.max(0.28, tailFade)).toFixed(3);
+      return;
+    }
+
+    if (mode === 'marker_highlight') {
+      if (pill.dataset.ordoRenderedMode !== mode || pill.dataset.ordoRenderedText !== text) {
+        pill.textContent = text;
+        pill.dataset.ordoRenderedMode = mode;
+        pill.dataset.ordoRenderedText = text;
+      }
+      const sweepPct = (M.easeOutCubic(M.seg(localT, 0.04, Math.min(0.68, cueDur * 0.48))) * 100).toFixed(1);
+      const bandColor = _hexToRgba(accent, isLight ? 0.34 : 0.42);
+      pill.style.backgroundImage = `linear-gradient(transparent 50%, ${bandColor} 50%, ${bandColor} 92%, transparent 92%)`;
+      pill.style.backgroundSize = `${sweepPct}% 100%`;
+      pill.style.transform = 'none';
+      const fadeIn = M.easeOutCubic(M.seg(localT, 0, 0.16));
+      pill.style.opacity = M.clamp01((0.28 + 0.72 * fadeIn) * Math.max(0.24, tailFade)).toFixed(3);
+      return;
+    }
+
+    if (mode === 'editorial_mono') {
+      const chars = Array.from(text);
+      const typeDur = Math.min(0.75, Math.max(0.18, cueDur * 0.42));
+      const p = M.clamp01(localT / typeDur);
+      const visible = Math.max(1, Math.min(chars.length, Math.ceil(p * chars.length)));
+      const cursor = visible < chars.length ? '▌' : '';
+      pill.textContent = chars.slice(0, visible).join('') + cursor;
+      pill.dataset.ordoRenderedMode = mode;
+      pill.dataset.ordoRenderedText = text;
+      pill.style.backgroundImage = '';
+      pill.style.backgroundSize = '';
+      pill.style.transform = 'none';
+      pill.style.opacity = M.clamp01(Math.max(0.24, tailFade)).toFixed(3);
+      return;
+    }
+
+    // clean_sans, pill, cinema_bar
+    if (pill.dataset.ordoRenderedMode !== mode || pill.dataset.ordoRenderedText !== text) {
+      pill.textContent = text;
+      pill.dataset.ordoRenderedMode = mode;
+      pill.dataset.ordoRenderedText = text;
+    }
+    pill.style.backgroundImage = '';
+    pill.style.backgroundSize = '';
+    pill.style.transform = 'none';
     const fadeIn = M.easeOutCubic(M.seg(time, active.effStart, active.effStart + 0.18));
     pill.style.opacity = M.clamp01(0.25 + 0.75 * Math.min(fadeIn, Math.max(0.22, tailFade))).toFixed(3);
   };

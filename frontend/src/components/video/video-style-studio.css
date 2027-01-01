@@ -1,0 +1,330 @@
+/* ==========================================================================
+   Ordo v2 Video Style Studio & Grouped Dropdown Styles (dedicated <=250L sheet)
+   ========================================================================== */
+
+.vp-field-span2 {
+  grid-column: 1 / -1;
+}
+
+.vrs-menu,
+.vrs-menu-list,
+.n-base-select-menu,
+.n-base-select-menu .n-scrollbar-container,
+.n-base-select-menu .v-vl {
+  overscroll-behavior: contain;
+}
+
+.vrs-group-header {
+  padding: 6px 9px 3px;
+  margin-top: 3px;
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  color: var(--text-muted, var(--text-secondary));
+  text-transform: uppercase;
+  user-select: none;
+}
+
+.vrs-group-header:first-child {
+  margin-top: 0;
+}
+
+.vrs-badge.is-bar {
+  background: linear-gradient(180deg, rgba(15, 23, 42, 0.35), rgba(15, 23, 42, 0.92));
+  color: #f8f5ee;
+  border-color: rgba(15, 23, 42, 0.25);
+}
+
+.vrs-badge.is-karaoke {
+  background: rgba(245, 158, 11, 0.16);
+  color: #d97706;
+  border-color: rgba(245, 158, 11, 0.35);
+}
+
+.vrs-badge.is-pop {
+  font-weight: 900;
+  background: #18181b;
+  color: #fde047;
+  border-color: #18181b;
+}
+
+.vrs-badge.is-marker {
+  background: linear-gradient(transparent 48%, rgba(250, 204, 21, 0.55) 48%, rgba(250, 204, 21, 0.55) 92%, transparent 92%);
+}
+
+.vrs-badge.is-mono {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 10px;
+}
+
+/* ---------- Custom Visual Style Studio Modal ---------- */
+.vp-style-studio-modal {
+  width: min(600px, 94vw);
+}
+
+.vp-style-head-left {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.vss-mode-tabs {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 4px;
+  padding: 4px;
+  border-radius: 10px;
+  background: var(--bg-inset, rgba(148, 163, 184, 0.12));
+  margin-bottom: 12px;
+}
+
+.vss-mode-tab {
+  border: none;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 12.5px;
+  font-weight: 600;
+  padding: 7px 10px;
+  border-radius: 7px;
+  cursor: pointer;
+  transition: background-color 150ms ease, color 150ms ease, box-shadow 150ms ease;
+}
+
+.vss-mode-tab.active {
+  background: var(--bg-surface, #ffffff);
+  color: var(--text-primary);
+  box-shadow: 0 2px 8px rgba(15, 23, 42, 0.08);
+}
+
+:root[data-theme="dark"] .vss-mode-tab.active {
+  background: rgba(255, 255, 255, 0.12);
+}
+
+.vss-visual-pane,
+.vss-ai-pane {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.vss-top-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+
+/* Live Mini Stage Preview */
+.vss-preview-stage {
+  position: relative;
+  height: 132px;
+  border-radius: 12px;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 14px 20px 30px;
+  border: 1px solid rgba(148, 163, 184, 0.24);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08);
+}
+
+.vss-atmo-layer {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+.vss-atmo-paper {
+  background-image:
+    repeating-linear-gradient(12deg, transparent 0, transparent 10px, rgba(244, 235, 221, 0.04) 10px, rgba(244, 235, 221, 0.04) 11px),
+    repeating-linear-gradient(-78deg, transparent 0, transparent 15px, rgba(244, 235, 221, 0.04) 15px, rgba(244, 235, 221, 0.04) 16px);
+}
+
+.vss-atmo-paper.light {
+  background-image:
+    repeating-linear-gradient(12deg, transparent 0, transparent 10px, rgba(92, 74, 56, 0.05) 10px, rgba(92, 74, 56, 0.05) 11px),
+    repeating-linear-gradient(-78deg, transparent 0, transparent 15px, rgba(92, 74, 56, 0.05) 15px, rgba(92, 74, 56, 0.05) 16px);
+}
+
+.vss-atmo-halftone {
+  background-image: radial-gradient(rgba(248, 250, 252, 0.12) 1.2px, transparent 1.2px);
+  background-size: 16px 16px;
+}
+
+.vss-atmo-halftone.light {
+  background-image: radial-gradient(rgba(28, 25, 23, 0.10) 1.2px, transparent 1.2px);
+}
+
+.vss-atmo-glow {
+  opacity: 0.28;
+}
+
+.vss-atmo-scanlines {
+  background-image: repeating-linear-gradient(0deg, transparent 0, transparent 2px, rgba(0, 0, 0, 0.24) 2px, rgba(0, 0, 0, 0.24) 3px);
+}
+
+.vss-atmo-grain {
+  opacity: 0.18;
+  background-image: radial-gradient(rgba(255, 255, 255, 0.5) 0.7px, transparent 0.7px);
+  background-size: 7px 7px;
+}
+
+.vss-atmo-vignette {
+  background: radial-gradient(ellipse at 50% 50%, transparent 44%, rgba(4, 6, 14, 0.62) 100%);
+}
+
+.vss-atmo-vignette.light {
+  background: radial-gradient(ellipse at 50% 50%, transparent 50%, rgba(42, 32, 20, 0.20) 100%);
+}
+
+.vss-preview-content {
+  position: relative;
+  z-index: 2;
+  text-align: center;
+  font-family: "Noto Sans SC", "Microsoft YaHei", sans-serif;
+}
+
+.vss-preview-content.serif {
+  font-family: "Noto Serif SC", "Songti SC", Georgia, serif;
+}
+
+.vss-preview-kicker {
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.16em;
+}
+
+.vss-preview-title {
+  font-size: 19px;
+  font-weight: 700;
+  margin-top: 3px;
+  letter-spacing: 0.05em;
+}
+
+.vss-preview-sub {
+  font-size: 11px;
+  margin-top: 4px;
+}
+
+.vss-preview-caption {
+  position: absolute;
+  bottom: 8px;
+  z-index: 2;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  border-bottom: 2px solid transparent;
+  padding: 0 4px 1px;
+  opacity: 0.9;
+}
+
+/* Color pickers & toggles */
+.vss-color-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.vss-color-chip {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 6px 8px;
+  border-radius: 9px;
+  border: 1px solid var(--border-subtle, rgba(148, 163, 184, 0.22));
+  background: var(--bg-inset, rgba(148, 163, 184, 0.06));
+  cursor: pointer;
+}
+
+.vss-color-label {
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+
+.vss-color-input-wrap {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.vss-color-input {
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  cursor: pointer;
+}
+
+.vss-color-hex {
+  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-size: 11px;
+  color: var(--text-primary);
+}
+
+.vss-meta-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 14px;
+  align-items: center;
+}
+
+.vss-seg-group {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.vss-mini-label {
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.vss-pills,
+.vss-atmo-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.vss-pill,
+.vss-atmo-chip {
+  border: 1px solid var(--border-default, rgba(148, 163, 184, 0.24));
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 11.5px;
+  font-weight: 500;
+  padding: 4px 10px;
+  border-radius: 999px;
+  cursor: pointer;
+  transition: all 140ms ease;
+}
+
+.vss-pill.active,
+.vss-atmo-chip.active {
+  background: var(--accent-soft, rgba(255, 36, 66, 0.12));
+  color: var(--accent-text, var(--accent));
+  border-color: var(--accent);
+  font-weight: 600;
+}
+
+.vss-saved-name {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12.5px;
+  font-weight: 550;
+}
+
+.vss-clickable-chip {
+  cursor: pointer;
+  border: none;
+}
+
+@media (max-width: 560px) {
+  .vss-top-row,
+  .vss-color-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}

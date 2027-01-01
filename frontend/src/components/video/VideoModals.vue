@@ -1,179 +1,225 @@
 <template>
-  <!-- 生成与项目设置弹窗（n-modal 内层根元素不加 v-if） -->
-  <n-modal :show="s.settingsDrawerOpen" :mask-closable="true" :close-on-esc="true" @update:show="v => { s.settingsDrawerOpen = v; }">
-    <div id="video-settings-modal" class="vp-modal-card vp-settings-modal">
-      <div class="vp-modal-head">
-        <h3>生成与项目设置</h3>
-        <button type="button" class="vp-icon-close" aria-label="关闭设置弹窗" @click="s.settingsDrawerOpen = false">×</button>
-      </div>
-      <div v-if="s.errorMsg" class="vp-modal-inline-error" role="alert">
-        <span>{{ s.errorMsg }}</span>
-        <button type="button" class="vp-icon-close" aria-label="关闭错误提示" @click="s.clearErrorState">×</button>
-      </div>
-      <div class="vp-settings-grid single-col">
-        <div class="vp-settings-col">
-          <div class="vp-field">
-            <label>主生成模型</label>
-            <ModelSelector id="video-model-selector" :wb="wb" />
+  <!-- 生成与项目设置：右侧滑出检查器抽屉（不含模型选择，不遮挡左侧画布与预演） -->
+  <Teleport to="body">
+    <Transition name="vp-drawer-fade">
+      <div
+        v-if="s.settingsDrawerOpen"
+        class="vp-drawer-backdrop"
+        aria-hidden="true"
+        @click="s.settingsDrawerOpen = false"
+      />
+    </Transition>
+    <Transition name="vp-drawer-slide">
+      <aside
+        v-if="s.settingsDrawerOpen"
+        id="video-settings-modal"
+        class="vp-settings-drawer"
+        role="dialog"
+        aria-modal="true"
+        aria-label="生成与项目设置"
+      >
+        <div class="vp-drawer-head">
+          <div class="vp-drawer-title-wrap">
+            <h3>生成与项目设置</h3>
+            <p class="vp-drawer-sub">
+              {{ s.activeProject ? '修改后左侧预演与导出自动同步' : '设置默认导出规格与自定义画风库' }}
+            </p>
           </div>
+          <button type="button" class="vp-icon-close vp-drawer-close" aria-label="关闭设置抽屉" @click="s.settingsDrawerOpen = false">×</button>
+        </div>
 
-          <div class="vp-field">
-            <label>看图审片模型（可选）</label>
-            <n-select
-              id="video-vlm-selector"
-              v-model:value="s.selectedVlmKey"
-              size="small"
-              :options="s.vlmSelectOptions"
-              :consistent-menu-width="false"
-              :disabled="s.busy"
-              placeholder="关闭"
-            />
-          </div>
+        <div v-if="s.errorMsg" class="vp-modal-inline-error vp-drawer-inline-error" role="alert">
+          <span>{{ s.errorMsg }}</span>
+          <button type="button" class="vp-icon-close" aria-label="关闭错误提示" @click="s.clearErrorState">×</button>
+        </div>
 
-          <div v-if="s.activeProject" class="vp-field">
-            <div class="vp-field-head">
-              <label>视觉风格</label>
-              <n-button text size="tiny" type="primary" :disabled="s.busy" @click="s.settingsDrawerOpen = false; s.openStyleModal()">
-                + 自定义风格
-              </n-button>
-            </div>
-            <n-select
-              :value="s.activeProject.styleId || ''"
-              size="small"
-              :options="s.styleSelectOptions"
-              :disabled="s.busy"
-              @update:value="s.runSwitchProjectStyle"
-            />
-          </div>
+        <div class="vp-drawer-body">
+          <!-- 项目内：画风、电影字幕与背景声音（统一整齐下拉框） -->
+          <section v-if="s.activeProject" class="vp-drawer-card">
+            <div class="vp-drawer-card-title">当前项目音画参数</div>
 
-          <div v-if="s.activeProject" class="vp-field">
-            <label>电影字幕风格</label>
-            <div id="video-settings-subtitle-picker" class="vp-audio-seg" role="radiogroup" aria-label="电影字幕风格">
-              <button
-                v-for="opt in s.subtitleStyleOptions"
-                :key="opt.value"
-                type="button"
-                role="radio"
-                :aria-checked="s.activeSubtitleStyle === opt.value"
-                class="vp-audio-seg-btn"
-                :class="{ active: s.activeSubtitleStyle === opt.value }"
-                :disabled="s.busy"
-                @click="s.runUpdateProjectSettings({ subtitleStyle: opt.value })"
-              >
-                {{ opt.label }}
-              </button>
-            </div>
-          </div>
-
-          <div v-if="s.activeProject" class="vp-field">
-            <label>背景声音</label>
-            <div id="video-settings-audio-picker" class="vp-audio-seg" role="radiogroup" aria-label="项目背景声音">
-              <button
-                v-for="opt in s.audioModeOptions"
-                :key="opt.value"
-                type="button"
-                role="radio"
-                :aria-checked="(s.activeProject.audioMode || 'cinema_sfx') === opt.value"
-                class="vp-audio-seg-btn"
-                :class="{ active: (s.activeProject.audioMode || 'cinema_sfx') === opt.value }"
-                :disabled="s.busy"
-                @click="s.runUpdateProjectSettings({ audioMode: opt.value })"
-              >
-                {{ opt.label }}
-              </button>
-            </div>
-          </div>
-
-          <div v-if="s.activeProject && s.activeProject.audioMode === 'narrated'" class="vp-field">
-            <label>配音声线</label>
-            <n-select
-              id="video-settings-voice-select"
-              :value="s.activeProject.voiceId || 'zh-CN-XiaoxiaoNeural'"
-              size="small"
-              :options="s.voicePresetOptions"
-              :disabled="s.busy"
-              @update:value="val => s.runUpdateProjectSettings({ audioMode: 'narrated', voiceId: val })"
-            />
-          </div>
-
-          <div v-if="s.activeProject && (s.activeProject.audioMode === 'beat_sync' || s.activeProject.audioMode === 'narrated')" class="vp-field">
-            <label>{{ s.activeProject.audioMode === 'narrated' ? '背景配乐（轻柔垫底）' : '配乐曲目' }}</label>
-            <n-select
-              id="video-settings-bgm-select"
-              :value="s.activeProject.audioMode === 'narrated' ? (s.activeProject.bgmId || '') : (s.activeProject.bgmId || (s.bgmSelectOptions[0]?.value || ''))"
-              size="small"
-              :options="s.activeProject.audioMode === 'narrated' ? s.narratedBgmSelectOptions : s.bgmSelectOptions"
-              :disabled="s.busy"
-              @update:value="val => s.runUpdateProjectSettings({ audioMode: s.activeProject.audioMode, bgmId: val })"
-            />
-          </div>
-
-          <div class="vp-field">
-            <label>默认导出帧率</label>
-            <div id="video-settings-fps-picker" class="vp-fps-seg" role="radiogroup" aria-label="默认导出帧率">
-              <button
-                type="button"
-                role="radio"
-                :aria-checked="s.exportFps === 60"
-                class="vp-audio-seg-btn"
-                :class="{ active: s.exportFps === 60 }"
-                :disabled="s.busy"
-                @click="s.runUpdateProjectSettings({ targetFps: 60 })"
-              >
-                60fps（流畅）
-              </button>
-              <button
-                type="button"
-                role="radio"
-                :aria-checked="s.exportFps === 30"
-                class="vp-audio-seg-btn"
-                :class="{ active: s.exportFps === 30 }"
-                :disabled="s.busy"
-                @click="s.runUpdateProjectSettings({ targetFps: 30 })"
-              >
-                30fps（更快导出）
-              </button>
-            </div>
-          </div>
-
-          <template v-if="s.activeProject">
-            <hr class="vp-divider" />
             <div class="vp-field">
-              <label>项目维护</label>
-              <div class="vp-drawer-ops-row">
-                <n-button
-                  id="video-local-storyboard-btn"
-                  size="small"
-                  secondary
-                  style="flex: 1;"
-                  :loading="s.busyAction === 'storyboard'"
-                  :disabled="s.busy"
-                  @click="s.settingsDrawerOpen = false; s.handleStoryboardAction()"
-                >
-                  {{ wb.l('重新分镜', 'Re-split') }}
-                </n-button>
-                <n-button
-                  size="small"
-                  quaternary
-                  type="error"
-                  :disabled="s.busy"
-                  @click="s.settingsDrawerOpen = false; s.runDeleteActiveProject()"
-                >
-                  删除项目
+              <div class="vp-field-head">
+                <label>视觉风格</label>
+                <n-button text size="tiny" type="primary" :disabled="s.busy" @click="openStyleFromDrawer">
+                  + 自定义风格
                 </n-button>
               </div>
+              <VideoRichSelect
+                id="video-settings-style-select"
+                :model-value="s.activeProject.styleId || ''"
+                :options="richStyleOptions"
+                :disabled="s.busy"
+                aria-label="项目视觉风格"
+                compact
+                @update:model-value="s.runSwitchProjectStyle"
+              >
+                <template #footer>
+                  <button type="button" class="vrs-footer-action" :disabled="s.busy" @click="openStyleFromDrawer">
+                    + 自定义视觉风格…
+                  </button>
+                </template>
+              </VideoRichSelect>
             </div>
-          </template>
-        </div>
-      </div>
-    </div>
-  </n-modal>
 
-  <!-- AI 看图精修弹窗（n-modal 内层根元素不加 v-if） -->
+            <div class="vp-field">
+              <label>电影字幕</label>
+              <VideoRichSelect
+                id="video-settings-subtitle-picker"
+                :model-value="s.activeSubtitleStyle"
+                :options="richSubtitleOptions"
+                :disabled="s.busy"
+                aria-label="电影字幕风格"
+                compact
+                @update:model-value="val => s.runUpdateProjectSettings({ subtitleStyle: val })"
+              />
+            </div>
+
+            <div class="vp-field">
+              <label>背景声音</label>
+              <VideoRichSelect
+                id="video-settings-audio-picker"
+                :model-value="s.activeProject.audioMode || 'cinema_sfx'"
+                :options="richAudioOptions"
+                :disabled="s.busy"
+                aria-label="项目背景声音"
+                compact
+                @update:model-value="val => s.runUpdateProjectSettings({ audioMode: val })"
+              />
+            </div>
+
+            <div class="vp-collapse-panel" :class="{ open: showDrawerAudioExtras }">
+              <div class="vp-collapse-inner">
+                <div class="vp-drawer-audio-extras">
+                  <div v-if="s.activeProject.audioMode === 'narrated'" class="vp-field">
+                    <label>配音声线</label>
+                    <n-select
+                      id="video-settings-voice-select"
+                      :value="s.activeProject.voiceId || 'zh-CN-XiaoxiaoNeural'"
+                      size="small"
+                      :options="s.voicePresetOptions"
+                      :disabled="s.busy"
+                      @update:value="val => s.runUpdateProjectSettings({ audioMode: 'narrated', voiceId: val })"
+                    />
+                  </div>
+
+                  <div v-if="s.activeProject.audioMode === 'beat_sync' || s.activeProject.audioMode === 'narrated'" class="vp-field">
+                    <label>{{ s.activeProject.audioMode === 'narrated' ? '背景配乐（轻柔垫底）' : '配乐曲目' }}</label>
+                    <n-select
+                      id="video-settings-bgm-select"
+                      :value="s.activeProject.audioMode === 'narrated' ? (s.activeProject.bgmId || '') : (s.activeProject.bgmId || (s.bgmSelectOptions[0]?.value || ''))"
+                      size="small"
+                      :options="s.activeProject.audioMode === 'narrated' ? s.narratedBgmSelectOptions : s.bgmSelectOptions"
+                      :disabled="s.busy"
+                      @update:value="val => s.runUpdateProjectSettings({ audioMode: s.activeProject.audioMode, bgmId: val })"
+                    />
+                  </div>
+                </div>
+              </div>
+            </div>
+          </section>
+
+          <!-- 导出帧率规格 -->
+          <section class="vp-drawer-card">
+            <div class="vp-drawer-card-title">渲染与导出规格</div>
+            <div class="vp-drawer-fps-row">
+              <div class="vp-drawer-fps-copy">
+                <div class="vp-drawer-fps-label">默认导出帧率</div>
+                <div class="vp-drawer-fps-hint">60fps 运镜更顺滑，30fps 导出快一倍</div>
+              </div>
+              <div id="video-settings-fps-picker" v-ios-slide class="vp-fps-seg vp-fps-seg-compact" role="radiogroup" aria-label="默认导出帧率">
+                <button
+                  type="button"
+                  role="radio"
+                  :aria-checked="s.exportFps === 60"
+                  class="vp-audio-seg-btn"
+                  :class="{ active: s.exportFps === 60 }"
+                  :disabled="s.busy"
+                  @click="s.runUpdateProjectSettings({ targetFps: 60 })"
+                >
+                  60fps
+                </button>
+                <button
+                  type="button"
+                  role="radio"
+                  :aria-checked="s.exportFps === 30"
+                  class="vp-audio-seg-btn"
+                  :class="{ active: s.exportFps === 30 }"
+                  :disabled="s.busy"
+                  @click="s.runUpdateProjectSettings({ targetFps: 30 })"
+                >
+                  30fps
+                </button>
+              </div>
+            </div>
+          </section>
+
+          <!-- 新建视频态：自定义画风库入口（让设置抽屉实用不空旷） -->
+          <section v-if="!s.activeProject" class="vp-drawer-card">
+            <div class="vp-drawer-card-head">
+              <span class="vp-drawer-card-title">自定义画风库</span>
+              <span class="vp-drawer-count">{{ s.customStyles.length }} 套</span>
+            </div>
+            <p class="vp-drawer-desc">
+              用一句话或 Markdown 风格文档编译专属视觉皮肤，所有视频项目均可复用。
+            </p>
+            <div v-if="s.customStyles.length" class="vp-drawer-style-tags">
+              <button
+                v-for="st in s.customStyles.slice(0, 6)"
+                :key="st.id"
+                type="button"
+                class="vp-drawer-style-chip vss-clickable-chip"
+                @click="s.settingsDrawerOpen = false; s.startEditCustomStyle(st)"
+              >
+                {{ st.name }}
+              </button>
+            </div>
+            <n-button size="small" secondary block :disabled="s.busy" @click="openStyleFromDrawer">
+              管理或新建自定义风格
+            </n-button>
+          </section>
+
+          <!-- 项目维护（仅进入项目后展示） -->
+          <section v-if="s.activeProject" class="vp-drawer-card vp-drawer-card-danger">
+            <div class="vp-drawer-card-title">项目维护</div>
+            <div class="vp-drawer-ops-row">
+              <n-button
+                id="video-local-storyboard-btn"
+                size="small"
+                secondary
+                style="flex: 1;"
+                :loading="s.busyAction === 'storyboard'"
+                :disabled="s.busy"
+                @click="s.settingsDrawerOpen = false; s.handleStoryboardAction()"
+              >
+                {{ wb.l('重新分镜', 'Re-split') }}
+              </n-button>
+              <n-button
+                size="small"
+                quaternary
+                type="error"
+                :disabled="s.busy"
+                @click="s.settingsDrawerOpen = false; s.runDeleteActiveProject()"
+              >
+                删除项目
+              </n-button>
+            </div>
+          </section>
+        </div>
+
+        <div class="vp-drawer-foot">
+          <span class="vp-drawer-foot-hint">设置修改即时生效</span>
+          <n-button size="small" type="primary" @click="s.settingsDrawerOpen = false">完成</n-button>
+        </div>
+      </aside>
+    </Transition>
+  </Teleport>
+
+  <!-- AI 看图精修弹窗（看图审片模型仅在此按需选用） -->
   <n-modal :show="s.vlmRefineModalOpen" :mask-closable="true" :close-on-esc="true" @update:show="v => { s.vlmRefineModalOpen = v; }">
-    <div id="video-vlm-refine-modal" class="vp-modal-card vp-vlm-modal">
+    <div id="video-vlm-refine-modal" class="vp-modal-card vp-vlm-modal" role="dialog" aria-modal="true" aria-labelledby="video-vlm-refine-title">
       <div class="vp-modal-head">
-        <h3>AI 看图精修{{ s.activeScene ? ` · 第 ${s.activeScene.sceneOrder} 段` : '' }}</h3>
+        <h3 id="video-vlm-refine-title">AI 看图精修{{ s.activeScene ? ` · 第 ${s.activeScene.sceneOrder} 段` : '' }}</h3>
         <button type="button" class="vp-icon-close" aria-label="关闭看图精修弹窗" @click="s.vlmRefineModalOpen = false">×</button>
       </div>
       <div class="vp-modal-body">
@@ -232,101 +278,111 @@
     </div>
   </n-modal>
 
-  <!-- 自定义风格弹窗（n-modal 内层根元素不加 v-if） -->
-  <n-modal :show="s.styleModalOpen" :mask-closable="true" :close-on-esc="true" @update:show="v => { s.styleModalOpen = v; s.clearErrorState(); }">
-    <div class="vp-modal-card">
-      <div class="vp-modal-head">
-        <h3>自定义风格</h3>
-        <div class="vp-modal-head-ops">
-          <n-button size="tiny" secondary :disabled="s.busy" @click="s.triggerStyleFileUpload">导入文档</n-button>
-          <button type="button" class="vp-icon-close" @click="s.styleModalOpen = false">×</button>
-        </div>
-      </div>
-
-      <div v-if="s.errorMsg" class="vp-modal-inline-error" role="alert">
-        <span>{{ s.errorMsg }}</span>
-        <button type="button" class="vp-icon-close" aria-label="关闭错误提示" @click="s.clearErrorState">×</button>
-      </div>
-
-      <div class="vp-modal-body">
-        <div class="vp-field">
-          <label>风格名称</label>
-          <n-input v-model:value="s.styleImportForm.name" maxlength="40" placeholder="如：任天堂清新红白风" />
-        </div>
-        <div class="vp-field">
-          <label>画风描述</label>
-          <n-input
-            v-model:value="s.styleImportForm.rawInput"
-            type="textarea"
-            :autosize="{ minRows: 4, maxRows: 8 }"
-            maxlength="12000"
-            placeholder="用一句话描述想要的配色、字体或氛围（也可点右上角导入风格文档）"
-          />
-        </div>
-
-        <div class="vp-btn-row">
-          <n-button
-            type="primary"
-            size="small"
-            :loading="s.busyAction === 'compile_style'"
-            :disabled="s.busy || !s.styleImportForm.rawInput.trim()"
-            @click="s.runImportStyle"
-          >
-            生成风格
-          </n-button>
-          <n-button
-            v-if="s.importedStyle"
-            size="small"
-            secondary
-            :loading="s.busyAction === 'preview_style'"
-            :disabled="s.busy"
-            @click="s.runPreviewImportedStyle"
-          >
-            预览 5 秒
-          </n-button>
-          <n-button v-if="s.importedStyle" size="small" type="primary" ghost @click="s.useImportedStyle">
-            选用
-          </n-button>
-        </div>
-
-        <div v-if="s.importedAdaptNotes.length" class="vp-adapt-box">
-          <div v-for="(note, i) in s.importedAdaptNotes" :key="i">• {{ note }}</div>
-        </div>
-
-        <div v-if="s.importedStyle" class="vp-field">
-          <div class="vp-field-head">
-            <label>编译结果</label>
-            <n-button text size="tiny" type="primary" :disabled="s.busy" @click="s.saveEditedStyle">保存微调</n-button>
-          </div>
-          <n-input v-model:value="s.importedStyle.compiledStyleMarkdown" type="textarea" :autosize="{ minRows: 4, maxRows: 7 }" size="small" />
-        </div>
-
-        <div v-if="s.stylePreviewResult.previewClipUrl || s.stylePreviewResult.previewFrameUrl" class="vp-tryon-preview">
-          <img v-if="s.stylePreviewResult.previewFrameUrl" :src="s.stylePreviewResult.previewFrameUrl" alt="试妆静帧" class="vp-tryon-img" />
-          <video v-if="s.stylePreviewResult.previewClipUrl" :src="s.stylePreviewResult.previewClipUrl" controls playsinline class="vp-tryon-video" />
-        </div>
-
-        <div v-if="s.customStyles.length" class="vp-custom-style-list">
-          <label>已导入的自定义风格</label>
-          <div v-for="st in s.customStyles" :key="st.id" class="vp-custom-style-item">
-            <span>{{ st.name }}</span>
-            <div class="vp-field-ops">
-              <n-button text size="tiny" type="primary" :disabled="s.busy" @click="s.selectAndCloseStyle(st.id)">选用</n-button>
-              <n-button text size="tiny" type="error" :disabled="s.busy" @click="s.runDeleteStyle(st.id)">删除</n-button>
-            </div>
-          </div>
-        </div>
-      </div>
-    </div>
-  </n-modal>
+  <!-- 自定义视觉风格工坊弹窗 -->
+  <VideoStyleStudioModal :s="s" />
 </template>
 
 <script setup>
+import { computed, onBeforeUnmount, onMounted } from 'vue';
 import { NButton, NInput, NModal, NSelect } from 'naive-ui';
-import ModelSelector from '../ModelSelector.vue';
+import VideoRichSelect from './VideoRichSelect.vue';
+import VideoStyleStudioModal from './VideoStyleStudioModal.vue';
+import { SUBTITLE_STYLE_META, buildGroupedRichStyleOptions } from '../../composables/video/videoStudioConstants.js';
 
-defineProps({
+const props = defineProps({
   wb: { type: Object, required: true },
   s: { type: Object, required: true },
+});
+
+const AUDIO_META = {
+  narrated: { glyph: 'mic', hint: '自然声线 + 词级对齐' },
+  cinema_sfx: { glyph: 'spark', hint: '镜头切换与动作音效' },
+  beat_sync: { glyph: 'music', hint: '卡点节奏配乐' },
+  silent: { glyph: 'mute', hint: '方便自行后期配音' },
+};
+
+const richStyleOptions = computed(() =>
+  buildGroupedRichStyleOptions(
+    props.s.styles || [],
+    props.s.getStyleSwatchBg,
+    props.s.getStyleSwatchAccent,
+  ),
+);
+
+const richSubtitleOptions = computed(() =>
+  (props.s.subtitleStyleOptions || []).map((opt) => ({
+    value: opt.value,
+    label: opt.label,
+    hint: SUBTITLE_STYLE_META[opt.value]?.hint || '',
+    badge: SUBTITLE_STYLE_META[opt.value]?.badge || 'Aa',
+    badgeClass: SUBTITLE_STYLE_META[opt.value]?.badgeClass || '',
+  })),
+);
+
+const richAudioOptions = computed(() =>
+  (props.s.audioModeOptions || []).map((opt) => ({
+    value: opt.value,
+    label: opt.label,
+    hint: AUDIO_META[opt.value]?.hint || '',
+    glyph: AUDIO_META[opt.value]?.glyph || 'spark',
+  })),
+);
+
+const showDrawerAudioExtras = computed(() => {
+  const mode = props.s.activeProject?.audioMode;
+  return mode === 'narrated' || mode === 'beat_sync';
+});
+
+function openStyleFromDrawer() {
+  props.s.settingsDrawerOpen = false;
+  props.s.openStyleModal();
+}
+
+let drawerEscBlocked = false;
+
+function isDrawerOverlayVisible(el) {
+  const st = window.getComputedStyle(el);
+  if (st.display === 'none' || st.visibility === 'hidden' || parseFloat(st.opacity) <= 0.05) return false;
+  return el.getBoundingClientRect().height > 0;
+}
+
+function hasDrawerInnerOverlay() {
+  const sels = ['.vrs-root.is-open', '.n-base-select-menu', '.n-dropdown-menu', '.n-modal-body-wrapper .n-modal'];
+  return sels.some((sel) => Array.from(document.querySelectorAll(sel)).some(isDrawerOverlayVisible));
+}
+
+function onDrawerEscCapture(event) {
+  if (event.key === 'Escape' && props.s.settingsDrawerOpen) {
+    drawerEscBlocked = hasDrawerInnerOverlay();
+  }
+}
+
+function onDrawerEsc(event) {
+  if (event.key !== 'Escape' || !props.s.settingsDrawerOpen) return;
+  const blocked = drawerEscBlocked;
+  drawerEscBlocked = false;
+  if (blocked || event.defaultPrevented || hasDrawerInnerOverlay()) {
+    const menuSels = ['.n-base-select-menu', '.n-dropdown-menu'];
+    if (menuSels.some((s) => Array.from(document.querySelectorAll(s)).some(isDrawerOverlayVisible))) {
+      window.setTimeout(() => {
+        if (menuSels.some((s) => Array.from(document.querySelectorAll(s)).some(isDrawerOverlayVisible))) {
+          document.body.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, composed: true }));
+          document.body.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true, composed: true }));
+        }
+      }, 0);
+    }
+    return;
+  }
+  props.s.settingsDrawerOpen = false;
+}
+
+onMounted(() => {
+  window.addEventListener('keydown', onDrawerEscCapture, true);
+  window.addEventListener('keydown', onDrawerEsc);
+});
+
+onBeforeUnmount(() => {
+  window.removeEventListener('keydown', onDrawerEscCapture, true);
+  window.removeEventListener('keydown', onDrawerEsc);
 });
 </script>

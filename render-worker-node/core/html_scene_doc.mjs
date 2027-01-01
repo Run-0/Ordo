@@ -11,7 +11,17 @@ const MOTION_RUNTIME_SOURCE = fs.readFileSync(path.join(__dirname, 'motion_runti
 const MOTION_VFX_SOURCE = fs.readFileSync(path.join(__dirname, 'motion_vfx_primitives.js'), 'utf8');
 const MOTION_CAMERA_RIG_SOURCE = fs.readFileSync(path.join(__dirname, 'motion_camera_rig.js'), 'utf8');
 
-const VALID_SUBTITLE_STYLES = new Set(['cinematic_serif', 'clean_sans', 'pill', 'none']);
+const VALID_SUBTITLE_STYLES = new Set([
+  'cinematic_serif',
+  'clean_sans',
+  'pill',
+  'cinema_bar',
+  'karaoke_gold',
+  'viral_pop',
+  'marker_highlight',
+  'editorial_mono',
+  'none',
+]);
 
 export function normalizeSubtitleStyle(raw) {
   const clean = String(raw || '').trim().toLowerCase();
@@ -199,11 +209,19 @@ ${MOTION_CAMERA_RIG_SOURCE}
   const sharedBlock = sharedSrc ? `\n<!-- @ordo-shared-visual-start -->\n${sharedSrc}\n<!-- @ordo-shared-visual-end -->\n` : '';
 
   // Isolated trailing stylesheet so LLM CSS typos or dark/light mismatches never break host subtitles.
-  // Supports 4 skins: cinematic_serif (default frameless Songti blur-fade), clean_sans, pill, and none.
+  // Supports 9 skins: cinematic_serif (default), clean_sans, pill, cinema_bar, karaoke_gold,
+  // viral_pop, marker_highlight, editorial_mono, and none.
   const hostZoneDisplay = effectiveHideSubtitles ? 'none' : 'flex';
-  const zoneBottom = isPortrait ? '184px' : '36px';
-  const zoneHeight = isPortrait ? '144px' : '96px';
-  const zonePad = isPortrait ? '0 64px' : '0 72px';
+  const zoneBottom = subtitleStyle === 'cinema_bar' ? (isPortrait ? '160px' : '0px') : (isPortrait ? '184px' : '36px');
+  const zoneHeight = subtitleStyle === 'cinema_bar' ? (isPortrait ? '168px' : '132px') : (isPortrait ? '144px' : '96px');
+  const zonePad = subtitleStyle === 'cinema_bar'
+    ? (isPortrait ? '24px 64px 20px' : '26px 84px 20px')
+    : (isPortrait ? '0 64px' : '0 72px');
+  const zoneBgCss = subtitleStyle === 'cinema_bar'
+    ? (styleTokens.isLight
+      ? 'background: linear-gradient(to top, rgba(10, 12, 18, 0.94) 0%, rgba(10, 12, 18, 0.84) 68%, rgba(10, 12, 18, 0.30) 90%, rgba(10, 12, 18, 0) 100%) !important;'
+      : 'background: linear-gradient(to top, rgba(4, 6, 14, 0.90) 0%, rgba(4, 6, 14, 0.68) 65%, rgba(4, 6, 14, 0) 100%) !important;')
+    : '';
   const maxSubW = isPortrait ? '952px' : '1640px';
   const wrapCss = isPortrait
     ? 'white-space: normal !important; word-break: keep-all !important; line-height: 1.38 !important;'
@@ -220,6 +238,32 @@ ${MOTION_CAMERA_RIG_SOURCE}
       ? '0 2px 14px rgba(255, 252, 245, 0.92), 0 1px 2px rgba(255, 255, 255, 0.85)'
       : '0 3px 18px rgba(0, 0, 0, 0.88), 0 1px 3px rgba(0, 0, 0, 0.92)';
     pillSkinCss = `max-width: ${maxSubW} !important; padding: 8px 18px !important; border-radius: 0 !important; background: transparent !important; border: none !important; box-shadow: none !important; color: ${textColor} !important; text-shadow: ${textShadow} !important; font-family: var(--font-sans, "Noto Sans SC", "Microsoft YaHei", "PingFang SC", sans-serif) !important; font-size: ${fz} !important; font-weight: 700 !important; letter-spacing: 0.05em !important; ${wrapCss} text-align: center !important;`;
+  } else if (subtitleStyle === 'cinema_bar') {
+    const fz = isPortrait ? '44px' : '38px';
+    pillSkinCss = `max-width: ${maxSubW} !important; padding: 6px 24px !important; border-radius: 0 !important; background: transparent !important; border: none !important; box-shadow: none !important; color: #FFFFFF !important; text-shadow: 0 2px 12px rgba(0, 0, 0, 0.96), 0 1px 2px rgba(0, 0, 0, 0.98) !important; font-family: var(--font-serif, "Noto Serif SC", "Songti SC", "SimSun", Georgia, serif) !important; font-size: ${fz} !important; font-weight: 700 !important; letter-spacing: 0.10em !important; ${wrapCss} text-align: center !important;`;
+  } else if (subtitleStyle === 'karaoke_gold') {
+    const fz = isPortrait ? '46px' : '40px';
+    const textColor = styleTokens.isLight ? '#1C1917' : '#F8FAFC';
+    const textShadow = styleTokens.isLight
+      ? '0 2px 14px rgba(255, 255, 255, 0.94), 0 1px 2px rgba(255, 255, 255, 0.88)'
+      : '0 3px 18px rgba(0, 0, 0, 0.92), 0 1px 3px rgba(0, 0, 0, 0.96)';
+    pillSkinCss = `max-width: ${maxSubW} !important; padding: 8px 20px !important; border-radius: 0 !important; background: transparent !important; border: none !important; box-shadow: none !important; color: ${textColor} !important; text-shadow: ${textShadow} !important; font-family: var(--font-sans, "Noto Sans SC", "Microsoft YaHei", "PingFang SC", sans-serif) !important; font-size: ${fz} !important; font-weight: 800 !important; letter-spacing: 0.04em !important; ${wrapCss} text-align: center !important;`;
+  } else if (subtitleStyle === 'viral_pop') {
+    const fz = isPortrait ? '52px' : '44px';
+    pillSkinCss = `max-width: ${maxSubW} !important; padding: 8px 22px !important; border-radius: 0 !important; background: transparent !important; border: none !important; box-shadow: none !important; color: #FFFFFF !important; -webkit-text-stroke: 2.5px #09090B !important; paint-order: stroke fill !important; text-shadow: 0 4px 0 rgba(9, 9, 11, 0.82), 0 10px 24px rgba(0, 0, 0, 0.56) !important; font-family: var(--font-sans, "Noto Sans SC", "Microsoft YaHei", "PingFang SC", sans-serif) !important; font-size: ${fz} !important; font-weight: 900 !important; letter-spacing: 0.03em !important; ${wrapCss} text-align: center !important;`;
+  } else if (subtitleStyle === 'marker_highlight') {
+    const fz = isPortrait ? '43px' : '37px';
+    const textColor = styleTokens.isLight ? '#18181B' : '#FFFDF7';
+    const textShadow = styleTokens.isLight
+      ? '0 1px 0 rgba(255, 255, 255, 0.72)'
+      : '0 2px 12px rgba(0, 0, 0, 0.72)';
+    pillSkinCss = `max-width: ${maxSubW} !important; padding: 6px 20px 10px !important; border-radius: 6px !important; background-color: transparent !important; background-repeat: no-repeat !important; background-position: left bottom !important; border: none !important; box-shadow: none !important; color: ${textColor} !important; text-shadow: ${textShadow} !important; font-family: var(--font-sans, "Noto Sans SC", "Microsoft YaHei", "PingFang SC", sans-serif) !important; font-size: ${fz} !important; font-weight: 700 !important; letter-spacing: 0.04em !important; ${wrapCss} text-align: center !important;`;
+  } else if (subtitleStyle === 'editorial_mono') {
+    const fz = isPortrait ? '35px' : '31px';
+    const bg = styleTokens.isLight ? 'rgba(255, 253, 248, 0.88)' : 'rgba(10, 14, 24, 0.84)';
+    const textColor = styleTokens.isLight ? '#1C1917' : '#F1F5F9';
+    const borderCol = styleTokens.isLight ? 'rgba(28, 25, 23, 0.16)' : 'rgba(248, 250, 252, 0.18)';
+    pillSkinCss = `max-width: ${maxSubW} !important; padding: 10px 24px !important; border-radius: 4px !important; background: ${bg} !important; color: ${textColor} !important; border: 1px solid ${borderCol} !important; border-left: 4px solid ${styleTokens.accent} !important; box-shadow: 0 8px 24px rgba(0, 0, 0, 0.22) !important; font-family: var(--font-mono, "JetBrains Mono", "Consolas", "Noto Sans SC", monospace) !important; font-size: ${fz} !important; font-weight: 600 !important; letter-spacing: 0.05em !important; ${wrapCss} text-align: left !important;`;
   } else {
     // cinematic_serif (default): frameless editorial Songti with soft depth shadow & char blur-fade
     const fz = isPortrait ? '46px' : '40px';
@@ -232,7 +276,7 @@ ${MOTION_CAMERA_RIG_SOURCE}
 
   const hostSubtitleBlock = `<style id="ordo-host-subtitle-style">
 [data-ordo-subtitle="true"]:not([data-ordo-host-subtitle="true"]), .subtitle-zone:not(#ordo-host-subtitle-zone), #subtitlePill { display: none !important; visibility: hidden !important; opacity: 0 !important; }
-#ordo-host-subtitle-zone { position: fixed !important; left: 0 !important; right: 0 !important; bottom: ${zoneBottom} !important; height: ${zoneHeight} !important; display: ${hostZoneDisplay} !important; align-items: center !important; justify-content: center !important; z-index: 2147483647 !important; pointer-events: none !important; margin: 0 !important; padding: ${zonePad} !important; box-sizing: border-box !important; }
+#ordo-host-subtitle-zone { position: fixed !important; left: 0 !important; right: 0 !important; bottom: ${zoneBottom} !important; height: ${zoneHeight} !important; display: ${hostZoneDisplay} !important; align-items: center !important; justify-content: center !important; z-index: 2147483647 !important; pointer-events: none !important; margin: 0 !important; padding: ${zonePad} !important; box-sizing: border-box !important; ${zoneBgCss} }
 #ordo-host-subtitle-pill { ${pillSkinCss} }
 </style>`;
 

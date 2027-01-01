@@ -62,7 +62,7 @@
         >
           {{ s.selectedCueItems.length ? `看图精修 (${s.selectedCueItems.length}句)` : 'AI 看图精修' }}
         </n-button>
-        <div class="vp-seg-tabs" role="tablist" aria-label="预览模式切换">
+        <div v-ios-slide class="vp-seg-tabs" role="tablist" aria-label="预览模式切换">
           <button
             type="button"
             role="tab"
@@ -150,7 +150,13 @@
 
       <!-- Tab: 单段视频 / 整片预览 -->
       <template v-if="s.previewTab === 'scene' || s.previewTab === 'full'">
-        <div class="vp-cinema-frame" :class="{ portrait: s.isPortraitVideo }">
+        <!-- 分镜草稿态（未出片）：直接展示零额度实时分镜预演舞台 -->
+        <VideoStoryboardStage
+          v-if="s.previewTab === 'scene' && !s.displayedPreviewClipUrl && !s.activePreviewSnapshot"
+          :s="s"
+        />
+
+        <div v-else class="vp-cinema-frame" :class="{ portrait: s.isPortraitVideo }">
           <video
             v-if="s.previewTab === 'full' && s.fullPreviewVideoUrl"
             :key="s.fullPreviewVideoUrl"
@@ -214,48 +220,9 @@
             @timeupdate="s.onSceneVideoTimeUpdate"
             @seeked="s.onSceneVideoTimeUpdate"
           />
-          <div v-else-if="s.activePreviewSnapshot" class="vp-stage-empty">
-            <div class="vp-stage-empty-ops">
-              <n-button size="small" secondary @click="s.previewingHistoryIndex = null">回到当前版</n-button>
-            </div>
-          </div>
           <div v-else class="vp-stage-empty">
             <div class="vp-stage-empty-ops">
-              <n-button
-                v-if="s.activeScene?.codeContent"
-                id="video-rerender-preview-btn"
-                size="small"
-                type="primary"
-                :loading="s.busyAction === 'preview_only'"
-                :disabled="s.busy"
-                @click="s.runPreviewSceneOnly(30)"
-              >
-                重新渲染预览
-              </n-button>
-              <n-button
-                v-if="s.activeScene?.codeContent"
-                size="small"
-                secondary
-                :loading="s.busyAction === 'preview_only'"
-                :disabled="s.busy"
-                @click="s.runPreviewSceneOnly(15)"
-              >
-                快速预览
-              </n-button>
-              <n-button
-                size="small"
-                :type="s.activeScene?.codeContent ? 'default' : 'primary'"
-                :secondary="Boolean(s.activeScene?.codeContent)"
-                :loading="s.busyAction === 'scene_code' || s.busyAction === 'gen_sample'"
-                :disabled="!s.activeScene || s.busy"
-                @click="s.runRegenerateSceneCode(false)"
-              >
-                {{
-                  s.activeScene?.codeContent
-                    ? '重新生成本段'
-                    : (s.activeScene?.sceneOrder === 1 ? '生成第 1 段样片' : '生成本段预览')
-                }}
-              </n-button>
+              <n-button size="small" secondary @click="s.previewingHistoryIndex = null">回到当前版</n-button>
             </div>
           </div>
         </div>
@@ -549,6 +516,7 @@
 
 <script setup>
 import { NButton } from 'naive-ui';
+import VideoStoryboardStage from './VideoStoryboardStage.vue';
 
 defineProps({
   s: { type: Object, required: true },

@@ -112,13 +112,31 @@ def _detect_palette_from_text(clean_text: str) -> dict[str, Any]:
 
     if any(k in lower for k in ("胶囊", "黑条", "pill")):
         base["subtitleStyle"] = "pill"
+    elif any(k in lower for k in ("宽幕", "暗幕", "cinema_bar", "netflix")):
+        base["subtitleStyle"] = "cinema_bar"
+    elif any(k in lower for k in ("卡拉ok", "逐词", "逐字扫亮", "karaoke")):
+        base["subtitleStyle"] = "karaoke_gold"
+    elif any(k in lower for k in ("爆款", "描边", "viral_pop", "hormozi")):
+        base["subtitleStyle"] = "viral_pop"
+    elif any(k in lower for k in ("荧光笔", "底纹", "marker_highlight")):
+        base["subtitleStyle"] = "marker_highlight"
+    elif any(k in lower for k in ("打字机", "等宽字幕", "editorial_mono")):
+        base["subtitleStyle"] = "editorial_mono"
     elif any(k in lower for k in ("无衬线字幕", "极简黑体", "clean_sans")):
         base["subtitleStyle"] = "clean_sans"
     else:
         base["subtitleStyle"] = "cinematic_serif"
 
-    if any(k in lower for k in ("网点", "暗角", "胶片", "微光", "光晕", "忧郁", "深夜", "氛围", "halftone", "vignette", "film", "cinema")):
-        base["atmosphere"] = {"enabled": True, "halftone": True, "vignette": True, "glow": True}
+    if any(k in lower for k in ("网点", "暗角", "胶片", "微光", "光晕", "忧郁", "深夜", "氛围", "颗粒", "扫描线", "纸纹", "水墨", "黑板", "赛博", "halftone", "vignette", "film", "cinema", "grain", "scanline")):
+        base["atmosphere"] = {
+            "enabled": True,
+            "halftone": any(k in lower for k in ("网点", "点阵", "报刊", "手账", "halftone")),
+            "vignette": True,
+            "glow": any(k in lower for k in ("微光", "光晕", "深夜", "赛博", "霓虹", "港风", "glow", "cinema")),
+            "filmGrain": any(k in lower for k in ("颗粒", "胶片", "黑板", "港风", "film", "grain")),
+            "scanlines": any(k in lower for k in ("扫描线", "赛博", "crt", "vhs", "scanline")),
+            "paperFiber": any(k in lower for k in ("宣纸", "水墨", "纸纹", "报刊", "paper")),
+        }
 
     return base
 

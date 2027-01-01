@@ -271,7 +271,7 @@ def test_video_internal_fastapi_routes():
 
     r_styles = tc.get("/internal/video/styles/builtins", headers=AUTH_HEADERS)
     assert r_styles.status_code == 200
-    assert len(r_styles.json()["styles"]) == 7
+    assert len(r_styles.json()["styles"]) == 14
 
     r_bgm = tc.get("/internal/video/bgm/catalog", headers=AUTH_HEADERS)
     assert r_bgm.status_code == 200
@@ -723,7 +723,7 @@ def test_auto_content_track_and_seven_html_design_token_styles():
     from app.video.styles import BUILTIN_STYLES, compile_style_spec, recommend_builtin_style_slug
     from app.video.workflows.storyboard_graph import run_concepts_pipeline
 
-    assert len(BUILTIN_STYLES) == 7
+    assert len(BUILTIN_STYLES) == 14
     for st in BUILTIN_STYLES:
         assert "lib.draw" not in st["compiledStyleMarkdown"]
         assert "var(--" in st["compiledStyleMarkdown"]
@@ -733,6 +733,9 @@ def test_auto_content_track_and_seven_html_design_token_styles():
     assert recommend_builtin_style_slug("Apple 芯片设计哲学") == "ordo-apple-light"
     assert recommend_builtin_style_slug("Redis 集群架构解析") == "ordo-data-brief"
     assert recommend_builtin_style_slug("费曼学习法效率笔记") == "ordo-fresh-studio"
+    assert recommend_builtin_style_slug("深夜晚安情感共鸣独白") == "ordo-midnight-poem"
+    assert recommend_builtin_style_slug("水墨国风庄子哲思") == "ordo-ink-wash"
+    assert recommend_builtin_style_slug("黑板微积分公式推导") == "ordo-chalk-board"
 
     concepts = run_concepts_pipeline(
         topic="普通人如何用 AI 提升写作效率",
@@ -2216,8 +2219,8 @@ def test_shot_recipes_catalog_prompt_injection_and_all_10_deterministic_template
     )
     from app.video.workflows.storyboard_graph import run_concepts_pipeline, run_storyboard_pipeline
 
-    assert len(SHOT_RECIPES) == 10
-    assert len(CONCRETE_VISUAL_MODES) == 10
+    assert len(SHOT_RECIPES) == 15
+    assert len(CONCRETE_VISUAL_MODES) == 15
     assert all(len(rid) <= 32 for rid in CONCRETE_VISUAL_MODES)
 
     catalog = build_concept_recipe_catalog()

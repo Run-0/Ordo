@@ -22,6 +22,7 @@
       </div>
 
       <div class="vp-topbar-group vp-topbar-right">
+        <ModelSelector id="video-model-selector" :wb="wb" />
         <n-button
           id="video-settings-drawer-btn"
           size="small"
@@ -67,7 +68,7 @@
       </div>
     </header>
 
-    <div v-if="s.errorMsg" id="video-error" class="vp-error-bar" role="alert">
+    <div v-if="s.errorMsg && !s.styleModalOpen && !s.settingsDrawerOpen" id="video-error" class="vp-error-bar" role="alert">
       <div class="vp-error-main">
         <span class="vp-error-text">{{ s.errorMsg }}</span>
         <div v-if="s.errorRecoveryActions.length" class="vp-recovery-actions">
@@ -137,7 +138,7 @@
     <!-- 已有项目：轻量 4 步导演条 + 动态工作台 -->
     <template v-else>
       <div class="vp-stepper-wrap">
-        <nav class="vp-stepper" aria-label="制作流程">
+        <nav v-ios-slide:pill class="vp-stepper" aria-label="制作流程">
           <button
             type="button"
             class="vp-step-item"
@@ -327,7 +328,10 @@ import VideoConceptsView from '../components/video/VideoConceptsView.vue';
 import VideoStagePane from '../components/video/VideoStagePane.vue';
 import VideoInspectorPane from '../components/video/VideoInspectorPane.vue';
 import VideoModals from '../components/video/VideoModals.vue';
+import ModelSelector from '../components/ModelSelector.vue';
 import '../components/video/video-studio.css';
+import '../components/video/video-studio-v2.css';
+import '../components/video/video-style-studio.css';
 
 const props = defineProps({
   wb: { type: Object, required: true },

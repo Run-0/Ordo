@@ -627,24 +627,12 @@ async function deleteTopic(item) {
   gap: 8px;
   flex-wrap: nowrap;
   flex-shrink: 0;
+  max-width: 100%;
+  min-width: 0;
 }
-
-.plan-unused-toggle {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 12.5px;
-  color: var(--text-secondary);
-  cursor: pointer;
-  user-select: none;
-  white-space: nowrap;
-  padding-right: 4px;
-}
-
+.plan-unused-toggle { display: inline-flex; align-items: center; gap: 6px; font-size: 12.5px; color: var(--text-secondary); cursor: pointer; user-select: none; white-space: nowrap; padding-right: 4px; }
 @media (max-width: 720px) {
-  .ai-suggest-controls {
-    flex-wrap: wrap;
-  }
+  .ai-suggest-controls { flex-wrap: wrap; flex-shrink: 1; width: 100%; }
 }
 
 .ios-checkbox {

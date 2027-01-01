@@ -3,6 +3,8 @@
     v-show="wb.settingsOpen.value"
     id="settings-modal"
     class="settings-page"
+    role="dialog"
+    aria-modal="true"
     aria-labelledby="settings-modal-title"
   >
     <div class="settings-page-header">

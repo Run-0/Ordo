@@ -1,7 +1,7 @@
 <template>
   <aside class="vp-pane vp-inspector-pane ios-card">
     <div class="vp-pane-head">
-      <div class="vp-seg-tabs" role="tablist" aria-label="右侧工作模式">
+      <div v-ios-slide class="vp-seg-tabs" role="tablist" aria-label="右侧工作模式">
         <button
           type="button"
           role="tab"
@@ -255,7 +255,7 @@
             class="vp-tweak-hint"
             style="font-size:11.5px;line-height:1.45;padding:4px 2px;"
           >
-            提示：首段建议在右上角「设置」中开启一次「看图审片模型」精修细节，后续段落会自动继承首段锚点，最省额度。
+            提示：首段出片后可点左侧「AI 看图精修」按需选用看图模型精修细节，后续段落会自动继承首段锚点，最省额度。
           </div>
 
           <div class="vp-scene-edit-actions">
@@ -333,6 +333,7 @@
           size="small"
           :options="s.segmentVisualModeOptions"
           :disabled="s.busy"
+          :menu-props="{ onWheel: containDropdownWheel }"
         />
       </div>
 
@@ -394,4 +395,21 @@ import VideoDirectTweakTab from './VideoDirectTweakTab.vue';
 defineProps({
   s: { type: Object, required: true },
 });
+
+function containDropdownWheel(event) {
+  event.stopPropagation();
+  const menu = event.currentTarget;
+  const scroller = menu?.querySelector?.('.n-scrollbar-container, .v-vl') || menu;
+  if (!scroller) return;
+  const maxScroll = scroller.scrollHeight - scroller.clientHeight;
+  if (maxScroll <= 1) {
+    event.preventDefault();
+    return;
+  }
+  const atTop = scroller.scrollTop <= 0 && event.deltaY < 0;
+  const atBottom = scroller.scrollTop >= maxScroll - 1 && event.deltaY > 0;
+  if (atTop || atBottom) {
+    event.preventDefault();
+  }
+}
 </script>

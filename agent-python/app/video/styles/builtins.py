@@ -2,7 +2,9 @@ from __future__ import annotations
 
 from typing import Any
 
-BUILTIN_STYLES: tuple[dict[str, Any], ...] = (
+from app.video.styles.builtins_cinema_pack import CINEMA_PACK_STYLES
+
+CORE_BUILTIN_STYLES: tuple[dict[str, Any], ...] = (
     {
         "slug": "ordo-swiss-cinema",
         "name": "深空金融终端",
@@ -29,6 +31,7 @@ BUILTIN_STYLES: tuple[dict[str, Any], ...] = (
 ## 5. 反廉价与反空心卡片禁令
 - 严禁画 3–4 个并排空心文字卡片框敷衍画面；禁止纯黑 `#000000` 死底、禁止彩虹渐变、禁止重写 `:root` 变量。""",
         "meta": {
+            "category": "tech",
             "bgStops": ["#0B1221", "#162238", "#090E1A"],
             "surface": "rgba(24, 35, 56, 0.88)",
             "surfaceBorder": "rgba(148, 163, 184, 0.22)",
@@ -70,6 +73,7 @@ BUILTIN_STYLES: tuple[dict[str, Any], ...] = (
 ## 5. 反廉价与反空心卡片禁令
 - 严禁并排空心文字盒子、禁止刺眼纯白 `#FFFFFF` 死底、禁止霓虹发光、禁止重写 `:root` 变量。""",
         "meta": {
+            "category": "paper",
             "bgStops": ["#FBF8F1", "#F4EDE0", "#EFE6D5"],
             "surface": "rgba(255, 253, 248, 0.94)",
             "surfaceBorder": "rgba(28, 25, 23, 0.14)",
@@ -111,6 +115,7 @@ BUILTIN_STYLES: tuple[dict[str, Any], ...] = (
 ## 5. 反廉价与反空心卡片禁令
 - 严禁 3–4 个并排空心文字卡片替代真正的动态机制演示；禁止纯黑 `#000000` 死底、禁止重写 `:root` 变量。""",
         "meta": {
+            "category": "tech",
             "bgStops": ["#111318", "#181C24", "#0E1015"],
             "surface": "rgba(25, 30, 41, 0.90)",
             "surfaceBorder": "rgba(16, 185, 129, 0.28)",
@@ -152,6 +157,7 @@ BUILTIN_STYLES: tuple[dict[str, Any], ...] = (
 ## 5. 反廉价与反空心卡片禁令
 - 严禁空心文字方框堆砌、禁止粗黑边框与杂乱多色、禁止重写 `:root` 变量。""",
         "meta": {
+            "category": "tech",
             "bgStops": ["#F5F5F7", "#FFFFFF", "#ECEEF2"],
             "surface": "rgba(255, 255, 255, 0.96)",
             "surfaceBorder": "rgba(29, 29, 31, 0.10)",
@@ -193,6 +199,7 @@ BUILTIN_STYLES: tuple[dict[str, Any], ...] = (
 ## 5. 反廉价与反空心卡片禁令
 - 严禁圆滚滚网页卡片与空心多列仪表盘、禁止发光阴影、禁止重写 `:root` 变量。""",
         "meta": {
+            "category": "creative",
             "bgStops": ["#141416", "#1D1D21", "#0E0E10"],
             "surface": "rgba(32, 32, 37, 0.92)",
             "surfaceBorder": "rgba(245, 242, 235, 0.18)",
@@ -234,6 +241,7 @@ BUILTIN_STYLES: tuple[dict[str, Any], ...] = (
 ## 5. 反廉价与反空心卡片禁令
 - 严禁 SaaS 风格空心卡片网格、禁止荧光霓虹色、禁止重写 `:root` 变量。""",
         "meta": {
+            "category": "cinema",
             "bgStops": ["#1A1614", "#26201C", "#13100E"],
             "surface": "rgba(41, 34, 29, 0.88)",
             "surfaceBorder": "rgba(217, 155, 82, 0.24)",
@@ -247,6 +255,15 @@ BUILTIN_STYLES: tuple[dict[str, Any], ...] = (
             "defaultBgmId": "warm-study-96",
             "defaultBpm": 96,
             "motionStyle": "film_drift",
+            "atmosphere": {
+                "enabled": True,
+                "vignette": True,
+                "filmGrain": True,
+                "glow": False,
+                "halftone": False,
+                "vignetteOpacity": 0.48,
+                "grainOpacity": 0.13,
+            },
         },
     },
     {
@@ -275,6 +292,7 @@ BUILTIN_STYLES: tuple[dict[str, Any], ...] = (
 ## 5. 反廉价与反空心卡片禁令
 - 严禁空心多列文字卡片、禁止暗黑厚重块、禁止浅底写白字、禁止重写 `:root` 变量。""",
         "meta": {
+            "category": "creative",
             "bgStops": ["#F2F7F5", "#E7F1ED", "#DCEAE4"],
             "surface": "rgba(255, 255, 255, 0.94)",
             "surfaceBorder": "rgba(19, 42, 36, 0.12)",
@@ -292,6 +310,7 @@ BUILTIN_STYLES: tuple[dict[str, Any], ...] = (
     },
 )
 
+BUILTIN_STYLES: tuple[dict[str, Any], ...] = (*CORE_BUILTIN_STYLES, *CINEMA_PACK_STYLES)
 BUILTIN_STYLES_BY_SLUG: dict[str, dict[str, Any]] = {s["slug"]: s for s in BUILTIN_STYLES}
 
 
@@ -303,13 +322,27 @@ def get_builtin_style(slug: str | None) -> dict[str, Any]:
 def recommend_builtin_style_slug(topic: str, hint: str = "") -> str:
     """Heuristically picks the best-fitting built-in visual theme slug for a topic."""
     blob = f"{topic or ''} {hint or ''}".lower()
+    if any(k in blob for k in ("深夜", "晚安", "忧郁", "孤独", "治愈", "情感", "相遇", "陪伴", "独白", "失眠", "共鸣")):
+        return "ordo-midnight-poem"
+    if any(k in blob for k in ("王家卫", "港风", "爱情", "遗憾", "都市", "霓虹", "怀旧", "电影感", "和好")):
+        return "ordo-wong-cinema"
+    if any(k in blob for k in ("水墨", "国风", "古风", "诗词", "国学", "禅", "东方", "道家", "庄子", "书法")):
+        return "ordo-ink-wash"
+    if any(k in blob for k in ("数学", "微积分", "线性代数", "几何", "物理", "定理", "推导", "公式", "黑板", "课堂")):
+        return "ordo-chalk-board"
+    if any(k in blob for k in ("赛博", "黑客", "未来", "科幻", "游戏", "显卡", "算力", "agent", "ai工具")):
+        return "ordo-cyber-neon"
+    if any(k in blob for k in ("报纸", "调查", "档案", "内幕", "丑闻", "商业史", "崩盘", "危机")):
+        return "ordo-vintage-press"
+    if any(k in blob for k in ("手账", "小红书", "日常", "清单", "护肤", "旅行", "穿搭", "生活", "温馨")):
+        return "ordo-cream-journal"
     if any(k in blob for k in ("iphone", "苹果", "apple", "评测", "数码", "手机", "产品", "设计", "体验", "极简", "saas", "app")):
         return "ordo-apple-light"
     if any(k in blob for k in ("redis", "架构", "算法", "源码", "协议", "数据库", "芯片", "模型原理", "代码", "api", "并发", "tcp", "gpu", "llm")):
         return "ordo-data-brief"
     if any(k in blob for k in ("历史", "故事", "人物", "传记", "十年", "兴衰", "泡沫", "案例", "纪录", "年代", "复盘")):
         return "ordo-warm-film"
-    if any(k in blob for k in ("学习", "效率", "习惯", "笔记", "费曼", "健康", "睡眠", "职场", "自律", "方法论", "清单", "干货")):
+    if any(k in blob for k in ("学习", "效率", "习惯", "笔记", "费曼", "健康", "睡眠", "职场", "自律", "方法论", "干货")):
         return "ordo-fresh-studio"
     if any(k in blob for k in ("反常识", "真相", "谎言", "颠覆", "为什么", "误区", "暴论", "本质", "陷阱")):
         return "ordo-editorial-poster"

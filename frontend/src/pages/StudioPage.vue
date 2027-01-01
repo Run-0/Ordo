@@ -79,16 +79,20 @@
         <div v-show="wb.studioTab.value === 'write'" id="studio-tab-write" class="studio-write-grid" :class="{ 'has-aside': hasCitationAside && !asideCollapsed }">
           <form id="editor-form" class="editor-canvas" :class="{ 'is-streaming': isStreamingDraft }" @submit.prevent="saveManualDraft">
             <label class="sr-only" for="editor-title">内容标题</label>
-            <input
+            <textarea
               id="editor-title"
+              ref="editorTitleRef"
               v-model="wb.editorTitle.value"
               name="title"
               class="editor-title-input"
+              rows="1"
               required
               maxlength="200"
               :placeholder="wb.l('输入文章标题', 'Enter article title')"
               :readonly="isPublished || isStreamingDraft"
               :disabled="wb.busy.value"
+              @keydown.enter.prevent="saveManualDraft"
+              @input="syncEditorTitleHeight"
             />
 
             <div v-if="!isPublished" id="studio-bound-sources-bar" class="studio-bound-sources-bar">
@@ -583,7 +587,16 @@ const props = defineProps({
   wb: { type: Object, required: true },
 });
 
+const editorTitleRef = ref(null);
 const editorBodyRef = ref(null);
+function syncEditorTitleHeight() {
+  if (/[\r\n]/.test(props.wb.editorTitle.value || '')) props.wb.editorTitle.value = props.wb.editorTitle.value.replace(/[\r\n]+/g, ' ');
+  const el = editorTitleRef.value;
+  if (!el) return;
+  el.style.height = 'auto';
+  el.style.height = `${el.scrollHeight}px`;
+}
+watch(() => [props.wb.editorTitle.value, props.wb.page.value], () => { void nextTick(syncEditorTitleHeight); }, { immediate: true });
 const refineInputRef = ref(null);
 const boundSourcesSelectRef = ref(null);
 const updatingSources = ref(false);
@@ -1492,93 +1505,20 @@ function submitApprove() {
   font-size: 13.5px;
 }
 
-.review-summary-bar.is-passed {
-  background: var(--ok-bg);
-  color: var(--ok-text);
-}
-
-.review-summary-bar.is-blocked {
-  background: var(--err-bg);
-  color: var(--err-text);
-}
-
-.review-summary-main {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
-}
-
-.review-status-dot {
-  width: 8px;
-  height: 8px;
-  border-radius: 999px;
-  background: currentColor;
-  flex-shrink: 0;
-}
-
-.review-summary-meta {
-  font-size: 12.5px;
-  opacity: 0.78;
-}
-
-.review-detail-list {
-  list-style: none;
-  margin: 0;
-  padding: 8px 12px;
-  border-radius: 10px;
-  background: var(--bg-inset);
-  border: 1px solid var(--border-subtle);
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
-.review-detail-list.is-blocker-list {
-  background: var(--err-bg);
-  border-color: var(--err-border);
-}
-
-.review-detail-row {
-  display: flex;
-  align-items: flex-start;
-  gap: 8px;
-  font-size: 13px;
-  line-height: 1.55;
-  color: var(--text-secondary);
-}
-
-.review-detail-row.blocker {
-  color: var(--err-text);
-  font-weight: 500;
-}
-
-.review-detail-dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 999px;
-  margin-top: 7px;
-  flex-shrink: 0;
-  background: var(--text-muted);
-}
-
-.review-detail-row.pass .review-detail-dot {
-  background: var(--ok-border);
-}
-
-.review-detail-row.warning .review-detail-dot {
-  background: var(--warn-border);
-}
-
-.review-detail-row.blocker .review-detail-dot {
-  background: var(--err-border);
-}
-
-.review-footnote {
-  margin: 0;
-  font-size: 12px;
-  color: var(--text-muted);
-}
+.review-summary-bar.is-passed { background: var(--ok-bg); color: var(--ok-text); }
+.review-summary-bar.is-blocked { background: var(--err-bg); color: var(--err-text); }
+.review-summary-main { display: inline-flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.review-status-dot { width: 8px; height: 8px; border-radius: 999px; background: currentColor; flex-shrink: 0; }
+.review-summary-meta { font-size: 12.5px; opacity: 0.78; }
+.review-detail-list { list-style: none; margin: 0; padding: 8px 12px; border-radius: 10px; background: var(--bg-inset); border: 1px solid var(--border-subtle); display: flex; flex-direction: column; gap: 6px; }
+.review-detail-list.is-blocker-list { background: var(--err-bg); border-color: var(--err-border); }
+.review-detail-row { display: flex; align-items: flex-start; gap: 8px; font-size: 13px; line-height: 1.55; color: var(--text-secondary); }
+.review-detail-row.blocker { color: var(--err-text); font-weight: 500; }
+.review-detail-dot { width: 6px; height: 6px; border-radius: 999px; margin-top: 7px; flex-shrink: 0; background: var(--text-muted); }
+.review-detail-row.pass .review-detail-dot { background: var(--ok-border); }
+.review-detail-row.warning .review-detail-dot { background: var(--warn-border); }
+.review-detail-row.blocker .review-detail-dot { background: var(--err-border); }
+.review-footnote { margin: 0; font-size: 12px; color: var(--text-muted); }
 
 .studio-bound-sources-bar {
   display: flex;

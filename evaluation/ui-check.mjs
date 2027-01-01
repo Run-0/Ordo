@@ -450,7 +450,8 @@ function buildBrowserScript({ emailA, emailB, mockLlmBaseUrl }) {
       await go('video');
       await waitFor(
         () => Boolean($('#video-topic-input'))
-          && Boolean($('#video-visual-mode-chips'))
+          && Boolean($('#video-style-grid'))
+          && Boolean($('#video-subtitle-style-picker'))
           && Boolean($('#video-duration-chips'))
           && Boolean($('#video-audio-mode-picker'))
           && Boolean($('#video-start-create-btn')),

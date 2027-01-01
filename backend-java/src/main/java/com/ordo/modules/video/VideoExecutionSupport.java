@@ -55,17 +55,10 @@ public class VideoExecutionSupport {
     static final Set<String> VALID_WORLD_PRESETS = Set.of("nocturne", "fable");
     static final Set<String> VALID_CONTENT_TRACKS = Set.of("auto", "business_data", "tech_architecture", "thinking_cards");
     static final Set<String> VALID_VISUAL_MODES = Set.of(
-            "auto",
-            "simulation_stage",
-            "architecture_flow",
-            "geometry_proof",
-            "editorial_infographic",
-            "split_comparison",
-            "timeline_journey",
-            "whiteboard_sketch",
-            "kinetic_typo",
-            "code_terminal",
-            "ui_mockup"
+            "auto", "simulation_stage", "architecture_flow", "geometry_proof", "anatomy_exploded",
+            "editorial_infographic", "split_comparison", "timeline_journey", "mindmap_canvas",
+            "whiteboard_sketch", "kinetic_typo", "quote_spotlight",
+            "poetic_atmosphere", "comic_storyboard", "code_terminal", "ui_mockup"
     );
     static final Set<String> VALID_SCENE_STATUSES = Set.of(
             "DRAFT", "TIMING_READY", "CODE_READY", "QC_WARN", "QC_FAILED", "RENDERED"

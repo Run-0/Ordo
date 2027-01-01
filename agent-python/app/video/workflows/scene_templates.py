@@ -4,6 +4,7 @@ import json
 import re
 from typing import Any
 
+from app.video.workflows.scene_templates_cinema import CINEMA_EXTENDED_MODES, render_cinema_recipe_template
 from app.video.workflows.shot_recipes import CONCRETE_VISUAL_MODES
 
 
@@ -150,22 +151,11 @@ def generate_deterministic_cinema_16x9_code(
         [{"startSec": c["startSec"], "endSec": c["endSec"], "text": c["full_text"]} for c in cues]
     )
 
-    if vmode in (
-        "architecture_flow",
-        "geometry_proof",
-        "split_comparison",
-        "timeline_journey",
-        "code_terminal",
-        "ui_mockup",
-    ):
-        return _render_extended_recipe_template(
-            vmode=vmode,
-            cues=cues,
-            title=title,
-            visual_intent=visual_intent,
-            dur=dur,
-            subs_json=subs_json,
-        )
+    if vmode in CINEMA_EXTENDED_MODES:
+        return render_cinema_recipe_template(vmode=vmode, cues=cues, title=title, visual_intent=visual_intent, dur=dur, subs_json=subs_json)
+
+    if vmode in ("architecture_flow", "geometry_proof", "split_comparison", "timeline_journey", "code_terminal", "ui_mockup"):
+        return _render_extended_recipe_template(vmode=vmode, cues=cues, title=title, visual_intent=visual_intent, dur=dur, subs_json=subs_json)
 
     if vmode == "simulation_stage":
         cue_blocks = []

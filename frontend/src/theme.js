@@ -310,10 +310,18 @@ export function buildThemeOverrides({ dark = false, accent = 'coral', liquidGlas
       tabTextColorSegment: dark ? '#a1a1a6' : '#6e6e73',
     },
     Dialog: {
-      borderRadius: '18px',
+      borderRadius: '22px',
+    },
+    Modal: {
+      borderRadius: '22px',
+      boxShadow: dark ? '0 26px 64px rgba(0, 0, 0, 0.62)' : '0 24px 60px rgba(15, 23, 42, 0.18)',
+    },
+    Dropdown: {
+      borderRadius: '13px',
+      boxShadow: dark ? '0 20px 50px rgba(0, 0, 0, 0.58)' : '0 16px 42px rgba(15, 23, 42, 0.14)',
     },
     Popover: {
-      borderRadius: '12px',
+      borderRadius: '14px',
       boxShadow: dark ? '0 18px 46px rgba(0, 0, 0, 0.62)' : '0 14px 36px rgba(15, 23, 42, 0.14)',
     },
     Tooltip: {

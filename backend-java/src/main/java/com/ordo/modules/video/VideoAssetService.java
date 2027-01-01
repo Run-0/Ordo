@@ -176,17 +176,34 @@ public class VideoAssetService {
     @SuppressWarnings("unchecked")
     public Map<String, Object> importStyle(long userId, Map<String, Object> body) {
         if (body == null) throw ApiException.badRequest("请提供风格名称与风格描述。");
-        String rawInput = stringVal(body.get("rawInput")).trim();
-        if (rawInput.isEmpty()) throw ApiException.badRequest("请粘贴风格规范文档或输入风格描述。");
-        if (rawInput.length() > 12000) throw ApiException.badRequest("风格描述不能超过 12000 字。");
         String name = stringVal(body.get("name")).trim();
         if (name.isEmpty()) name = "自定义风格";
         if (name.length() > 40) name = name.substring(0, 40);
 
+        boolean wantLlm = body.get("useLlm") == null || Boolean.TRUE.equals(body.get("useLlm"));
+        if (!wantLlm && body.get("meta") instanceof Map<?, ?> visualMetaRaw) {
+            Map<String, Object> cleanMeta = VideoStyleVisualBuilder.sanitizeVisualMeta(visualMetaRaw);
+            String customMd = stringVal(body.get("compiledStyleMarkdown")).trim();
+            if (customMd.length() > 8000) throw ApiException.badRequest("编译后风格规范过长。");
+            String finalMd = customMd.isEmpty()
+                    ? VideoStyleVisualBuilder.buildDeterministicMarkdown(name, cleanMeta)
+                    : customMd;
+            String id = "style_" + UUID.randomUUID().toString().replace("-", "").substring(0, 12);
+            String slug = "custom-" + id.substring(6);
+            String rawDesc = stringVal(body.get("rawInput")).trim();
+            repository.insertStyle(id, userId, slug, name, "可视化自定义风格", "visual_builder", rawDesc, finalMd, List.of(), cleanMeta);
+            Map<String, Object> saved = repository.findStyleAccessible(userId, id)
+                    .orElseThrow(() -> new ApiException(HttpStatus.INTERNAL_SERVER_ERROR, "风格保存失败。"));
+            return Map.of("ok", true, "style", support.signStyleUrls(saved), "adaptNotes", List.of());
+        }
+
+        String rawInput = stringVal(body.get("rawInput")).trim();
+        if (rawInput.isEmpty()) throw ApiException.badRequest("请粘贴风格规范文档或输入风格描述。");
+        if (rawInput.length() > 12000) throw ApiException.badRequest("风格描述不能超过 12000 字。");
+
         Map<String, Object> payload = new LinkedHashMap<>();
         payload.put("name", name);
         payload.put("rawInput", rawInput);
-        boolean wantLlm = body.get("useLlm") == null || Boolean.TRUE.equals(body.get("useLlm"));
         boolean hasActiveKey = false;
         ConnectionService connectionService = support.getConnectionService();
         if (wantLlm && connectionService != null) {
@@ -225,13 +242,22 @@ public class VideoAssetService {
             throw ApiException.badRequest("内置系统风格不可直接修改，请复制或导入新风格。");
         }
         String name = stringVal(body.get("name")).isBlank() ? stringVal(existing.get("name")) : stringVal(body.get("name")).trim();
-        String md = stringVal(body.get("compiledStyleMarkdown")).isBlank()
-                ? stringVal(existing.get("compiledStyleMarkdown"))
-                : stringVal(body.get("compiledStyleMarkdown"));
+        if (name.length() > 40) name = name.substring(0, 40);
+        Map<String, Object> meta;
+        if (body.get("meta") instanceof Map<?, ?> rawMeta) {
+            meta = VideoStyleVisualBuilder.sanitizeVisualMeta(rawMeta);
+        } else {
+            meta = (Map<String, Object>) existing.getOrDefault("meta", Map.of());
+        }
+        String md;
+        if (Boolean.TRUE.equals(body.get("regenerateMarkdown")) && body.get("meta") instanceof Map<?, ?>) {
+            md = VideoStyleVisualBuilder.buildDeterministicMarkdown(name, meta);
+        } else {
+            md = stringVal(body.get("compiledStyleMarkdown")).isBlank()
+                    ? stringVal(existing.get("compiledStyleMarkdown"))
+                    : stringVal(body.get("compiledStyleMarkdown"));
+        }
         if (md.length() > 8000) throw ApiException.badRequest("编译后风格规范过长。");
-        Map<String, Object> meta = body.get("meta") instanceof Map<?, ?> m
-                ? (Map<String, Object>) m
-                : (Map<String, Object>) existing.getOrDefault("meta", Map.of());
 
         int updated = repository.updateUserStyle(userId, styleId, name, md, meta);
         if (updated == 0) throw ApiException.notFound("风格不存在或无权修改。");
