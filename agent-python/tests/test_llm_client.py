@@ -1043,3 +1043,79 @@ async def test_response_size_cap_aborts_oversized_body_and_sse_stream(monkeypatc
     with pytest.raises(LlmError) as exc2:
         await c2.chat_stream([{"role": "user", "content": "hi"}])
     assert "超过安全上限" in exc2.value.message
+
+
+@pytest.mark.asyncio
+async def test_cross_provider_fixed_temperature_filter_and_clamping():
+    seen: list[dict] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(json.loads(request.content.decode("utf-8")))
+        return httpx.Response(
+            200,
+            json={
+                "choices": [{"finish_reason": "stop", "message": {"content": "ok"}}],
+                "usage": {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15},
+            },
+        )
+
+    for model_name in ("kimi-k3.1-pro", "kimi-k2.5", "moonshotai/kimi-k2.5", "gpt-5", "deepseek-r1"):
+        client = AsyncLlmClient(
+            LlmConfig(
+                provider_id="Qwen",
+                provider_name="Bailian",
+                base_url="https://dashscope.aliyuncs.com/compatible-mode/v1",
+                model=model_name,
+                api_key="sk-test",
+                check_balance=False,
+            ),
+            transport=httpx.MockTransport(handler),
+        )
+        await client.chat([{"role": "user", "content": "plan"}], task_label="video_concepts", temperature=0.9)
+        assert "temperature" not in seen[-1], f"{model_name} must omit temperature"
+
+    # Standard models clamp temperature to cross-provider safe range [0.01, 1.0]
+    std_client = AsyncLlmClient(
+        LlmConfig(
+            provider_id="Zhipu",
+            provider_name="Zhipu",
+            base_url="https://open.bigmodel.cn/api/paas/v4",
+            model="glm-4-plus",
+            api_key="sk-test",
+            check_balance=False,
+        ),
+        transport=httpx.MockTransport(handler),
+    )
+    await std_client.chat([{"role": "user", "content": "a"}], temperature=0.0)
+    assert seen[-1]["temperature"] == 0.01
+    await std_client.chat([{"role": "user", "content": "b"}], temperature=1.5)
+    assert seen[-1]["temperature"] == 1.0
+    await std_client.chat([{"role": "user", "content": "c"}], temperature=0.65)
+    assert seen[-1]["temperature"] == 0.65
+
+    # Responses protocol also omits temperature for kimi-k3 models
+    resp_seen: list[dict] = []
+
+    def resp_handler(request: httpx.Request) -> httpx.Response:
+        resp_seen.append(json.loads(request.content.decode("utf-8")))
+        sse = (
+            'event: response.output_text.delta\ndata: {"type":"response.output_text.delta","delta":"ok"}\n\n'
+            'event: response.completed\ndata: {"type":"response.completed","response":{"status":"completed",'
+            '"usage":{"input_tokens":10,"output_tokens":5}}}\n\n'
+        )
+        return httpx.Response(200, text=sse, headers={"content-type": "text/event-stream"})
+
+    kimi_resp_client = AsyncLlmClient(
+        LlmConfig(
+            provider_id="Custom",
+            provider_name="Relay",
+            base_url="https://relay.example.com/v1",
+            model="kimi-k3.1-pro",
+            api_key="sk-test",
+            check_balance=False,
+            api_protocol="openai_responses",
+        ),
+        transport=httpx.MockTransport(resp_handler),
+    )
+    await kimi_resp_client.chat([{"role": "user", "content": "plan"}], task_label="video_concepts", temperature=0.9)
+    assert "temperature" not in resp_seen[-1]

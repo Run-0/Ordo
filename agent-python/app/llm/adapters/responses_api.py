@@ -16,9 +16,9 @@ from app.llm.adapters.base import (
 from app.llm.dialects import (
     _CODEX_OR_GPT5_RE,
     _REASONER_RE,
-    _RESPONSES_NO_TEMP_RE,
     _apply_responses_thinking_mode,
     _extract_error_detail_from_bytes,
+    _resolve_safe_temperature,
 )
 from app.llm.types import (
     MAX_ERROR_RESPONSE_BYTES,
@@ -246,13 +246,14 @@ class ResponsesApiAdapter:
             model=effective_model,
             is_reasoner=is_reasoner,
         )
-        if (
-            temperature is not None
-            and not is_reasoner
-            and not thinking_enabled
-            and not _RESPONSES_NO_TEMP_RE.search(effective_model)
-        ):
-            payload["temperature"] = round(max(0.0, min(1.5, float(temperature))), 2)
+        safe_temp = _resolve_safe_temperature(
+            temperature,
+            model=effective_model,
+            is_reasoner=is_reasoner,
+            thinking_enabled=thinking_enabled,
+        )
+        if safe_temp is not None:
+            payload["temperature"] = safe_temp
 
         if (
             (effective_max_tokens is not None and payload.get("max_output_tokens") != effective_max_tokens)

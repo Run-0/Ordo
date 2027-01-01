@@ -16,10 +16,27 @@ _PURE_REASONING_MODEL_RE = re.compile(
     re.IGNORECASE,
 )
 _CODEX_OR_GPT5_RE = re.compile(r"(?:^|[-_.:/])(?:gpt-5|codex)(?:$|[-_.:/])", re.IGNORECASE)
-_RESPONSES_NO_TEMP_RE = re.compile(
-    r"(?:^|[-_.:/])(?:gpt-5|codex|o1|o3|o4|reasoner|r1|qwq|thinking)(?:$|[-_.:/])",
+_FIXED_TEMPERATURE_MODEL_RE = re.compile(
+    r"(?:^|[-_.:/])(?:gpt-5|codex|o1|o3|o4|reasoner|r1|qwq|thinking|kimi-k2\.5|kimi-k3)(?:$|[-_.:/])",
     re.IGNORECASE,
 )
+# Backward-compatible alias exported by app.llm.client
+_RESPONSES_NO_TEMP_RE = _FIXED_TEMPERATURE_MODEL_RE
+
+
+def _resolve_safe_temperature(
+    temperature: float | None,
+    *,
+    model: str,
+    is_reasoner: bool,
+    thinking_enabled: bool,
+) -> float | None:
+    """Returns a cross-provider safe temperature in [0.01, 1.0], or None when the model/mode forbids it."""
+    if temperature is None or is_reasoner or thinking_enabled:
+        return None
+    if _FIXED_TEMPERATURE_MODEL_RE.search(model or ""):
+        return None
+    return round(max(0.01, min(1.0, float(temperature))), 2)
 
 
 def _infer_thinking_dialect(base_url: str) -> str:

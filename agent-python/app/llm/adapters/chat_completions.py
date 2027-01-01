@@ -17,6 +17,7 @@ from app.llm.dialects import (
     _REASONER_RE,
     _apply_thinking_mode,
     _extract_error_detail_from_bytes,
+    _resolve_safe_temperature,
 )
 from app.llm.types import (
     MAX_ERROR_RESPONSE_BYTES,
@@ -80,8 +81,18 @@ class ChatCompletionsAdapter:
             is_reasoner=is_reasoner,
             base_url=clean_base_url,
         )
-        if not is_stream_caller and temperature is not None and not is_reasoner and not thinking_enabled:
-            payload["temperature"] = round(max(0.0, min(1.5, float(temperature))), 2)
+        safe_temp = (
+            None
+            if is_stream_caller
+            else _resolve_safe_temperature(
+                temperature,
+                model=effective_model,
+                is_reasoner=is_reasoner,
+                thinking_enabled=thinking_enabled,
+            )
+        )
+        if safe_temp is not None:
+            payload["temperature"] = safe_temp
 
         if (effective_max_tokens is not None and payload.get("max_tokens") != effective_max_tokens) or (
             payload["stream"] is not bool(is_stream_caller)
