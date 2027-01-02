@@ -329,8 +329,12 @@ import VideoStagePane from '../components/video/VideoStagePane.vue';
 import VideoInspectorPane from '../components/video/VideoInspectorPane.vue';
 import VideoModals from '../components/video/VideoModals.vue';
 import ModelSelector from '../components/ModelSelector.vue';
-import '../components/video/video-studio.css';
-import '../components/video/video-studio-v2.css';
+import '../components/video/video-shell.css';
+import '../components/video/video-stage.css';
+import '../components/video/video-inspector.css';
+import '../components/video/video-rich-select.css';
+import '../components/video/video-live-stage.css';
+import '../components/video/video-modals-drawer.css';
 import '../components/video/video-style-studio.css';
 import '../components/video/video-audio-preview.css';
 
