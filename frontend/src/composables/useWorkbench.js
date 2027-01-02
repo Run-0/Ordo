@@ -5,30 +5,12 @@ import {
   loadPrefs,
   applyFontSize,
   applyAppearanceToDocument,
-  formatNumber,
-  formatRate,
-  formatMoney,
-  formatDate,
-  safeUrl,
-  sortNewest,
-  arrayBufferToBase64,
   formatElapsed,
 } from './workbench/workbenchFormatters.js';
 import { useWorkbenchHttp } from './workbench/useWorkbenchHttp.js';
 import { useWorkbenchNavigation } from './workbench/useWorkbenchNavigation.js';
 import { useWorkbenchAiTasks } from './workbench/useWorkbenchAiTasks.js';
 import { useWorkbenchAuthAndBackup } from './workbench/useWorkbenchAuthAndBackup.js';
-
-export {
-  formatNumber,
-  formatRate,
-  formatMoney,
-  formatDate,
-  safeUrl,
-  sortNewest,
-  arrayBufferToBase64,
-  formatElapsed,
-};
 
 export function useWorkbench() {
   const state = ref(null);
@@ -212,8 +194,6 @@ export function useWorkbench() {
 
   aiTasks = useWorkbenchAiTasks({
     auth: http.auth,
-    authHeaders: http.authHeaders,
-    tryRefreshSession: http.tryRefreshSession,
     busy,
     request: http.request,
     showToast,

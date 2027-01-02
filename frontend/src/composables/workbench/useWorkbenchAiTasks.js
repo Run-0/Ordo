@@ -1,11 +1,10 @@
 import { reactive, ref, computed } from 'vue';
 import { AiConnectionStatus } from '../../utils/ai-connection.js';
+import { syncConnectionProviderModels } from '../useConnectionProviders.js';
 import { AI_TASK_PRESETS, formatMoney, resolveAiTaskPage } from './workbenchFormatters.js';
 
 export function useWorkbenchAiTasks({
   auth,
-  authHeaders,
-  tryRefreshSession,
   busy,
   request,
   showToast,
@@ -211,8 +210,7 @@ export function useWorkbenchAiTasks({
       }
     },
     {
-      getHeaders: authHeaders,
-      onUnauthorized: () => (auth.mode === 'multi_tenant' ? tryRefreshSession() : Promise.resolve(false)),
+      fetchStatus: () => request('/api/connection/status', { timeoutMs: 20000 }),
     },
   );
   connectionView.value = aiConnection.view();
@@ -371,10 +369,7 @@ export function useWorkbenchAiTasks({
 
   function syncProviderModels(providerId) {
     return runAction(null, async () => {
-      const res = await request('/api/connection/provider/sync', {
-        method: 'POST',
-        body: { providerId },
-      });
+      const res = await syncConnectionProviderModels(request, providerId);
       await loadConnectionStatus();
       const count = Array.isArray(res?.observedModelIds) ? res.observedModelIds.length : 0;
       showToast(count ? `已同步 ${count} 个可用模型` : '模型列表已刷新');

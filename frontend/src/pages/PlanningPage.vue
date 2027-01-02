@@ -138,7 +138,7 @@
               <strong>资料重叠（{{ ov.similarity }}%）：</strong>《{{ ov.sourceATitle }}》与《{{ ov.sourceBTitle }}》均包含相似片段「{{ ov.excerpt }}」
             </p>
             <p v-for="(av, i) in overlapReport.coveredAvoided" :key="'av-' + i" class="overlap-detail-line">
-              <strong>已写避重（{{ av.similarity }}%）：</strong>已优先避开与{{ statusLabel(av.status) }}「{{ av.title }}」重合的《{{ av.sourceTitle }}》片段「{{ av.excerpt }}」
+              <strong>已写避重（{{ av.similarity }}%）：</strong>已优先避开与{{ wb.statusLabel(av.status) }}「{{ av.title }}」重合的《{{ av.sourceTitle }}》片段「{{ av.excerpt }}」
             </p>
           </div>
         </div>
@@ -170,7 +170,7 @@
                 :bordered="false"
                 class="cand-duplicate-tag"
               >
-                疑似撞车：与{{ statusLabel(sim.status) }}「{{ sim.title }}」相似 {{ sim.similarity }}% · 已默认取消勾选
+                疑似撞车：与{{ wb.statusLabel(sim.status) }}「{{ sim.title }}」相似 {{ sim.similarity }}% · 已默认取消勾选
               </n-tag>
               <n-tag
                 v-for="ov in (cand.overlapInfo?.overlappingSources || [])"
@@ -326,8 +326,8 @@ import AppIcon from '../components/AppIcon.vue';
 import ModelSelector from '../components/ModelSelector.vue';
 import AiThinkingCard from '../components/AiThinkingCard.vue';
 import EvidenceBadge from '../components/EvidenceBadge.vue';
-import { STATUS_META } from '../theme.js';
-import { formatNumber, sortNewest } from '../composables/useWorkbench.js';
+import { formatNumber, sortNewest } from '../composables/workbench/workbenchFormatters.js';
+import { addPlannedItems, deleteWorkItem } from '../composables/usePlanningAndPlaybook.js';
 
 const props = defineProps({
   wb: { type: Object, required: true },
@@ -440,13 +440,8 @@ const themeTags = computed(() => {
   return Array.isArray(g.existingThemes) ? g.existingThemes.filter(Boolean) : [];
 });
 
-function statusLabel(status) {
-  return (STATUS_META[status] || STATUS_META.idea).label;
-}
-
-function statusType(status) {
-  return (STATUS_META[status] || STATUS_META.idea).type;
-}
+const STATUS_TAG_TYPES = { idea: 'default', draft: 'info', reviewed: 'warning', approved: 'success', published: 'success' };
+const statusType = status => STATUS_TAG_TYPES[status] || STATUS_TAG_TYPES.idea;
 
 function boundTitlesOf(cand) {
   const sources = props.wb.state.value?.sources || [];
@@ -473,9 +468,7 @@ function submitManualTopic() {
   const existing = new Set((props.wb.state.value?.items || []).map(i => i.id));
   props.wb.runAction(manualError, async () => {
     if (!title) throw new Error('请填写选题标题。');
-    await props.wb.writeState('/api/plan', 'POST', {
-      items: [{ title, angle, reason: '创作者手动添加的选题', sourceIds: manualSourceIds.value.slice(0, 10) }],
-    }, { editorRefresh: true });
+    await addPlannedItems(props.wb, [{ title, angle, reason: '创作者手动添加的选题', sourceIds: manualSourceIds.value.slice(0, 10) }], { editorRefresh: true });
     manualTitle.value = '';
     manualAngle.value = '';
     manualSourceIds.value = [];
@@ -550,7 +543,7 @@ function confirmAdopt() {
   if (!chosen.length) return;
   const existing = new Set((props.wb.state.value?.items || []).map(i => i.id));
   props.wb.runAction(adoptError, async () => {
-    await props.wb.writeState('/api/plan', 'POST', { items: chosen }, { editorRefresh: true });
+    await addPlannedItems(props.wb, chosen, { editorRefresh: true });
     candidates.value = [];
     overlapReport.value = null;
     overlapExpanded.value = false;
@@ -603,7 +596,7 @@ async function deleteTopic(item) {
   });
   if (!ok) return;
   props.wb.runAction(planError, async () => {
-    await props.wb.writeState(`/api/items/${encodeURIComponent(item.id)}`, 'DELETE', {}, { editorRefresh: true });
+    await deleteWorkItem(props.wb, item.id, { editorRefresh: true });
     if (props.wb.selectedId.value === item.id) {
       props.wb.selectedId.value = null;
       props.wb.syncEditorFromCurrent(true);

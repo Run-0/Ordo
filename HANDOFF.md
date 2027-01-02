@@ -1,24 +1,26 @@
 # Ordo v2 交接卡（HANDOFF）
 
-> 更新日期：2027-01-02 | 当前分支：`main`（全仓架构治理计划 `docs/remediation-plan.md` 进度：**Phase 3 / 6 已完成**；Phase 5 受保护门禁修改已获用户预先授权）
+> 更新日期：2027-01-02 | 当前分支：`main`（全仓架构治理计划 `docs/remediation-plan.md` 进度：**Phase 4 / 6 已完成**；Phase 5 受保护门禁修改已获用户预先授权）
 
 ## 当前状态
 1. **已完成 Phase 1（`8fef161`）**：修复 Docker `BACKEND_BASE_URL` 与 Python `enomem`/`enospc` 暗伤，清理桶 A 全部 10 项死代码/死 CSS/无用依赖。
-2. **已完成 Phase 2（`6dbebc5`）**：抽取统一 `AiUsageSupport.java`，将 4 个 Java 真痛点服务（`AiStreamingService`、`AiWorkflowService`、`VideoExecutionSupport`、`VideoPlanningService`）全部压至 `≤600` 行，收敛 `TtsController` 至 `TtsService`。
-3. **已完成 Phase 3（Python 视频路由拆分 + 兼容壳子与历史 Skia 命名清理）**：
-   - **拆分 `agent-python/app/video/router.py`**（708 行 → **444 行**）：将 11 个 Pydantic 请求模型与 `parse_llm_config` 拆入 `agent-python/app/video/schemas.py`（215 行）；将重复的媒体落盘与混音路径解析（`mux_project` / `preview_mux_project`）提取至 `agent-python/app/video/media_helpers.py`（122 行）。
-   - **退役 `VideoService.java` 兼容壳子**：将 6 个 Java 视频单元测试（`VideoAudioPhase2Test`、`VideoCameraRigTest`、`VideoDirectTweakAndQcTrendTest`、`VideoPilotPhase3Test`、`VideoServiceTest`、`VideoStudioPolishTest`）全部迁至真实拆分服务（`VideoAssetService`、`VideoPlanningService`、`VideoRenderOrchestrator`、`VideoExecutionSupport`），0 用例删减、0 断言削弱，确认全仓 0 引用后删除 `VideoService.java`。
-   - **清理历史“Skia / Canvas 2D”命名债**：将 `SkiaRenderClient` 规范重命名为 `HtmlRenderClient`（覆盖 `renderer_client.py`、`router.py`、`scene_code_graph.py`、`scene_vlm_audit.py`、`test_video_engine.py`），`level1_skia_qc` → `level1_render_qc`，同步清理 Java/Python 用户可见进度文案与模块注释中的旧 Skia / Canvas 2D 表述（未触碰已执行的 `V3` Flyway 迁移脚本）。
-   - **清理 `agent-python/app/rag/evidence_gate.py`**：移除 2 个未用内部导入及 7 个外部 0 引用的冗余 `__all__` 导出。
-4. **健康指标变化**：全仓 >600 行超大文件数由 **16 个降至 15 个**（仅剩前端 `SettingsEmbeddingPane.vue` 与 `DiagnosePage.vue` 2 个计划内真痛点待 Phase 4 拆分）。
-5. **授权与计划生命周期**：每阶段验证通过后自动本地 `git commit`（严禁自动 `git push`）；`docs/remediation-plan.md` 将于 Phase 6 收官归档删除。
+2. **已完成 Phase 2（`6dbebc5`）**：抽取统一 `AiUsageSupport.java`，4 个 Java 真痛点服务全部压至 `≤600` 行，收敛 `TtsController` 至 `TtsService`。
+3. **已完成 Phase 3（`9a3ce17`）**：拆分 `agent-python/app/video/router.py`（708 行 → 444 行），迁完 6 个单测并删除 `VideoService.java`，重命名 `SkiaRenderClient` → `HtmlRenderClient` 并清理旧 Skia/Canvas 2D 文案，修剪 `evidence_gate.py` 冗余导出。
+4. **已完成 Phase 4（前端真痛点拆分 + 重复 API/样式/目录收口 + 兼容重导出迁移）**：
+   - **拆分 `SettingsEmbeddingPane.vue`**（783 行 → **341 行**）：抽离 `composables/useEmbeddingSettings.js`（501 行），集中管理 5 个 `/api/connection/embedding/*` 调用、2s 轮询与脏状态校验。
+   - **拆分 `DiagnosePage.vue`**（752 行 → **237 行**）：抽离 `components/diagnose/DiagnoseResultView.vue`（363 行）与 `composables/useDiagnoseActions.js`（221 行）。
+   - **统一 HTTP 通道与高频重复 API 收口**：重构 `utils/ai-connection.js` 复用 `useWorkbenchHttp.js` 统一通道（消除手写 `fetch` 与重复 401 刷新，移除 `useWorkbenchAiTasks.js` 多余鉴权透传）；新建 `composables/useConnectionProviders.js` 与 `composables/usePlanningAndPlaybook.js`，收口各页面重复的 `/api/connection/provider*`、`/api/plan`、`/api/playbook*`、`DELETE /api/items/:id` 调用。
+   - **目录归位与国际化统一**：`components/studio/useStudioDraftActions.js` → `composables/useStudioDraftActions.js`；`components/AuthPage.vue` → `pages/AuthPage.vue`（同步拆出 `pages/auth-page.css` 232 行，组件压至 **440 行**）；`PlanningPage.vue` 移除硬编码中文 `STATUS_META` 并统一改用 `wb.statusLabel()`（690 行 → **683 行**）。
+   - **移除 `useWorkbench.js` 格式化兼容重导出**：全部 11 个消费方改由 `composables/workbench/workbenchFormatters.js` 直接导入，删除重导出块。
+   - **视频样式归位与作用域收紧**：将 `video-audio-preview.css`（204 行 → **40 行**）和 `video-style-studio.css`（330 行 → **288 行**）中散落的 `.vrs-*` 规则全部归位至 `video-rich-select.css`（**547 行**），修正过时注释，并将全局泄漏的 `.n-base-select-menu` 规则收紧至 `.vp-page` / `.vp-style-studio-modal`。
+5. **健康指标变化**：全仓 >600 行超大文件数由 **15 个降至 12 个**（初始 20 个，全部 6 个高改频真痛点已 100% 清零）。
+6. **授权与计划生命周期**：每阶段验证通过后自动本地 `git commit`（严禁自动 `git push`）；`docs/remediation-plan.md` 将于 Phase 6 收官归档删除。
 
 ## 验证证据（全部 ¥0）
-- `backend-java`：`.\mvnw.cmd test` → **186/186 PASS**（0 失败，0 报错，0 跳过）
-- `agent-python`：`uv run pytest -q` → **119/119 PASS**（178.38s，含无头渲染与 FFmpeg 端到端链路）
-- `node scripts/arch-check.mjs --strict` → **PASS**（267 源文件，15 个 >600 行，0 报错）
+- `frontend`：`npm --prefix frontend run build` → **PASS**（2777 modules，976ms，无异常膨胀）
+- `node scripts/arch-check.mjs --strict` → **PASS**（273 源文件，12 个 >600 行，0 报错）
 - `veriloop check --fast` → **PASS（exit_code=0，0 error，gate-1/gate-5 均 0 warn）**
-- 未实测项：Phase 3 未改动 `render-worker-node` 与 `frontend`，本阶段未重复跑 Node 测试与前端构建（Phase 1 已全绿，Phase 4/6 将覆盖）；未发起真实付费 LLM 调用；未执行 `git push`。
+- 未实测项：未启动本地在线服务执行 `evaluation/ui-check.mjs`（避免污染本地运行库，无头 UI 端到端未测）；Phase 4 仅改动前端与文档，未重复跑 Java/Python/Node 后端测试（将于 Phase 6 全栈终验覆盖）；未执行 `git push`。
 
 ## 下一步
-- 执行 **Phase 4（前端真痛点拆分 + 重复 API/样式/目录收口 + 兼容重导出迁移）**：拆分 `SettingsEmbeddingPane.vue`（783 行 → `<450` 行）与 `DiagnosePage.vue`（752 行 → `<450` 行）；统一 `ai-connection.js` HTTP 通道与 16 个非视频页面重复 `/api/*` 调用；归位 `useStudioDraftActions.js` 与 `AuthPage.vue`；`PlanningPage.vue` 接入 `wb.statusLabel()`；移除 `useWorkbench.js` 11 处格式化重导出；收口 `.vrs-*` 样式与全局 `.n-base-select-menu` 泄漏。
+- 执行 **Phase 5（全量文档刷新 + 防漂移硬门禁升级：`arch-check.mjs` & `.veriloop/`，提交含 `[guardrail-update]`）**：全量同步 `AGENTS.md`（压至 ≤1,200 汉字且 ≤4 KB）、`README.md` 与 `docs/*.md`；升级 `scripts/arch-check.mjs` 防漂移确定性门禁与 `[DOC-SYNC]` 映射提示；修复并升级 `.veriloop/` 规则库并做干跑验证。

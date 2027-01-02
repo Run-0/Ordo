@@ -131,6 +131,7 @@
 import { reactive, ref } from 'vue';
 import { NButton, NInput, NSelect } from 'naive-ui';
 import AppIcon from '../AppIcon.vue';
+import { saveConnectionProvider, mutateConnectionProvider } from '../../composables/useConnectionProviders.js';
 import { API_PROTOCOL_OPTIONS, RESPONSES_SUFFIX_RE } from './providerDialect.js';
 
 const props = defineProps({
@@ -194,10 +195,7 @@ function submitCreate(syncModels = false) {
       };
       if (apiKey) payload.apiKey = apiKey;
 
-      const res = await props.wb.request('/api/connection/provider', {
-        method: 'POST',
-        body: payload,
-      });
+      const res = await saveConnectionProvider(props.wb, payload);
       const elapsedMs = Math.max(1, Math.round(performance.now() - startedAt));
       resetForm();
       await props.wb.loadConnectionStatus();
@@ -240,10 +238,7 @@ function submitCreate(syncModels = false) {
 
 async function restorePresetProvider(preset) {
   props.wb.runAction(localError, async () => {
-    await props.wb.request('/api/connection/provider/delete', {
-      method: 'POST',
-      body: { id: preset.id, action: 'restore' },
-    });
+    await mutateConnectionProvider(props.wb, { id: preset.id, action: 'restore' });
     resetForm();
     await props.wb.loadConnectionStatus();
     emit('restored', preset.id);

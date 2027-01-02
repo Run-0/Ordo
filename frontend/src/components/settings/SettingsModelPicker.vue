@@ -132,6 +132,7 @@
 import { computed, ref, watch } from 'vue';
 import { NButton, NCheckbox, NInput, NPopover, NTag } from 'naive-ui';
 import AppIcon from '../AppIcon.vue';
+import { saveConnectionProvider } from '../../composables/useConnectionProviders.js';
 import { isNonChatModel } from './providerDialect.js';
 
 const props = defineProps({
@@ -284,18 +285,15 @@ async function persistModelVisibility({ silent = false, customToast = '' } = {})
   if (!modelSelectionDirty.value || savingModels.value) return;
   savingModels.value = true;
   try {
-    const res = await props.wb.request('/api/connection/provider', {
-      method: 'POST',
-      body: {
-        id: cur.id,
-        name: cur.name,
-        baseUrl: props.baseUrl.trim() || cur.baseUrl,
-        custom: cur.custom,
-        noKeyNeeded: cur.noKeyNeeded,
-        syncModels: false,
-        models: catalogModelsDraft.value,
-        selectedModels: selectedModelsDraft.value,
-      },
+    const res = await saveConnectionProvider(props.wb, {
+      id: cur.id,
+      name: cur.name,
+      baseUrl: props.baseUrl.trim() || cur.baseUrl,
+      custom: cur.custom,
+      noKeyNeeded: cur.noKeyNeeded,
+      syncModels: false,
+      models: catalogModelsDraft.value,
+      selectedModels: selectedModelsDraft.value,
     });
     await props.wb.loadConnectionStatus();
     const updatedProvider = res?.providers?.find(p => p.id === (res.savedProviderId || cur.id));

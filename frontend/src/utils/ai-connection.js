@@ -1,9 +1,8 @@
 // Shared read-only AI status and local daily usage guard display for workbench and connect page.
 export class AiConnectionStatus {
-  constructor(onChange, { getHeaders = null, onUnauthorized = null } = {}) {
+  constructor(onChange, { fetchStatus = null } = {}) {
     this.onChange = onChange;
-    this.getHeaders = typeof getHeaders === 'function' ? getHeaders : () => ({});
-    this.onUnauthorized = typeof onUnauthorized === 'function' ? onUnauthorized : null;
+    this.fetchStatus = typeof fetchStatus === 'function' ? fetchStatus : null;
     this.data = null;
     this.loading = false;
     this.pending = null;
@@ -73,19 +72,10 @@ export class AiConnectionStatus {
     this.onChange();
     this.pending = (async () => {
       try {
-        const doFetch = () => fetch('/api/connection/status', {
-          credentials: 'same-origin',
-          cache: 'no-store',
-          headers: { Accept: 'application/json', ...this.getHeaders() },
-          signal: AbortSignal.timeout(20000),
-        });
-        let response = await doFetch();
-        if (response.status === 401 && this.onUnauthorized) {
-          const refreshed = await this.onUnauthorized();
-          if (refreshed) response = await doFetch();
+        if (!this.fetchStatus) {
+          throw new Error('无法读取 AI 状态，请确认本机服务正常后刷新。');
         }
-        if (!response.ok) throw new Error('无法读取 AI 状态，请确认本机服务正常后刷新。');
-        const data = await response.json();
+        const data = await this.fetchStatus();
         const availability = data?.availability;
         const summary = data?.usageSummary;
         const validNum = v => typeof v === 'number' && Number.isFinite(v) && v >= 0;
@@ -118,11 +108,12 @@ export class AiConnectionStatus {
         return data;
       } catch (error) {
         this.data = null;
-        this.error = error?.name === 'TimeoutError'
+        const msg = error instanceof Error ? error.message : '';
+        this.error = error?.name === 'TimeoutError' || msg.includes('超时')
           ? '读取 AI 状态超时，请点击刷新重试。'
-          : error instanceof TypeError || error instanceof SyntaxError
+          : error instanceof TypeError || error instanceof SyntaxError || msg.includes('无法连接')
             ? '无法读取 AI 状态，请确认本机服务正常后刷新。'
-            : error.message;
+            : (msg || '无法读取 AI 状态，请确认本机服务正常后刷新。');
         return null;
       } finally {
         this.loading = false;

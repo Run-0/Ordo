@@ -112,7 +112,7 @@
 <script setup>
 import { computed, watch } from 'vue';
 import { NButton, NTag, NAlert } from 'naive-ui';
-import { formatDate, formatNumber } from '../../composables/useWorkbench.js';
+import { formatDate, formatNumber } from '../../composables/workbench/workbenchFormatters.js';
 
 const props = defineProps({
   wb: { type: Object, required: true },

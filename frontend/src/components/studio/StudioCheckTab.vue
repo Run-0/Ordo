@@ -136,7 +136,7 @@ import { ref, computed, watch } from 'vue';
 import { NButton } from 'naive-ui';
 import AppIcon from '../AppIcon.vue';
 import AiThinkingCard from '../AiThinkingCard.vue';
-import { formatDate, safeUrl } from '../../composables/useWorkbench.js';
+import { formatDate, safeUrl } from '../../composables/workbench/workbenchFormatters.js';
 
 const props = defineProps({
   wb: { type: Object, required: true },

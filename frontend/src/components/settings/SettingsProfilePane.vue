@@ -117,6 +117,7 @@
 <script setup>
 import { reactive, ref, computed, watch } from 'vue';
 import { NButton, NTag, NFormItem, NInput, NSelect, NSwitch } from 'naive-ui';
+import { createPlaybookRule, updatePlaybookRule, deletePlaybookRule } from '../../composables/usePlanningAndPlaybook.js';
 
 const props = defineProps({
   wb: { type: Object, required: true },
@@ -280,7 +281,7 @@ function submitNewPlaybook() {
   const rule = newPlaybook.rule.trim();
   if (!rule) return;
   props.wb.runAction(playbookError, async () => {
-    await props.wb.writeState('/api/playbook', 'POST', {
+    await createPlaybookRule(props.wb, {
       rule,
       evidence: newPlaybook.evidence.trim(),
     });
@@ -292,7 +293,7 @@ function submitNewPlaybook() {
 
 function togglePlaybookEnabled(entry, nextEnabled) {
   props.wb.runAction(playbookError, async () => {
-    await props.wb.writeState(`/api/playbook/${encodeURIComponent(entry.id)}`, 'PATCH', {
+    await updatePlaybookRule(props.wb, entry.id, {
       enabled: Boolean(nextEnabled),
     });
     props.wb.showToast(nextEnabled ? '已启用该经验卡' : '已停用该经验卡');
@@ -308,7 +309,7 @@ function startEditPlaybook(entry) {
 
 function saveEditPlaybook(entry) {
   props.wb.runAction(playbookError, async () => {
-    await props.wb.writeState(`/api/playbook/${encodeURIComponent(entry.id)}`, 'PATCH', {
+    await updatePlaybookRule(props.wb, entry.id, {
       rule: editingPlaybookDraft.rule.trim(),
       evidence: editingPlaybookDraft.evidence.trim(),
     });
@@ -319,7 +320,7 @@ function saveEditPlaybook(entry) {
 
 function removePlaybook(entry) {
   props.wb.runAction(playbookError, async () => {
-    await props.wb.writeState(`/api/playbook/${encodeURIComponent(entry.id)}`, 'DELETE', {});
+    await deletePlaybookRule(props.wb, entry.id);
     if (editingPlaybookId.value === entry.id) editingPlaybookId.value = '';
     props.wb.showToast('已删除经验卡');
   });

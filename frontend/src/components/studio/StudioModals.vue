@@ -99,7 +99,7 @@
 <script setup>
 import { NButton, NTag, NModal } from 'naive-ui';
 import EvidenceBadge from '../EvidenceBadge.vue';
-import { formatDate } from '../../composables/useWorkbench.js';
+import { formatDate } from '../../composables/workbench/workbenchFormatters.js';
 
 defineProps({
   wb: { type: Object, required: true },

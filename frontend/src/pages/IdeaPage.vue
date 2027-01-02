@@ -71,6 +71,7 @@
 import { ref, computed } from 'vue';
 import { NTabs, NTab, NInput, NButton, NTag } from 'naive-ui';
 import ModelSelector from '../components/ModelSelector.vue';
+import { addPlannedItems } from '../composables/usePlanningAndPlaybook.js';
 import AiThinkingCard from '../components/AiThinkingCard.vue';
 
 const props = defineProps({
@@ -111,14 +112,12 @@ function adoptIdea() {
   if (!diagnosis.value) return;
   const existing = new Set((props.wb.state.value?.items || []).map(i => i.id));
   props.wb.runAction(ideaError, async () => {
-    await props.wb.writeState('/api/plan', 'POST', {
-      items: [{
-        title: diagnosis.value.recommendedTitle,
-        angle: diagnosis.value.recommendedAngle,
-        reason: diagnosis.value.fitReason,
-        sourceIds: diagnosis.value.matchedSourceIds,
-      }],
-    }, { editorRefresh: true });
+    await addPlannedItems(props.wb, [{
+      title: diagnosis.value.recommendedTitle,
+      angle: diagnosis.value.recommendedAngle,
+      reason: diagnosis.value.fitReason,
+      sourceIds: diagnosis.value.matchedSourceIds,
+    }], { editorRefresh: true });
     diagnosis.value = null;
     ideaText.value = '';
     const created = (props.wb.state.value?.items || []).filter(i => !existing.has(i.id));

@@ -1,4 +1,4 @@
-import { safeUrl } from '../../composables/useWorkbench.js';
+import { safeUrl } from './workbench/workbenchFormatters.js';
 
 export function useStudioDraftActions({
   wb,

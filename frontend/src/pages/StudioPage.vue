@@ -287,7 +287,7 @@ import StudioCitationAside from '../components/studio/StudioCitationAside.vue';
 import StudioCheckTab from '../components/studio/StudioCheckTab.vue';
 import StudioModals from '../components/studio/StudioModals.vue';
 import StudioRefineBar from '../components/studio/StudioRefineBar.vue';
-import { useStudioDraftActions } from '../components/studio/useStudioDraftActions.js';
+import { useStudioDraftActions } from '../composables/useStudioDraftActions.js';
 
 const props = defineProps({
   wb: { type: Object, required: true },

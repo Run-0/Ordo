@@ -180,6 +180,7 @@
 import { computed, reactive, ref, watch } from 'vue';
 import { NButton, NInput, NSelect } from 'naive-ui';
 import AppIcon from '../AppIcon.vue';
+import { saveConnectionProvider, mutateConnectionProvider } from '../../composables/useConnectionProviders.js';
 import SettingsAddProviderView from './SettingsAddProviderView.vue';
 import SettingsBudgetGuardCard from './SettingsBudgetGuardCard.vue';
 import SettingsModelPicker from './SettingsModelPicker.vue';
@@ -353,10 +354,7 @@ function submitProvider(syncModels = true, activate = false, mode = syncModels ?
         thinkingDialect: aiForm.thinkingDialect || inferThinkingDialect(cur.id, aiForm.baseUrl),
         ...(modelPickerRef.value?.getPayloadFields(syncModels) || {}),
       };
-      const res = await props.wb.request('/api/connection/provider', {
-        method: 'POST',
-        body: payload,
-      });
+      const res = await saveConnectionProvider(props.wb, payload);
       const elapsedMs = Math.max(1, Math.round(performance.now() - startedAt));
       aiForm.apiKey = '';
       await props.wb.loadConnectionStatus();
@@ -471,10 +469,7 @@ async function removeCurrentProvider(action) {
   );
   if (!ok) return;
   props.wb.runAction(aiError, async () => {
-    await props.wb.request('/api/connection/provider/delete', {
-      method: 'POST',
-      body: { id: cur.id, action },
-    });
+    await mutateConnectionProvider(props.wb, { id: cur.id, action });
     aiForm.apiKey = '';
     await props.wb.loadConnectionStatus();
     props.wb.loadRemoteBalance();

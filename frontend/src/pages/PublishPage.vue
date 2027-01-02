@@ -142,7 +142,7 @@
 <script setup>
 import { reactive, ref, computed } from 'vue';
 import { NTabs, NTab, NTag, NButton, NEmpty } from 'naive-ui';
-import { formatDate, formatNumber, sortNewest } from '../composables/useWorkbench.js';
+import { formatDate, formatNumber, sortNewest } from '../composables/workbench/workbenchFormatters.js';
 
 const props = defineProps({
   wb: { type: Object, required: true },

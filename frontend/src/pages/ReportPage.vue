@@ -274,7 +274,7 @@ import {
   formatNumber,
   formatRate,
   arrayBufferToBase64,
-} from '../composables/useWorkbench.js';
+} from '../composables/workbench/workbenchFormatters.js';
 
 const props = defineProps({
   wb: { type: Object, required: true },

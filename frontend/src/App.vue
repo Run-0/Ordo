@@ -131,7 +131,7 @@ import { useWorkbench } from './composables/useWorkbench.js';
 import AppToastHost from './components/AppToastHost.vue';
 import SidebarNav from './components/SidebarNav.vue';
 import LiquidGlassStage from './components/LiquidGlassStage.vue';
-import AuthPage from './components/AuthPage.vue';
+import AuthPage from './pages/AuthPage.vue';
 import SettingsModal from './components/SettingsModal.vue';
 import PlanningPage from './pages/PlanningPage.vue';
 import IdeaPage from './pages/IdeaPage.vue';

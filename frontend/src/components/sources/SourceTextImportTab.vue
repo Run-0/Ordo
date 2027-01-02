@@ -164,7 +164,7 @@
 <script setup>
 import { ref, computed, watch, onBeforeUnmount } from 'vue';
 import { NTag, NButton, NInput, NAlert } from 'naive-ui';
-import { formatNumber, arrayBufferToBase64 } from '../../composables/useWorkbench.js';
+import { formatNumber, arrayBufferToBase64 } from '../../composables/workbench/workbenchFormatters.js';
 import { parsePageRanges, inspectPdfFile, extractPdfTextPages } from '../../utils/pdfImport.js';
 
 const props = defineProps({

@@ -140,7 +140,8 @@
 import { ref, computed } from 'vue';
 import { NTag, NButton, NEmpty, NModal } from 'naive-ui';
 import AppIcon from '../AppIcon.vue';
-import { formatDate, sortNewest } from '../../composables/useWorkbench.js';
+import { formatDate, sortNewest } from '../../composables/workbench/workbenchFormatters.js';
+import { addPlannedItems } from '../../composables/usePlanningAndPlaybook.js';
 
 const props = defineProps({
   wb: { type: Object, required: true },
@@ -214,14 +215,12 @@ function createDraftForSource(source) {
   const existingIds = new Set((props.wb.state.value?.items || []).map(i => i.id));
   const title = buildUniqueDraftTitle(source.title);
   props.wb.runAction(sourceListError, async () => {
-    await props.wb.writeState('/api/plan', 'POST', {
-      items: [{
-        title,
-        angle: '围绕本资料核心要点直接起草',
-        reason: '从知识库直接起草',
-        sourceIds: [source.id],
-      }],
-    }, { editorRefresh: false });
+    await addPlannedItems(props.wb, [{
+      title,
+      angle: '围绕本资料核心要点直接起草',
+      reason: '从知识库直接起草',
+      sourceIds: [source.id],
+    }], { editorRefresh: false });
     const created = (props.wb.state.value?.items || []).find(i => !existingIds.has(i.id));
     if (created) {
       props.wb.studioDismissed.value = false;

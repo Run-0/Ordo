@@ -19,6 +19,7 @@
 <script setup>
 import { computed } from 'vue';
 import { NButton } from 'naive-ui';
+import { unarchiveWorkItem, deleteWorkItem } from '../../composables/usePlanningAndPlaybook.js';
 
 const props = defineProps({
   wb: { type: Object, required: true },
@@ -28,7 +29,7 @@ const archivedItems = computed(() => (props.wb.state.value?.items || []).filter(
 
 function unarchiveItem(item) {
   props.wb.runAction(null, async () => {
-    await props.wb.writeState(`/api/items/${encodeURIComponent(item.id)}/unarchive`, 'POST', {}, { editorRefresh: true });
+    await unarchiveWorkItem(props.wb, item.id, { editorRefresh: true });
     props.wb.showToast('已恢复到待写选题');
   });
 }
@@ -43,7 +44,7 @@ async function deleteArchivedItem(item) {
   });
   if (!ok) return;
   props.wb.runAction(null, async () => {
-    await props.wb.writeState(`/api/items/${encodeURIComponent(item.id)}`, 'DELETE', {}, { editorRefresh: true });
+    await deleteWorkItem(props.wb, item.id, { editorRefresh: true });
     props.wb.showToast('已彻底删除');
   });
 }
