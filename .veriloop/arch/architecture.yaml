@@ -34,13 +34,17 @@ modules:
     paths: ["agent-python/app/workflows/**"]
   - name: "python-video"
     paths: ["agent-python/app/video/**"]
-  - name: "java-non-gateway"
+  - name: "java-workspace"
     paths:
       - "backend-java/src/main/java/com/ordo/modules/workspace/**"
-      - "backend-java/src/main/java/com/ordo/modules/item/**"
       - "backend-java/src/main/java/com/ordo/modules/importer/**"
       - "backend-java/src/main/java/com/ordo/modules/report/**"
-    description: "Core business modules must not call external LLM APIs directly."
+    forbid_imports_from: ["java-gateway", "java-ai", "java-video", "java-item"]
+    description: "Core workspace/importer/report domain layer must not depend on gateway, AI, item, or video orchestration."
+  - name: "java-item"
+    paths: ["backend-java/src/main/java/com/ordo/modules/item/**"]
+    forbid_imports_from: ["java-gateway", "java-video"]
+    description: "Item state machine & controller may delegate to java-ai but never directly to gateway or video."
   - name: "java-guard"
     paths: ["backend-java/src/main/java/com/ordo/guard/**"]
     description: "Redis rate limiter, Redisson concurrency lock, and Lua atomic daily budget."

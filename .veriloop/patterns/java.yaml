@@ -17,6 +17,7 @@ rules:
       - "backend-java/src/main/java/com/ordo/modules/workspace/**/*.java"
       - "backend-java/src/main/java/com/ordo/modules/item/**/*.java"
       - "backend-java/src/main/java/com/ordo/modules/importer/**/*.java"
+      - "backend-java/src/main/java/com/ordo/modules/report/**/*.java"
     strip_comments: true
     pattern: 'import\s+(?:java\.net\.http\.HttpClient|org\.springframework\.web\.client\.(?:RestTemplate|RestClient)|org\.springframework\.web\.reactive\.function\.client\.WebClient)\b'
     message: "Non-gateway business module must not instantiate direct HTTP clients."
