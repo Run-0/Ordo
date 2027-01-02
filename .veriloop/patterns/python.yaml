@@ -10,7 +10,7 @@ rules:
     remediation_hint: "Keep app/llm/adapters strictly protocol-level; pass data via app.llm.types."
     related_docs: ["docs/change-guardrails.md"]
 
-  - id: "py-no-mutate-user-ai-credentials"
+  - id: "py-no-mutate-user-providers"
     level: "ERROR"
     scope: "file"
     paths:
@@ -19,9 +19,9 @@ rules:
     strip_comments: true
     case_insensitive: true
     multiline: true
-    pattern: '\b(?:INSERT\s+INTO|UPDATE|DELETE\s+FROM)\s+user_ai_credentials\b'
-    message: "Python workflows/video must not mutate user_ai_credentials."
-    remediation_hint: "Only backend-java manages encrypted BYOK credentials."
+    pattern: '\b(?:INSERT\s+INTO|UPDATE|DELETE\s+FROM)\s+(?:user_providers|user_ai_credentials)\b'
+    message: "Python workflows/video must not mutate user_providers (BYOK credentials table)."
+    remediation_hint: "Only backend-java manages encrypted BYOK credentials in user_providers."
     related_docs: ["docs/change-guardrails.md"]
 
   - id: "py-no-direct-publish-status"
@@ -50,3 +50,24 @@ rules:
     message: "Python app code must not execute subprocess calls with shell=True."
     remediation_hint: "Pass an explicit argument list with shell=False and validate paths via app/video/path_guard.py."
     related_docs: ["docs/dev-and-test.md", ".veriloop/pitfalls/PIT-0004-media-url-cache-busting-and-path-guard.md"]
+
+  - id: "py-llm-no-unbounded-response-read"
+    level: "ERROR"
+    scope: "file"
+    paths: ["agent-python/app/llm/**/*.py"]
+    strip_comments: true
+    pattern: '\.(?:aread|aiter_lines)\s*\('
+    message: "Unbounded response.aread() / aiter_lines() is forbidden in app/llm/ (OOM risk on 768 MB container)."
+    remediation_hint: "Use read_limited_bytes or iter_limited_sse_lines from app/llm/security.py."
+    related_docs: [".veriloop/pitfalls/PIT-0006-python-llm-ssrf-oom-redaction-and-stream-errors.md"]
+
+  - id: "py-no-sync-getaddrinfo-outside-security"
+    level: "ERROR"
+    scope: "file"
+    paths: ["agent-python/app/**/*.py"]
+    exclude_paths: ["agent-python/app/llm/security.py"]
+    strip_comments: true
+    pattern: '\bsocket\.getaddrinfo\s*\('
+    message: "Synchronous socket.getaddrinfo() is forbidden outside app/llm/security.py (blocks event loop & bypasses SSRF pinning)."
+    remediation_hint: "Route outbound HTTP through SsrfPinnedAsyncTransport and async DNS validation in app/llm/security.py."
+    related_docs: [".veriloop/pitfalls/PIT-0006-python-llm-ssrf-oom-redaction-and-stream-errors.md"]

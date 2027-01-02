@@ -17,5 +17,5 @@ loop:
   max_auto_fix_retries: 3
 
 team:
-  codeowners_path: ".github/CODEOWNERS"
+  codeowners_path: null
   require_pr_for_rule_changes: true

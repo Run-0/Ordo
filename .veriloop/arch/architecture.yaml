@@ -26,6 +26,10 @@ modules:
   - name: "python-rag"
     paths: ["agent-python/app/rag/**"]
     forbid_imports_from: ["python-workflows", "python-video"]
+  - name: "python-tts"
+    paths: ["agent-python/app/tts/**"]
+    forbid_imports_from: ["python-workflows", "python-video"]
+    description: "Standalone edge-tts voice preset catalog and synthesis service."
   - name: "python-workflows"
     paths: ["agent-python/app/workflows/**"]
   - name: "python-video"
@@ -35,9 +39,17 @@ modules:
       - "backend-java/src/main/java/com/ordo/modules/workspace/**"
       - "backend-java/src/main/java/com/ordo/modules/item/**"
       - "backend-java/src/main/java/com/ordo/modules/importer/**"
+      - "backend-java/src/main/java/com/ordo/modules/report/**"
     description: "Core business modules must not call external LLM APIs directly."
+  - name: "java-guard"
+    paths: ["backend-java/src/main/java/com/ordo/guard/**"]
+    description: "Redis rate limiter, Redisson concurrency lock, and Lua atomic daily budget."
   - name: "java-gateway"
     paths: ["backend-java/src/main/java/com/ordo/gateway/**"]
+  - name: "java-ai"
+    paths: ["backend-java/src/main/java/com/ordo/modules/ai/**"]
+  - name: "java-tts"
+    paths: ["backend-java/src/main/java/com/ordo/modules/tts/**"]
   - name: "java-video"
     paths: ["backend-java/src/main/java/com/ordo/modules/video/**"]
   - name: "frontend-utils"
@@ -78,6 +90,7 @@ protected_paths:
     - ".veriloop/dismissed.md"
     - ".veriloop/rules/_index.yaml"
     - "scripts/arch-check.mjs"
+    - "scripts/arch-doc-checks.mjs"
   append_only_paths:
     - "backend-java/src/main/resources/db/migration/V*__*.sql"
   warn_on_edit:
@@ -126,7 +139,7 @@ scope_guard:
     include_globs:
       - "backend-java/src/main/**/*.java"
       - "agent-python/app/**/*.py"
-      - "frontend/src/**/*.{vue,js,mjs,ts}"
+      - "frontend/src/**/*.{vue,js,mjs,ts,css}"
       - "render-worker-node/**/*.{js,mjs,ts}"
     exclude_globs:
       - "render-worker-node/tests/**"
@@ -136,28 +149,48 @@ scope_guard:
       - "**/.venv/**"
       - "**/__pycache__/**"
 
-# Gate 4: 4-stack cross-layer contract groups
+# Gate 4: 4-stack cross-layer contract groups (decoupled to prevent false-positive drift noise)
 contract_groups:
-  - name: "video-engine-4-stack"
-    description: "Video schema, Java gateway/services, Python video router/renderer client, Vue video studio, and Node render worker."
+  - name: "video-render-bridge"
+    description: "Python HTML render client and Node CDP render worker HTTP/503 isInfraError contract."
+    watch_globs:
+      - "agent-python/app/video/renderer_client.py"
+      - "render-worker-node/server.mjs"
+      - "render-worker-node/core/html_runner.mjs"
+  - name: "video-engine-api"
+    description: "Video schema, Java video controller/gateway, Python video router/schemas, and Vue video studio facade."
     watch_globs:
       - "backend-java/src/main/resources/db/migration/V*video*.sql"
-      - "backend-java/src/main/java/com/ordo/modules/video/**"
+      - "backend-java/src/main/java/com/ordo/modules/video/VideoController.java"
       - "backend-java/src/main/java/com/ordo/gateway/PythonVideoClient.java"
       - "agent-python/app/video/router.py"
-      - "agent-python/app/video/renderer_client.py"
+      - "agent-python/app/video/schemas.py"
       - "frontend/src/composables/useVideoStudio.js"
-      - "frontend/src/composables/video/**"
-      - "render-worker-node/server.mjs"
-  - name: "core-api-db-contracts"
-    description: "Core DB migrations, Java entities/controllers, Python workflow/RAG routers, and Vue workbench state."
+  - name: "video-catalog-parity"
+    description: "Cross-stack built-in BGM, voice presets, legacy remaps, subtitle styles, and visual style catalogs."
     watch_globs:
-      - "backend-java/src/main/resources/db/migration/V*__*.sql"
+      - "agent-python/app/video/audio/bgm_catalog.py"
+      - "agent-python/app/tts/edge_tts_service.py"
+      - "agent-python/app/video/styles/builtins*.py"
+      - "backend-java/src/main/java/com/ordo/modules/video/VideoAssetService.java"
+      - "backend-java/src/main/java/com/ordo/modules/video/VideoCinemaOptions.java"
+      - "frontend/src/composables/video/useVideoAudioPreview.js"
+      - "frontend/src/composables/video/videoStudioConstants.js"
+  - name: "core-api-db-contracts"
+    description: "Core non-video DB migrations, Java entities/controllers, Python workflow/RAG routers, and Vue workbench HTTP/AI/auth composables."
+    watch_globs:
+      - "backend-java/src/main/resources/db/migration/V1__init_schema.sql"
+      - "backend-java/src/main/resources/db/migration/V2__flexible_embedding_vectors.sql"
+      - "backend-java/src/main/resources/db/migration/V9__provider_thinking_mode.sql"
+      - "backend-java/src/main/resources/db/migration/V10__provider_thinking_dialect_and_mode.sql"
+      - "backend-java/src/main/resources/db/migration/V16__provider_api_protocol.sql"
       - "backend-java/src/main/java/com/ordo/modules/**/entity/**"
       - "backend-java/src/main/java/com/ordo/modules/**/controller/**"
       - "agent-python/app/workflows/router.py"
       - "agent-python/app/rag/router.py"
-      - "frontend/src/composables/useWorkbench.js"
+      - "frontend/src/composables/workbench/useWorkbenchHttp.js"
+      - "frontend/src/composables/workbench/useWorkbenchAiTasks.js"
+      - "frontend/src/composables/workbench/useWorkbenchAuthAndBackup.js"
 
 # Gate 5: Native pattern rules (.veriloop/rules/patterns.yaml & .veriloop/patterns/*.yaml) + optional Semgrep
 semgrep:

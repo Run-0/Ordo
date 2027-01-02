@@ -1,22 +1,19 @@
 ---
 id: ADR-0001
-title: Video Narration TTS Policy (Superseded by Cinema V2 Audio-First Narrated Mode)
+title: V5 Temporary Discontinuation of Narration TTS
 status: superseded
-date: 2026-12-31
-tags: ["video", "audio", "tts", "v5", "cinema-v2"]
+superseded_by: ADR-0002
+date: 2026-12-28
+tags: ["video", "audio", "tts", "v5"]
 affects:
-  - "backend-java/src/main/resources/db/migration/V15__video_audio_mode_silent.sql"
+  - "backend-java/src/main/resources/db/migration/V8__video_audio_mode_cinema_sfx.sql"
   - "agent-python/app/video/router.py"
-  - "agent-python/app/video/audio/narration_align.py"
-  - "agent-python/app/video/audio/mux.py"
 ---
 
-# ADR-0001: Video Narration TTS Policy (Superseded by Cinema V2)
+# ADR-0001: V5 Temporary Discontinuation of Narration TTS
 
-## Historical Context (V5)
-During the V5 video engine redesign (2026-12-28), narration TTS execution was temporarily discontinued in favor of silent / BGM / cinema SFX modes while preserving `'narrated'` and `audio_url`/`audio_duration_ms`/`audio_words_json` columns in PostgreSQL.
+## Status
+Superseded by `.veriloop/adr/ADR-0002-cinema-v2-audio-first-narrated.md`.
 
-## Superseded Decision (Cinema V2, 2026-12-31)
-1. Cinema V2 officially restores **audio-first `narrated` voiceover mode** powered by local `edge-tts` (`WordBoundary` word-level timing) in `agent-python/app/video/audio/narration_align.py` and ducked voice+BGM/room-tone mixing in `agent-python/app/video/audio/mux.py`.
-2. All 4 audio modes (`cinema_sfx`, `beat_sync`, `narrated`, `silent`) are first-class supported modes; dual-track silent MP4 (`audioModeOverride='silent'`, optional `hideSubtitles=true`) and `.srt` export remain strictly isolated from the master track.
-3. Offline/timeout TTS failures degrade gracefully with warnings rather than blocking storyboard or render workflows.
+## Historical Decision (V5, 2026-12-28)
+During the V5 video engine redesign, narration TTS execution was temporarily discontinued in favor of silent / BGM / cinema SFX modes while preserving `'narrated'` and `audio_url` / `audio_duration_ms` / `audio_words_json` columns in PostgreSQL for future re-enablement.

@@ -8,7 +8,14 @@ scopes:
       - "backend-java/src/main/java/com/ordo/modules/video/**"
       - "backend-java/src/main/java/com/ordo/gateway/**"
       - "agent-python/app/**/router.py"
-      - "frontend/src/composables/**"
+      - "agent-python/app/video/schemas.py"
+      - "agent-python/app/video/audio/bgm_catalog.py"
+      - "agent-python/app/tts/edge_tts_service.py"
+      - "agent-python/app/video/styles/builtins*.py"
+      - "frontend/src/composables/workbench/**"
+      - "frontend/src/composables/useVideoStudio.js"
+      - "frontend/src/composables/video/useVideoAudioPreview.js"
+      - "frontend/src/composables/video/videoStudioConstants.js"
       - "render-worker-node/server.mjs"
     rule_files:
       - ".veriloop/rules/cross-layer-contracts.md"
@@ -18,6 +25,8 @@ scopes:
   - id: java-video-and-gateway
     paths:
       - "backend-java/src/main/java/com/ordo/modules/video/**"
+      - "backend-java/src/main/java/com/ordo/modules/ai/**"
+      - "backend-java/src/main/java/com/ordo/modules/tts/**"
       - "backend-java/src/main/java/com/ordo/gateway/**"
       - "backend-java/src/main/java/com/ordo/guard/**"
     rule_files:
@@ -30,6 +39,7 @@ scopes:
       - "agent-python/app/video/**"
       - "agent-python/app/llm/**"
       - "agent-python/app/workflows/**"
+      - "agent-python/app/tts/**"
     rule_files:
       - "docs/change-guardrails.md"
       - "docs/dev-and-test.md"
@@ -37,7 +47,8 @@ scopes:
 
   - id: frontend-video-studio
     paths:
-      - "frontend/src/composables/**"
+      - "frontend/src/composables/useVideoStudio.js"
+      - "frontend/src/composables/video/**"
       - "frontend/src/components/video/**"
       - "frontend/src/pages/VideoPage.vue"
     rule_files:

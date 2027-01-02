@@ -17,5 +17,5 @@ source: "BUG-24 (commit 26cf6da)"
 In `backend-java/src/main/java/com/ordo/modules/video/VideoRepository.java`, `updateStylePreviewMeta` previously updated by `WHERE id = ?` without scoping by `user_id`, violating multi-tenant isolation.
 
 ## Guardrails & Required Invariants
-1. Every `SELECT`, `UPDATE`, and `DELETE` against tenant-owned tables (`video_projects`, `video_scenes`, `video_styles`, `items`, `sources`, `user_ai_credentials`, etc.) MUST include `AND user_id = ?` in the SQL `WHERE` clause (not only in a prior service-layer check).
+1. Every `SELECT`, `UPDATE`, and `DELETE` against tenant-owned tables (`video_projects`, `video_scenes`, `video_styles`, `items`, `sources`, `user_providers`, etc.) MUST include `AND user_id = ?` in the SQL `WHERE` clause (not only in a prior service-layer check).
 2. Add a cross-tenant negative test in `backend-java/src/test/java/com/ordo/modules/video/VideoServiceTest.java` whenever adding new repository write methods.

@@ -94,14 +94,18 @@
 
 ---
 
-## 4. 8 页真实浏览器全量回归与自动化测试矩阵
+## 4. v2.0 初始压测快照与四栈自动化验证矩阵
 
-| 验证项 | 命令 / 入口 | 实测结果 |
+> 下表中的 `95 / 43` 为 **v2.0 初始压测基线快照**；随着后续视频引擎、动态 Embedding 与安全加固迭代，各栈用例规模持续增长，最新实测总数请直接运行对应命令查看。
+
+| 验证项 | 命令 / 入口 | 实测结果（v2.0 初始快照 / 现行入口） |
 | :--- | :--- | :--- |
-| **Java 单元测试 + MockMvc** | `cd backend-java && .\mvnw.cmd test` | **95 / 95 通过** |
-| **Python 单元测试（RAG / Gate / LLM / LangGraph / TTS）** | `cd agent-python && uv run pytest -q` | **43 / 43 通过** |
+| **Java 单元测试 + MockMvc** | `cd backend-java && .\mvnw.cmd test` | v2.0 初始快照 **95 / 95 通过**（现行以实时输出为准） |
+| **Python 单元测试（RAG / Gate / LLM / LangGraph / Video / TTS）** | `cd agent-python && uv run pytest -q` | v2.0 初始快照 **43 / 43 通过**（现行以实时输出为准） |
+| **Node 无头渲染服务单测** | `npm --prefix render-worker-node test` | 后续新增独立服务套件（以实时输出为准） |
 | **8 页无头浏览器端到端回归** | `TARGET_BASE_URL=http://127.0.0.1:8080 node evaluation/ui-check.mjs` | **9/9 核心流程 + 390px 移动端 7 页零溢出 + 0 控制台报错** |
 | **双环境 Docker Compose 校验** | `docker compose config`（开发 & 2C4G 生产模板） | **DEV & PROD 均通过** |
+| **架构与规则双门禁** | `node scripts/arch-check.mjs --strict` & `veriloop check --fast` | 0 ERROR 阻断 |
 
 ---
 

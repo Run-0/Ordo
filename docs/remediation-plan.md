@@ -135,7 +135,7 @@
 
 ---
 
-### [ ] Phase 5：全量文档刷新 + 防漂移硬门禁升级（`arch-check.mjs` & `.veriloop/`）
+### [x] Phase 5：全量文档刷新 + 防漂移硬门禁升级（`arch-check.mjs` & `.veriloop/`）
 > ⚠️ **开工前须再次确认受保护文件修改授权**：本阶段涉及 `scripts/arch-check.mjs` 与 `.veriloop/**`，提交信息须附 `[guardrail-update]` 标签。
 
 **目标**：让所有文档与当前代码 100% 同步，并建成**机器硬门禁 + 规范流程双保险**，确保未来任何修 Bug、加功能、重构或改旧代码都不会再次漂移。

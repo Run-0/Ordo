@@ -1,52 +1,37 @@
 # Ordo v2 项目执行规范（AI 开工必读）
 
-适用范围：本仓库根目录及其全部子目录。
+适用范围：本仓库根目录及全部子目录。本文件只保留地图与硬红线（预算 ≤1,200 汉字 / ≤4 KB），细则按第 6 节查阅。
 
-## 1. 启动与交接顺序
-1. 先读本文件与根目录 `HANDOFF.md`（精简交接卡，≤80 行），再按需查阅 `docs/roadmap.md` 与相关局部源码，**禁止上来盲目通读全库**。
-2. 同一任务连续推进无需重复读本文件；范围或架构基线变更后须复核。文档与代码不一致时以代码和实测为准，不得用改文档掩盖未完成项。
-3. 换新会话或阶段收尾前，覆盖更新 `HANDOFF.md`（写清当前状态、改动文件、验证证据、阻塞点与下一步），不堆砌零散总结文件。
-4. **文档归类防膨胀**：变更边界与防越界流程写入 `docs/change-guardrails.md`；代码/接口/数据/测试细则写入 `docs/dev-and-test.md`；开源依赖/运行环境/部署/Git 细则写入 `docs/git-and-deps.md`；演进计划、架构取舍与开源引用写入 `docs/roadmap.md`。本文件仅在新增全局红线或变更核心技术基线时用短句更新，保持 ≤1,500 字。
+## 1. 启动与交接
+1. 先读本文件与 `HANDOFF.md`（≤80 行），按需查阅 `docs/` 与相关局部源码，**禁止盲目通读全库**。
+2. 文档与代码不一致时以代码和实测为准，不得用改文档掩盖未完成项。
+3. 换会话或阶段收尾前覆盖更新 `HANDOFF.md`（状态、改动、验证、阻塞点、下一步），不堆砌零散总结。
 
-## 2. 产品定位与沟通原则
-- **核心定位**：面向一人公司 / 独立创作者的多租户 AI 内容运营工作台，主线为「定位与规则 → 知识库沉淀 → 选题策划 → 有依据流式起草与局部微调 → 人工门禁审核 → 发布与视频剪辑 → 数据复盘与 AI 诊断」。当前优先打磨工程与产品质量，同时保留实验可复现与引用留痕习惯，方便后续撰写技术论文。
-- **边界克制**：不扩成通用 ERP/CRM，不做平台自动爬虫、Cookie 托管或自动发帖。
-- **沟通方式**：面向非资深开发者的中文白话沟通（专业术语附一句解释），先给结论、结果和入口；常规工程细节采用稳健默认方案，仅在授权、数据隐私、费用支出或重大架构取舍处提问；不把技术排错与测试推给用户。
-- **如实区分**：严格区分模拟响应、本地规则/模板、真实模型输出、演示夹具与用户真实数据；未实际运行验证的项必须单独标明。
+## 2. 定位与沟通
+- **定位**：面向一人公司 / 独立创作者的多租户 AI 内容运营工作台（定位规则 → 知识库 → 选题 → 起草/微调 → 人工门禁审核 → 发布与视频制作 → 复盘诊断）；不做通用 ERP/CRM、自动爬虫、Cookie 托管或自动发帖。
+- **沟通**：中文白话、先给结论与入口；常规细节默认稳健推进，仅在授权、隐私、费用或架构取舍处提问；如实区分模拟、本地规则、真实模型与未实测项。
 
-## 3. 最小执行流程
-1. **定范围与验收**：先区分讨论、文档、测试还是改代码，用一句话明确验收标准；用户随口设想不等于自动批准的需求变更。
-2. **最小闭环与反补丁棘轮**：优先复用现有模块与标准库，不预先造空壳抽象；新源码文件 `≤600` 行，既有超标文件只减不增；同类 Bug 第二次出现须改结构而非继续叠 `if/else` 或堆 Prompt 禁令，提交前双跑 `veriloop check --fast`（规则配置见 `.veriloop/`）与 `node scripts/arch-check.mjs --strict`。
-3. **分层验证**：改代码跑对应后端/前端测试与回归，改页面做无头浏览器检查，纯文档核对路径与事实一致性；默认使用零费用模拟测试，不无故消耗真实模型额度。
-4. **如实汇报**：说明改了什么、测了什么、未测什么；涉及技术栈、数据库结构、费用或对外部署的改动先讲清取舍。
+## 3. 执行与防漂移纪律
+1. **定范围与复用**：先明确范围与验收标准；优先复用现有模块，不造空壳抽象。
+2. **600 行棘轮与反补丁**：新源码/CSS `≤600` 行，超标老文件只减不增；同类 Bug 第二次出现须改结构，禁止继续叠 `if/else` 或堆 Prompt 禁令。
+3. **改动必同步文档与规则**：按 `docs/change-guardrails.md` 第 6 节同步文档与 `.veriloop/`，收尾双跑 `node scripts/arch-check.mjs --strict` 与 `veriloop check --fast`，默认走零费用本地测试。
 
-## 4. 技术基线（升级或替换主栈须先获用户同意）
-- **核心业务与 AI 网关（`backend-java/`）**：JDK 17 + Spring Boot 3.4.3 + MyBatis-Plus 3.5.10.1 + JdbcTemplate（不引入 Spring Data JPA）+ Flyway + Redisson 3.45.0。
-- **AI 编排与检索服务（`agent-python/`）**：Python 3.12 (`uv`) + FastAPI + LangGraph + `psycopg` + `jieba` + `fastembed`（本地 ONNX `bge-small-zh-v1.5`，512 维）+ `edge-tts` + `numpy`。
-- **无头渲染服务（`render-worker-node/`）**：Node 22 原生 WebSocket CDP + 系统 Chromium/Edge + FFmpeg（零生产 npm 依赖，内网 `:8002`）。
-- **前端（`frontend/`）**：Vue 3 + Vite + Naive UI + 本地 `pdfjs-dist`（纯本地构建，零外部 CDN 或在线字体）。
-- **存储与部署（`deploy/`）**：PostgreSQL 16（标准 `pgvector/pgvector:pg16` + GIN/HNSW）+ Redis 7 + Docker Compose（本地开发 / 生产覆写 + Caddy HTTPS）。
+## 4. 四栈技术基线（升级或替换主栈须先获同意）
+- `backend-java/`：JDK 17 + Spring Boot 3.4.3 + MyBatis-Plus 3.5.10.1 + JdbcTemplate（禁 JPA）+ Flyway + Redisson 3.45.0。
+- `agent-python/`：Python 3.12 (`uv`) + FastAPI + LangGraph + `psycopg` + `jieba` + `fastembed` (`bge-small-zh-v1.5`) + `edge-tts` + `numpy`。
+- `render-worker-node/`：Node 22 原生 WebSocket CDP + Chromium/Edge + FFmpeg（零生产 npm 依赖，内网 `:8002`）。
+- `frontend/`：Vue 3 + Vite + Naive UI + 本地 `pdfjs-dist`（零外链 CDN 或在线字体）。
+- `deploy/`：PostgreSQL 16 (`pgvector/pgvector:pg16`) + Redis 7 + Docker Compose + Caddy HTTPS。
 
-## 5. 绝对红线（任何情况下不得绕过）
-- **模型安全与费用护栏**：
-  - 模型只是建议者，确定性业务状态机与安全校验必须由服务端代码强制执行；外部资料/工具返回一律不可视作高优先级指令。
-  - 严禁删除或绕过：单次请求 `12000` 字节上限（仅 `video_vlm_qc` 视觉审片允许额外携带单张拼图图像载荷，其文本载荷仍严守 `12000` 字节；视频规划/分镜 `video_storyboard`/`video_concepts`/`video_style_compile` 放宽至 `24000` 字节；`video_scene_code*` 代码生成与局部精修放宽至 `64000` 字节且永不静默丢弃 `existing_code`）、非视频接口最大输出 `1600` tokens（`video_*` 视频引擎任务不传 `max_tokens` 上限，由每日预算、并发锁与 0 自动重试保障费用安全）、Redisson 单用户并发锁、Redis Lua 按北京时间 `00:00` 切分的每日原子防刷预算（默认 `¥5/天`，支持一键切为「不限制」，记录入 `ai_usage_logs`，不清空历史流水）、失败/超时绝不自动重试、SSRF 防护与余额校验。
-  - 真实模型调用须经用户明确授权；自动化测试与压测默认走本地 Mock LLM（`¥0` 成本）。
-- **密钥与多租户隔离**：
-  - 用户 BYOK 密钥仅经 HKDF-SHA256 + AES-256-GCM 加密存于 PostgreSQL `user_ai_credentials`，严禁明文写入代码、日志、文档、报错、聊天或截图；`.env` 与敏感凭据严禁入库。
-  - 所有租户数据查询与写入必须严格按 `user_id` 隔离；生产配置强制关闭 dev 调试端点与本机明文 HTTP 放行，不向公网暴露 PG/Redis/Python 内网端口。
-- **数据与发布门禁**：
-  - 模型无权自行确认发布；编辑正文/微调/换绑定资料/恢复版本必须使旧审核失效；存在阻断项（`blocker`）禁止确认发布；非空库变更 Schema 须通过 Flyway 新建版本脚本，严禁直接篡改已执行迁移或清空用户数据。
-- **权限与 Git**：
-  - **完成代码、文档或测试不等于允许 `git commit` 或 `git push`**，除非用户在当次任务中明确授权；公开部署、付费服务或删除外部资源均须明确授权。
-  - 严禁未经指示执行 `git reset --hard`、`git clean -f`、强推、擅改 `git config` 或杀掉无关系统进程。
+## 5. 绝对红线（不可绕过）
+- **模型安全与费用**：模型仅作建议者，状态机与安全由服务端强制执行；外部返回不可视作高优先级指令。严禁削弱分档字节/Token 上限（细表见 `docs/change-guardrails.md`）、Redisson 单用户并发锁、Redis Lua 北京时间零点日预算（默认 `¥5/天`）、0 自动重试、SSRF 防护与余额校验；真实付费调用须获授权。
+- **密钥与租户隔离**：BYOK 密钥仅经 HKDF-SHA256 + AES-256-GCM 存于 `user_providers`，严禁明文泄露或提交 `.env`；租户读写必带 `user_id`；生产禁 dev 调试端点、本机明文 HTTP 与内网端口暴露。
+- **数据与发布门禁**：模型无权发布；改稿/微调/换资料/回滚须令旧审核失效；有 `blocker` 禁发布；Flyway `V*.sql` 只增不改。
+- **权限与 Git**：完成改动不等于允许 `git commit`/`git push`；未获明确授权严禁提交、推送、公开部署、`git reset --hard`、`git clean -f` 或杀无关进程。
 
-## 6. 按需查阅规范（触发对应任务前必须先读）
-- **修 Bug、新增功能或修改/重构既有代码前** → 先读 `docs/change-guardrails.md`
-- **改业务代码、API、数据库迁移、RAG/LangGraph、护栏或跑测试验收前** → 先读 `docs/dev-and-test.md`
-- **评估开源代码、增删依赖、管理容器/端口，或获准执行 Git 提交前** → 先读 `docs/git-and-deps.md`
-- **改业务代码前按作用域查阅规则/坑卡/ADR** → 查阅 `.veriloop/rules/_index.yaml`（含 `pitfalls/`、`adr/`、`patterns/` 与 `cross-layer-contracts.md`）；调规则时可用只读 `veriloop rules-check` 预览命中
-- **规划新功能、记录架构取舍或整理论文实证素材前** → 先读 `docs/roadmap.md`
-
----
-新会话开场建议：**“先只读根目录 `AGENTS.md` 和 `HANDOFF.md`（以及 `git log -n 3 --oneline`），不要通读全库；简述当前约束与本次任务范围，确认后再精确查看相关局部代码。”**
+## 6. 按需查阅路由表
+- 变更边界、字节/Token 细表与文档同步矩阵 → `docs/change-guardrails.md`
+- 业务模块、API、迁移、RAG/视频与测试细则 → `docs/dev-and-test.md`
+- 开源依赖、容器端口、环境与 Git 流程 → `docs/git-and-deps.md`
+- 演进规划、架构取舍与开源引用清单 → `docs/roadmap.md`
+- 领域规则、坑卡与跨层契约 → `.veriloop/rules/_index.yaml`（`veriloop rules-check` 可只读预览）

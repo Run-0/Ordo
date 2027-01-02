@@ -10,7 +10,7 @@
  *   2. Cross-layer architecture boundaries (see docs/change-guardrails.md):
  *      - frontend/src: no v-html/innerHTML, no direct :8001/agent-python, no direct fetch/EventSource to http(s)://, no CDN in index.html.
  *      - backend-java: no Spring Data JPA; non-gateway business modules must not instantiate HTTP clients.
- *      - agent-python: llm/adapters must not import workflows/video; workflows/video must not write user_ai_credentials or PUBLISHED status.
+ *      - agent-python: llm/adapters must not import workflows/video; workflows/video must not write user_providers or PUBLISHED status.
  *      - render-worker-node: zero production npm dependencies; static imports limited to node:* and relative paths.
  *   3. Immutability & test integrity:
  *      - Existing Flyway V*.sql migrations must never be modified/deleted/renamed vs --base (append-only).
@@ -18,12 +18,22 @@
  *   4. Ratchet rule: new source & CSS files <= 600 lines; existing >600-line files must not grow vs --base.
  *   5. Cross-stack catalog parity: BGM IDs, Voice IDs & legacy remaps, Subtitle styles, SQL-vs-Python builtin styles,
  *      and recommendedStyle references stay synchronized across Python, Java, Flyway SQL, and Frontend.
- *   6. Blast-radius & required-test routing: prints affected stacks and matching local verification commands.
+ *   6. Doc/Rule/Docker anti-drift: AGENTS.md byte/line budget, phantom symbol regression guard, dead doc/rule path scan,
+ *      Docker Compose required env parity, and strict Flyway migration doc-sync gate.
+ *   7. Blast-radius, [DOC-SYNC] reminders & required-test routing: prints affected stacks and matching verification commands.
  */
 
 import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
+import {
+  checkAgentsMdBudget,
+  checkDocAndRulePaths,
+  checkDockerComposeParity,
+  checkPhantomSymbols,
+  checkStrictMigrationDocSync,
+  collectDocSyncReminders,
+} from './arch-doc-checks.mjs';
 
 const MAX_NEW_FILE_LINES = 600;
 const SOURCE_ROOTS = [
@@ -200,8 +210,8 @@ function checkCrossLayerBoundaries(allSources, hardErrors) {
       }
     }
     if (p.startsWith('agent-python/app/workflows/') || p.startsWith('agent-python/app/video/')) {
-      if (/\b(?:INSERT\s+INTO|UPDATE|DELETE\s+FROM)\s+user_ai_credentials\b/i.test(content)) {
-        hardErrors.push(`[Boundary] Python workflows must not mutate user_ai_credentials: ${p}`);
+      if (/\b(?:INSERT\s+INTO|UPDATE|DELETE\s+FROM)\s+(?:user_providers|user_ai_credentials)\b/i.test(content)) {
+        hardErrors.push(`[Boundary] Python workflows must not mutate user_providers: ${p}`);
       }
       if (/\bUPDATE\s+items\b[\s\S]{0,160}\bPUBLISHED\b/i.test(content)) {
         hardErrors.push(`[Boundary] Python workflows must not set items status to PUBLISHED: ${p}`);
@@ -460,12 +470,15 @@ function summarizeBlastRadius(allChanged) {
     docs: [],
   };
   for (const p of allChanged) {
+    if (p.endsWith('.md')) {
+      domains.docs.push(p);
+      continue;
+    }
     if (p.startsWith('backend-java/src/main/resources/db/migration/')) domains.migration.push(p);
     if (p.startsWith('backend-java/')) domains.java.push(p);
     else if (p.startsWith('agent-python/')) domains.python.push(p);
     else if (p.startsWith('frontend/')) domains.frontend.push(p);
     else if (p.startsWith('render-worker-node/')) domains.worker.push(p);
-    else if (p.startsWith('docs/') || p === 'AGENTS.md' || p === 'HANDOFF.md') domains.docs.push(p);
   }
   const activeCodeStacks = ['java', 'python', 'frontend', 'worker'].filter(k => domains[k].length > 0);
   const requiredChecks = [];
@@ -498,6 +511,13 @@ function main() {
   checkFlywayImmutability(hardErrors);
   checkChangedSecretsAndSkippedTests(trackedChanged, untracked, hardErrors);
   checkCrossStackCatalogParity(hardErrors);
+
+  // 3b. Doc/Rule/Docker anti-drift checks
+  checkAgentsMdBudget(repoRoot, hardErrors);
+  checkPhantomSymbols(repoRoot, hardErrors);
+  checkDocAndRulePaths(repoRoot, hardErrors);
+  checkDockerComposeParity(repoRoot, hardErrors);
+  checkStrictMigrationDocSync(baseRef, allChanged, strict, hardErrors, runGit);
 
   // 4. Ratchet check on modified + untracked source files vs baseRef
   const changedSources = [...allChanged].filter(isTrackedSourcePath).sort();
@@ -542,6 +562,11 @@ function main() {
       console.log('Required local verification commands for changed stacks:');
       for (const cmd of requiredChecks) console.log(`  - ${cmd}`);
     }
+    const docSyncReminders = collectDocSyncReminders(allChanged, untracked, baseRef, runGit);
+    if (docSyncReminders.length > 0) {
+      console.log('Targeted [DOC-SYNC] checklist for this diff:');
+      for (const r of docSyncReminders) console.log(`  [DOC-SYNC] ${r}`);
+    }
   }
 
   if (ratchetWarnings.length > 0) {
@@ -561,7 +586,7 @@ function main() {
     console.error('\n[FAIL] --strict enabled and ratchet violations found.');
     process.exit(1);
   }
-  console.log('[PASS] Boundary, catalog parity, Flyway immutability, test integrity & security checks passed.');
+  console.log('[PASS] Boundary, catalog parity, doc/rule/Docker anti-drift, Flyway immutability, test integrity & security checks passed.');
 }
 
 main();

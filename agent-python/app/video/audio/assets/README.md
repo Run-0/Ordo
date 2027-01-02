@@ -12,3 +12,12 @@ Drop any **CC0** 16-bit PCM WAV recordings (recommended: 44.1 kHz, peak-normaliz
 - `bass_drop.wav` (0.8–1.0s deep sub-impact landing)
 - `pop.wav` / `thump.wav` / `chime.wav`
 - `ambient_nocturne.wav` / `ambient_fable.wav` (loopable ~`-28 dBFS` subtle room-tone bed)
+
+## Built-in BGM Loops (Optional CC0 Overrides)
+
+`agent-python/app/video/audio/bgm_catalog.py` (`synthesize_procedural_bgm_wav`) also checks this directory for `bgm_{mood}.wav` before falling back to the built-in NumPy multi-track DSP synthesizer. Drop any CC0 loopable 44.1 kHz 16-bit PCM WAV using one of the 15 registered `mood` slugs below to override that track:
+
+- `bgm_boombap_vinyl.wav` / `bgm_boombap_midnight.wav` / `bgm_jazzhop_nujabes.wav` / `bgm_boombap_ny90s.wav`
+- `bgm_trap_dark.wav` / `bgm_trap_velvet.wav` / `bgm_drill_uk.wav` / `bgm_gfunk_westcoast.wav` / `bgm_trap_cloud.wav`
+- `bgm_cinema_cello.wav` / `bgm_zen_felt_piano.wav` / `bgm_editorial_plucks.wav`
+- `bgm_warm_explainer.wav` / `bgm_tech_minimal.wav` / `bgm_data_brief.wav`
