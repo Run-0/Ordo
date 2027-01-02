@@ -39,12 +39,19 @@ modules:
       - "backend-java/src/main/java/com/ordo/modules/workspace/**"
       - "backend-java/src/main/java/com/ordo/modules/importer/**"
       - "backend-java/src/main/java/com/ordo/modules/report/**"
-    forbid_imports_from: ["java-gateway", "java-ai", "java-video", "java-item"]
+    forbid_imports_from: ["java-gateway", "java-ai", "java-video", "java-item-domain", "java-item-controller"]
     description: "Core workspace/importer/report domain layer must not depend on gateway, AI, item, or video orchestration."
-  - name: "java-item"
-    paths: ["backend-java/src/main/java/com/ordo/modules/item/**"]
+  - name: "java-item-domain"
+    paths:
+      - "backend-java/src/main/java/com/ordo/modules/item/entity/**"
+      - "backend-java/src/main/java/com/ordo/modules/item/mapper/**"
+      - "backend-java/src/main/java/com/ordo/modules/item/service/**"
+    forbid_imports_from: ["java-gateway", "java-ai", "java-video", "java-item-controller"]
+    description: "Item state machine domain layer stays pure and never calls AI, gateway, or video orchestration."
+  - name: "java-item-controller"
+    paths: ["backend-java/src/main/java/com/ordo/modules/item/controller/**"]
     forbid_imports_from: ["java-gateway", "java-video"]
-    description: "Item state machine & controller may delegate to java-ai but never directly to gateway or video."
+    description: "HTTP controller layer routing item CRUD to java-item-domain and AI draft/refine/review to java-ai."
   - name: "java-guard"
     paths: ["backend-java/src/main/java/com/ordo/guard/**"]
     description: "Redis rate limiter, Redisson concurrency lock, and Lua atomic daily budget."
