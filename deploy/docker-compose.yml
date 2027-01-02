@@ -79,6 +79,7 @@ services:
       UVICORN_WORKERS: ${UVICORN_WORKERS:-1}
       INTERNAL_TOKEN: ${INTERNAL_TOKEN:-ordo-dev-internal-token-change-me}
       DATABASE_URL: postgresql://${POSTGRES_USER:-ordo}:${POSTGRES_PASSWORD:-ordo_dev_pass}@postgres:5432/${POSTGRES_DB:-ordo_v2}
+      BACKEND_BASE_URL: http://backend-java:8080
       RENDER_WORKER_URL: http://render-worker-node:8002
       VIDEO_TMP_DIR: /data/video_tmp
       VIDEO_MEDIA_DIR: /data/video_media
@@ -135,6 +136,7 @@ services:
       COOKIE_SECURE_MODE: ${COOKIE_SECURE_MODE:-auto}
       TRUST_PROXY: ${TRUST_PROXY:-false}
       DEV_ENDPOINTS_ENABLED: ${DEV_ENDPOINTS_ENABLED:-true}
+      ADMIN_EMAIL: ${ADMIN_EMAIL:-}
       MAIL_MODE: ${MAIL_MODE:-console}
       MAIL_FROM: ${MAIL_FROM:-no-reply@ordo.local}
       MAIL_FROM_NAME: ${MAIL_FROM_NAME:-Ordo}

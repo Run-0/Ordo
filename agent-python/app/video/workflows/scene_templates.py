@@ -23,11 +23,6 @@ from app.video.workflows.scene_templates_motion import (
 from app.video.workflows.shot_recipes import CONCRETE_VISUAL_MODES
 
 __all__ = [
-    "_extract_number_highlight",
-    "_html_escape",
-    "_normalize_template_cues",
-    "_render_extended_recipe_template",
-    "_safe_json_for_script",
     "_smart_clip_text",
     "generate_deterministic_cinema_16x9_code",
 ]

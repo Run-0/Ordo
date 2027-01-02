@@ -1408,32 +1408,6 @@ h1, h2, h3, p, ul, ol {
   gap: 8px;
 }
 
-.check-item {
-  padding: 10px 14px;
-  border-radius: 10px;
-  font-size: 13.5px;
-  line-height: 1.55;
-  border-left: 3px solid transparent;
-}
-
-.check-item.pass {
-  background: var(--ok-bg);
-  color: var(--ok-text);
-  border-left-color: var(--ok-border);
-}
-
-.check-item.warning {
-  background: var(--warn-bg);
-  color: var(--warn-text);
-  border-left-color: var(--warn-border);
-}
-
-.check-item.blocker {
-  background: var(--err-bg);
-  color: var(--err-text);
-  border-left-color: var(--err-border);
-}
-
 /* 引用与资料卡 */
 .citation-aside-head {
   display: flex;
@@ -1510,13 +1484,7 @@ h1, h2, h3, p, ul, ol {
   color: var(--text-primary);
 }
 
-/* 数据复盘分栏 */
-.report-split {
-  display: grid;
-  grid-template-columns: 1.1fr 0.9fr;
-  gap: 24px;
-}
-
+/* 数据复盘统计卡片 */
 .stat-row {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
@@ -1541,12 +1509,6 @@ h1, h2, h3, p, ul, ol {
   font-size: 20px;
   font-weight: 650;
   color: var(--text-primary);
-}
-
-.metrics-grid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 12px;
 }
 
 .table-scroll {
@@ -1905,7 +1867,6 @@ h1, h2, h3, p, ul, ol {
     border-radius: 14px;
   }
 
-  .report-split,
   .form-two-col,
   .stat-row,
   .settings-modal-shell {

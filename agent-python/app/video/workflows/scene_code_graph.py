@@ -81,7 +81,6 @@ class SceneCodeState(TypedDict, total=False):
     style_markdown: str
     style_meta: dict[str, Any]
     audio_mode: str
-    burn_subtitles: bool
     instruction: str
     existing_code: str
     selected_cue_indices: list[int]
@@ -433,7 +432,6 @@ def generate_scene_code_with_qc(
     style_markdown: str | None = None,
     style_meta: dict[str, Any] | None = None,
     audio_mode: str = "cinema_sfx",
-    burn_subtitles: bool = True,
     instruction: str = "",
     existing_code: str = "",
     selected_cue_indices: list[int] | None = None,
@@ -483,7 +481,6 @@ def generate_scene_code_with_qc(
             "style_markdown": resolved_md,
             "style_meta": resolved_meta,
             "audio_mode": audio_mode,
-            "burn_subtitles": burn_subtitles,
             "instruction": instruction,
             "existing_code": existing_code,
             "selected_cue_indices": norm_selected_cues,

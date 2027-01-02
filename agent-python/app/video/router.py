@@ -9,7 +9,6 @@ from fastapi import APIRouter
 from pydantic import BaseModel, Field
 
 from app.llm.client import LlmConfig, WorkflowError
-from app.tts.edge_tts_service import VOICE_PRESETS
 from app.video.audio.bgm_catalog import BUILTIN_BGM_CATALOG, analyze_bgm_beats
 from app.video.audio.mux import mux_final_video, resolve_ffmpeg_bin
 from app.video.path_guard import make_safe_work_dir, resolve_within_media_root
@@ -241,11 +240,6 @@ def list_builtin_styles():
 @router.get("/bgm/catalog")
 def list_bgm_catalog():
     return {"ok": True, "tracks": list(BUILTIN_BGM_CATALOG)}
-
-
-@router.get("/voices")
-def list_voices():
-    return {"ok": True, "voices": list(VOICE_PRESETS)}
 
 
 @router.post("/bgm/analyze")

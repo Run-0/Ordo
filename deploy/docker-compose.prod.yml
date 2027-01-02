@@ -49,6 +49,7 @@ services:
       APP_ENV: prod
       UVICORN_WORKERS: 1
       ALLOW_LOCAL_HTTP: "false"
+      BACKEND_BASE_URL: http://backend-java:8080
       INTERNAL_TOKEN: ${INTERNAL_TOKEN:?INTERNAL_TOKEN must be set in .env}
     mem_limit: 768m
 

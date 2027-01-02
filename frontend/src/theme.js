@@ -340,8 +340,6 @@ export function buildThemeOverrides({ dark = false, accent = 'coral', liquidGlas
   };
 }
 
-export const iosThemeOverrides = buildThemeOverrides();
-
 export const PAGE_NAMES = {
   planning: '待写选题',
   idea: '评估新想法',

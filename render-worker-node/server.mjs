@@ -13,7 +13,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { isHtmlSceneCode, killProcessTree, removeDirWithRetry } from './core/html_runner.mjs';
+import { killProcessTree, removeDirWithRetry } from './core/html_runner.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const RUNNER_PATH = path.join(__dirname, 'core', 'sandbox_runner.mjs');
@@ -514,13 +514,12 @@ export function createRenderServer({ enableAutoSweep = true } = {}) {
         const resolvedMode = isPreviewRoute
           ? 'preview'
           : (isQcRoute ? (body.previewOutputPath ? 'qc_and_preview' : 'qc') : 'render');
-        // Scale timeout cleanly for 16:9 continuous segments & headless HTML+SVG rendering
-        const htmlEngine = isHtmlSceneCode(body.code);
+        // Scale timeout cleanly for continuous segments & headless HTML+SVG rendering
         const baseTimeoutMs = resolvedMode === 'qc'
-          ? Math.max(Number(process.env.RENDER_TIMEOUT_QC_MS || (htmlEngine ? 65_000 : 50_000)), Math.round(duration * (htmlEngine ? 4_500 : 3_500)))
+          ? Math.max(Number(process.env.RENDER_TIMEOUT_QC_MS || 65_000), Math.round(duration * 4_500))
           : (fps <= 30
-            ? Math.max(Number(process.env.RENDER_TIMEOUT_30FPS_MS || (htmlEngine ? 150_000 : 120_000)), Math.round(duration * (htmlEngine ? 10_000 : 8_000)))
-            : Math.max(Number(process.env.RENDER_TIMEOUT_60FPS_MS || (htmlEngine ? 220_000 : 150_000)), Math.round(duration * (htmlEngine ? 18_000 : 16_000))));
+            ? Math.max(Number(process.env.RENDER_TIMEOUT_30FPS_MS || 150_000), Math.round(duration * 10_000))
+            : Math.max(Number(process.env.RENDER_TIMEOUT_60FPS_MS || 220_000), Math.round(duration * 18_000)));
 
         const job = {
           ...body,

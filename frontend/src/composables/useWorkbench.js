@@ -96,7 +96,7 @@ export function useWorkbench() {
       return;
     }
 
-    // Fallback before NotificationBridge mounts
+    // Fallback before AppToastHost mounts
     window.clearTimeout(toastTimer);
     toast.message = content ? `${title}：${content}` : title;
     toast.error = type === 'error';

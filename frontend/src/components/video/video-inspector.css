@@ -293,7 +293,6 @@
 .vp-scene-edit-sub-row { display: flex; gap: 8px; align-items: center; }
 .vp-sub-time { font-family: monospace; color: var(--text-secondary); }
 .vp-sub-verb { font-size: 11.5px; color: var(--text-secondary); line-height: 1.45; }
-.vp-divider { border: none; border-top: 1px solid var(--border-subtle, rgba(0, 0, 0, 0.08)); margin: 4px 0; }
 
 /* Scene Version History Panel (deduplicated .vp-version-item) */
 .vp-version-panel {
@@ -307,7 +306,6 @@
   overflow-y: auto;
 }
 .vp-version-panel-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 12px; }
-.vp-version-mem-hint { font-size: 11px; color: var(--text-secondary); }
 .vp-version-list { display: flex; flex-direction: column; gap: 6px; }
 .vp-version-item {
   padding: 8px 10px;
