@@ -14,7 +14,6 @@ import com.ordo.modules.item.service.ItemService;
 import com.ordo.modules.workspace.repository.WorkspaceRepository;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.slf4j.MDC;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.http.HttpStatus;
@@ -26,13 +25,10 @@ import reactor.core.publisher.Flux;
 
 import java.io.IOException;
 import java.math.BigDecimal;
-import java.math.RoundingMode;
-import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.UUID;
 import java.util.concurrent.Executor;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
@@ -103,7 +99,7 @@ public class AiStreamingService {
 
         workspaceRepository.ensureUserWorkspaceInitialized(userId);
         Map<String, Object> beforeState = workspaceRepository.loadState(userId);
-        Map<String, Object> item = findItemInState(beforeState, itemId);
+        Map<String, Object> item = AiUsageSupport.findItemInState(beforeState, itemId);
         if (item == null) {
             throw ApiException.notFound("内容不存在。");
         }
@@ -113,14 +109,14 @@ public class AiStreamingService {
 
         int originalRevision = item.get("revision") instanceof Number n ? n.intValue() : 0;
         String originalSourcesJson = ItemService.sourcesFingerprint(beforeState.get("sources"), objectMapper);
-        String originalProfileJson = writeJsonSafe(beforeState.get("profile"));
+        String originalProfileJson = AiUsageSupport.writeJsonSafe(objectMapper, beforeState.get("profile"));
 
         GuardedSession session = acquireGuardedSession(userId, "AI 资料起草", "studio", sseRequested);
         Map<String, Object> payload = new LinkedHashMap<>();
         payload.put("userId", userId);
         payload.put("syncDb", true);
-        payload.put("llmConfig", session.llmConfigMap());
-        Map<String, Object> embeddingPayload = resolveEmbeddingPayloadSafe(userId);
+        payload.put("llmConfig", session.llmConfigMap);
+        Map<String, Object> embeddingPayload = AiUsageSupport.resolveEmbeddingPayloadSafe(embeddingService, userId, log, "draft");
         if (embeddingPayload != null) {
             payload.put("embeddingConfig", embeddingPayload);
         }
@@ -136,12 +132,12 @@ public class AiStreamingService {
                 originalProfileJson,
                 result,
                 session.providerLabel(),
-                session.active().model()
+                session.active.model()
         );
 
         Flux<ServerSentEvent<String>> flux;
         try {
-            flux = pythonWorkflowClient.streamDraftWorkflow(payload, session.traceId());
+            flux = pythonWorkflowClient.streamDraftWorkflow(payload, session.traceId);
         } catch (RuntimeException ex) {
             session.settleAndReleaseOnce(List.of());
             throw ex;
@@ -166,7 +162,7 @@ public class AiStreamingService {
 
         workspaceRepository.ensureUserWorkspaceInitialized(userId);
         Map<String, Object> beforeState = workspaceRepository.loadState(userId);
-        Map<String, Object> item = findItemInState(beforeState, itemId);
+        Map<String, Object> item = AiUsageSupport.findItemInState(beforeState, itemId);
         if (item == null) {
             throw ApiException.notFound("内容不存在。");
         }
@@ -194,12 +190,12 @@ public class AiStreamingService {
         }
 
         String originalSourcesJson = ItemService.sourcesFingerprint(beforeState.get("sources"), objectMapper);
-        String originalProfileJson = writeJsonSafe(beforeState.get("profile"));
+        String originalProfileJson = AiUsageSupport.writeJsonSafe(objectMapper, beforeState.get("profile"));
 
         GuardedSession session = acquireGuardedSession(userId, "AI 局部微调", "studio", sseRequested);
         Map<String, Object> payload = new LinkedHashMap<>();
         payload.put("userId", userId);
-        payload.put("llmConfig", session.llmConfigMap());
+        payload.put("llmConfig", session.llmConfigMap);
         payload.put("state", beforeState);
         payload.put("item", item);
         payload.put("instruction", instruction);
@@ -216,12 +212,12 @@ public class AiStreamingService {
                 instruction,
                 result,
                 session.providerLabel(),
-                session.active().model()
+                session.active.model()
         );
 
         Flux<ServerSentEvent<String>> flux;
         try {
-            flux = pythonWorkflowClient.streamRefineWorkflow(payload, session.traceId());
+            flux = pythonWorkflowClient.streamRefineWorkflow(payload, session.traceId);
         } catch (RuntimeException ex) {
             session.settleAndReleaseOnce(List.of());
             throw ex;
@@ -301,7 +297,7 @@ public class AiStreamingService {
                             return;
                         }
                         Map<String, Object> parsed = parseJsonObjectSafe(rawData);
-                        List<Map<String, Object>> usageRecords = extractUsageRecords(parsed);
+                        List<Map<String, Object>> usageRecords = AiUsageSupport.extractUsageRecords(parsed);
                         runSseTaskSafe(() -> {
                             try {
                                 session.settleUsageOnce(usageRecords);
@@ -327,7 +323,7 @@ public class AiStreamingService {
                             return;
                         }
                         Map<String, Object> parsed = parseJsonObjectSafe(rawData);
-                        finishSseWithError(session, emitter, extractUsageRecords(parsed), stripInternalErrorFields(parsed, fallbackError));
+                        finishSseWithError(session, emitter, AiUsageSupport.extractUsageRecords(parsed), stripInternalErrorFields(parsed, fallbackError));
                     }
                 },
                 err -> {
@@ -400,14 +396,14 @@ public class AiStreamingService {
             }
 
             if (terminalError != null) {
-                session.settleAndReleaseOnce(extractUsageRecords(terminalError));
+                session.settleAndReleaseOnce(AiUsageSupport.extractUsageRecords(terminalError));
                 throw toApiException(terminalError, fallbackError);
             }
             if (terminalResult == null) {
                 session.settleAndReleaseOnce(List.of());
                 throw new ApiException(HttpStatus.BAD_GATEWAY, fallbackError);
             }
-            session.settleUsageOnce(extractUsageRecords(terminalResult));
+            session.settleUsageOnce(AiUsageSupport.extractUsageRecords(terminalResult));
             return onResult.apply(terminalResult);
         } catch (ApiException ex) {
             throw ex;
@@ -424,7 +420,7 @@ public class AiStreamingService {
         ConnectionRepository.GuardSettingsRow guardSettings = connectionRepository.getOrCreateGuardSettings(userId);
         String dayKey = budgetService.currentDbDayKey();
         BigDecimal dbTodaySpent = connectionRepository.getTodaySpentCny(userId, dayKey);
-        String traceId = currentTraceId();
+        String traceId = AiUsageSupport.currentTraceId();
 
         AiConcurrencyLockService.LockHandle lockHandle = sseRequested
                 ? lockService.tryAcquireAsync(userId, taskLabel, page)
@@ -437,18 +433,7 @@ public class AiStreamingService {
             throw ex;
         }
 
-        Map<String, Object> llmConfig = new LinkedHashMap<>();
-        llmConfig.put("providerId", active.providerId());
-        llmConfig.put("providerName", active.providerName());
-        llmConfig.put("baseUrl", active.baseUrl());
-        llmConfig.put("model", active.model());
-        llmConfig.put("apiKey", active.apiKey() == null ? "" : active.apiKey());
-        llmConfig.put("allowLocalHttp", properties.guard().allowLocalHttp());
-        llmConfig.put("checkBalance", "DeepSeek".equals(active.providerId()));
-        llmConfig.put("thinkingMode", active.thinkingMode() != null ? active.thinkingMode() : "default");
-        llmConfig.put("thinkingDialect", active.thinkingDialect() != null ? active.thinkingDialect() : "none");
-        llmConfig.put("apiProtocol", active.apiProtocol() != null ? active.apiProtocol() : "openai_chat");
-
+        Map<String, Object> llmConfig = AiUsageSupport.buildLlmConfigMap(active, properties.guard().allowLocalHttp());
         return new GuardedSession(userId, taskLabel, traceId, active, lockHandle, reservation, llmConfig);
     }
 
@@ -481,18 +466,6 @@ public class AiStreamingService {
             this.llmConfigMap = llmConfigMap;
         }
 
-        private String traceId() {
-            return traceId;
-        }
-
-        private ConnectionService.ResolvedLlmConfig active() {
-            return active;
-        }
-
-        private Map<String, Object> llmConfigMap() {
-            return llmConfigMap;
-        }
-
         private String providerLabel() {
             return (active.providerName() != null && !active.providerName().isBlank())
                     ? active.providerName()
@@ -509,7 +482,9 @@ public class AiStreamingService {
             }
             BigDecimal actualCny = BigDecimal.ZERO;
             try {
-                actualCny = persistAndSumUsage(userId, reservation.dbDayKey(), active, taskLabel, traceId, usageRecords);
+                actualCny = AiUsageSupport.persistAndSumUsage(
+                        connectionRepository, userId, reservation.dbDayKey(), active, taskLabel, traceId, usageRecords
+                );
             } catch (Exception ex) {
                 log.error("Failed to persist streaming usage logs userId={}: {}", userId, ex.getMessage());
             } finally {
@@ -541,77 +516,9 @@ public class AiStreamingService {
         }
     }
 
-    private BigDecimal persistAndSumUsage(
-            long userId,
-            String dayKey,
-            ConnectionService.ResolvedLlmConfig active,
-            String defaultTaskLabel,
-            String traceId,
-            List<Map<String, Object>> usageRecords
-    ) {
-        if (usageRecords == null || usageRecords.isEmpty()) {
-            return BigDecimal.ZERO;
-        }
-        BigDecimal totalSuccessCny = BigDecimal.ZERO;
-        for (Map<String, Object> rec : usageRecords) {
-            if (rec == null) continue;
-            String id = rec.get("requestId") instanceof String s && !s.isBlank() ? s : UUID.randomUUID().toString();
-            String provider = rec.get("provider") instanceof String s && !s.isBlank() ? s : active.providerId();
-            String model = rec.get("model") instanceof String s && !s.isBlank() ? s : active.model();
-            String status = "success".equals(rec.get("status")) ? "success" : "failed";
-            int promptTokens = toNonNegInt(rec.get("promptTokens"));
-            int completionTokens = toNonNegInt(rec.get("completionTokens"));
-            int totalTokens = toNonNegInt(rec.get("totalTokens"));
-            if (totalTokens == 0 && (promptTokens > 0 || completionTokens > 0)) {
-                totalTokens = promptTokens + completionTokens;
-            }
-            BigDecimal estCny = toBigDecimal(rec.get("estimatedCny")).setScale(6, RoundingMode.HALF_UP);
-            String errMsg = rec.get("errorMessage") instanceof String s ? s : null;
-            String label = rec.get("taskLabel") instanceof String s && !s.isBlank() ? s : defaultTaskLabel;
-            Integer ttftMs = rec.get("ttftMs") instanceof Number n ? n.intValue() : null;
-            Integer latencyMs = rec.get("latencyMs") instanceof Number n ? n.intValue() : null;
-
-            connectionRepository.insertUsageLog(
-                    userId,
-                    id,
-                    dayKey,
-                    provider,
-                    model,
-                    status,
-                    promptTokens,
-                    completionTokens,
-                    totalTokens,
-                    estCny,
-                    errMsg,
-                    label,
-                    traceId,
-                    ttftMs,
-                    latencyMs
-            );
-            boolean isEmbeddingLog = label != null && label.startsWith("embedding_");
-            if (!isEmbeddingLog && estCny.signum() > 0) {
-                totalSuccessCny = totalSuccessCny.add(estCny);
-            }
-        }
-        return totalSuccessCny;
-    }
-
-    private Map<String, Object> resolveEmbeddingPayloadSafe(long userId) {
-        if (embeddingService == null) {
-            return null;
-        }
-        try {
-            return embeddingService.resolveInternalPayload(userId);
-        } catch (Exception ex) {
-            log.warn("Failed to resolve embeddingConfig for draft userId={}, degrading to default: {}", userId, ex.getMessage());
-            return null;
-        }
-    }
-
     private void sendSseEventAndComplete(SseEmitter emitter, String eventName, Object payload) {
         try {
-            String json = objectMapper.writeValueAsString(payload);
-            emitter.send(SseEmitter.event().name(eventName).data(json));
+            emitter.send(SseEmitter.event().name(eventName).data(objectMapper.writeValueAsString(payload)));
             emitter.complete();
         } catch (IOException | IllegalStateException ex) {
             log.debug("SSE emitter already closed when sending {}: {}", eventName, ex.getMessage());
@@ -623,36 +530,25 @@ public class AiStreamingService {
     }
 
     private static Map<String, Object> toErrorPayload(ApiException ex) {
-        Map<String, Object> out = new LinkedHashMap<>();
-        out.put("error", ex.getMessage());
-        out.put("status", ex.getStatus().value());
-        if (ex.getCode() != null && !ex.getCode().isBlank()) {
-            out.put("code", ex.getCode());
-        }
-        if (ex.getGap() != null) {
-            out.put("gap", ex.getGap());
-        }
-        if (ex.getDetails() != null) {
-            out.put("details", ex.getDetails());
-        }
-        return out;
+        return buildErrorMap(ex.getMessage(), ex.getStatus().value(), ex.getCode(), ex.getGap(), ex.getDetails());
     }
 
     private static Map<String, Object> stripInternalErrorFields(Map<String, Object> raw, String fallbackError) {
-        Map<String, Object> out = new LinkedHashMap<>();
         String msg = raw.get("error") instanceof String s && !s.isBlank() ? s : fallbackError;
         int status = raw.get("status") instanceof Number n ? n.intValue() : 500;
+        String code = raw.get("code") instanceof String c && !c.isBlank() ? c : null;
+        Object gap = raw.get("gap") instanceof Map<?, ?> g ? g : null;
+        Object details = raw.get("details") instanceof Map<?, ?> d ? d : null;
+        return buildErrorMap(msg, status, code, gap, details);
+    }
+
+    private static Map<String, Object> buildErrorMap(String msg, int status, String code, Object gap, Object details) {
+        Map<String, Object> out = new LinkedHashMap<>();
         out.put("error", msg);
         out.put("status", status);
-        if (raw.get("code") instanceof String c && !c.isBlank()) {
-            out.put("code", c);
-        }
-        if (raw.get("gap") instanceof Map<?, ?> g) {
-            out.put("gap", g);
-        }
-        if (raw.get("details") instanceof Map<?, ?> d) {
-            out.put("details", d);
-        }
+        if (code != null && !code.isBlank()) out.put("code", code);
+        if (gap != null) out.put("gap", gap);
+        if (details != null) out.put("details", details);
         return out;
     }
 
@@ -661,9 +557,7 @@ public class AiStreamingService {
         String msg = raw.get("error") instanceof String s && !s.isBlank() ? s : fallbackError;
         int codeInt = raw.get("status") instanceof Number n ? n.intValue() : 500;
         HttpStatus status = HttpStatus.resolve(codeInt);
-        if (status == null) {
-            status = HttpStatus.INTERNAL_SERVER_ERROR;
-        }
+        if (status == null) status = HttpStatus.INTERNAL_SERVER_ERROR;
         String code = raw.get("code") instanceof String c && !c.isBlank() ? c : null;
         Map<String, Object> gap = raw.get("gap") instanceof Map<?, ?> g ? (Map<String, Object>) g : null;
         Map<String, Object> details = raw.get("details") instanceof Map<?, ?> d ? (Map<String, Object>) d : null;
@@ -676,60 +570,5 @@ public class AiStreamingService {
         } catch (Exception ex) {
             return Map.of();
         }
-    }
-
-    @SuppressWarnings("unchecked")
-    private static Map<String, Object> findItemInState(Map<String, Object> state, String itemId) {
-        if (state == null || !(state.get("items") instanceof List<?> items)) {
-            return null;
-        }
-        for (Object obj : items) {
-            if (obj instanceof Map<?, ?> m && itemId.equals(m.get("id"))) {
-                return (Map<String, Object>) m;
-            }
-        }
-        return null;
-    }
-
-    @SuppressWarnings("unchecked")
-    private static List<Map<String, Object>> extractUsageRecords(Map<String, Object> payload) {
-        if (payload == null || !(payload.get("usageRecords") instanceof List<?> rawList)) {
-            return List.of();
-        }
-        List<Map<String, Object>> out = new ArrayList<>();
-        for (Object obj : rawList) {
-            if (obj instanceof Map<?, ?> m) {
-                out.add((Map<String, Object>) m);
-            }
-        }
-        return out;
-    }
-
-    private String writeJsonSafe(Object obj) {
-        try {
-            return objectMapper.writeValueAsString(obj);
-        } catch (Exception ex) {
-            return "";
-        }
-    }
-
-    private static int toNonNegInt(Object val) {
-        return val instanceof Number n ? Math.max(0, n.intValue()) : 0;
-    }
-
-    private static BigDecimal toBigDecimal(Object val) {
-        if (val == null) return BigDecimal.ZERO;
-        if (val instanceof BigDecimal bd) return bd;
-        if (val instanceof Number n) return BigDecimal.valueOf(n.doubleValue());
-        try {
-            return new BigDecimal(val.toString());
-        } catch (Exception ex) {
-            return BigDecimal.ZERO;
-        }
-    }
-
-    private static String currentTraceId() {
-        String id = MDC.get("traceId");
-        return (id == null || id.isBlank()) ? UUID.randomUUID().toString() : id;
     }
 }

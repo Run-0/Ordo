@@ -70,4 +70,30 @@ class TtsControllerTest {
         );
         assertEquals(HttpStatus.SERVICE_UNAVAILABLE, ex.getStatus());
     }
+
+    @Test
+    void synthesizeCachesNonZeroRateShortPreviewsAndEvictsFifoAtCapacity() {
+        Map<String, Object> synthResp = Map.of("audioBase64", "SUQz", "mimeType", "audio/mpeg", "durationMs", 900);
+        when(pythonWorkflowClient.synthesizeTts(anyMap(), anyString())).thenReturn(synthResp);
+
+        // Same (voice, roundedRate, text) should hit cache without repeating rate limit or Python RPC
+        Map<String, Object> first = controller.synthesize(principal, Map.of("text", "加速试听", "rate", 15));
+        Map<String, Object> second = controller.synthesize(principal, Map.of("text", "  加速试听  ", "rate", "15.0"));
+        assertEquals("SUQz", first.get("audioBase64"));
+        assertEquals("SUQz", second.get("audioBase64"));
+        verify(pythonWorkflowClient, times(1)).synthesizeTts(anyMap(), anyString());
+        verify(rateLimiter, times(1)).consumeWindow(eq("tts"), eq("u:42"), eq(30), eq(60_000L), anyString());
+
+        // Fill cache beyond 32 entries: eldest entry ("加速试听") should be evicted while newest stays cached
+        for (int i = 0; i < TtsService.SHORT_CACHE_MAX; i++) {
+            controller.synthesize(principal, Map.of("text", "条目" + i, "rate", 0));
+        }
+        // Newest entry ("条目31") must still be cached (no new RPC)
+        controller.synthesize(principal, Map.of("text", "条目31", "rate", 0));
+        verify(pythonWorkflowClient, times(1 + TtsService.SHORT_CACHE_MAX)).synthesizeTts(anyMap(), anyString());
+
+        // Eldest entry ("加速试听") was evicted so it triggers a fresh RPC
+        controller.synthesize(principal, Map.of("text", "加速试听", "rate", 15));
+        verify(pythonWorkflowClient, times(2 + TtsService.SHORT_CACHE_MAX)).synthesizeTts(anyMap(), anyString());
+    }
 }

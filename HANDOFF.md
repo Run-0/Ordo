@@ -1,28 +1,23 @@
 # Ordo v2 交接卡（HANDOFF）
 
-> 更新日期：2027-01-02 | 当前分支：`main`（全仓架构治理计划 `docs/remediation-plan.md` 进度：**Phase 1 / 6 已完成**；Phase 5 受保护门禁修改已获用户预先授权）
+> 更新日期：2027-01-02 | 当前分支：`main`（全仓架构治理计划 `docs/remediation-plan.md` 进度：**Phase 2 / 6 已完成**；Phase 5 受保护门禁修改已获用户预先授权）
 
 ## 当前状态
-1. **已完成 Phase 1（隐藏实伤修复 + 桶 A 死代码/死 CSS/无用依赖清理）**：
-   - **Docker 与跨栈暗伤修复**：
-     - `deploy/docker-compose.yml` 与 `deploy/docker-compose.prod.yml` 为 `agent-python` 补齐 `BACKEND_BASE_URL: http://backend-java:8080`；`backend-java` 增加可选 `ADMIN_EMAIL` 透传；更新 `deploy/.env.example` `INTERNAL_TOKEN` 说明。
-     - `agent-python/app/video/renderer_client.py` 补齐 `enomem`/`enospc` 基础设施错误识别，与 `render-worker-node/server.mjs` 对齐。
-   - **桶 A 全部 10 项清理完成**：
-     - 删除 `temp/ordo-video-v2-plan (3).md`、`frontend/src/components/NotificationBridge.vue`、`agent-python/app/video/cli.py`、`backend-java/src/main/resources/db/migration/.gitkeep`。
-     - 移除 `backend-java/pom.xml` 零使用的 `spring-boot-starter-validation`、Python 零调用接口 `GET /internal/video/voices`、`evidence_gate.py` 8 个未用私有导入、`scene_templates.py` 5 个无外部调用私有重导出、`renderer_client.py`/`scene_code_graph.py`/`scene_vlm_audit.py` 遗留 Skia 死参数，以及 `render-worker-node/server.mjs` 不可达非 HTML 超时分支。
-     - 清理前端 `theme.js` 死导出 `iosThemeOverrides`、`useWorkbench.js` 过时注释、视频 CSS 中 **29 个废弃 V1 类名**（-190 行）与 `ios-theme.css` 3 个死类（-39 行）。
-2. **计划文档与授权状态**：
-   - 六阶段治理蓝图位于 `docs/remediation-plan.md`（Phase 6 收官时归档删除，长期规则沉淀入 `docs/change-guardrails.md` 与 `docs/roadmap.md`）。
-   - 用户已授权每阶段验证通过后自动本地 `git commit`（不自动 `git push`），并预先授权 Phase 5 修改 `scripts/arch-check.mjs` 与 `.veriloop/**`。
+1. **已完成 Phase 1（`8fef161`）**：修复 Docker `BACKEND_BASE_URL` 与 Python `enomem`/`enospc` 暗伤，清理桶 A 全部 10 项死代码/死 CSS/无用依赖。
+2. **已完成 Phase 2（后端 Java 真痛点拆分与 AI/视频用量记账统一）**：
+   - **抽取统一 AI 用量助手 `AiUsageSupport.java`**（227 行）：统一 `llmConfig` 组装、`persistAndSumUsage`（补齐视频记账缺失的 `ttftMs` 透传与字符串/`BigDecimal` 金额解析、embedding 费用不计入 LLM 预算）、`resolveEmbeddingPayloadSafe`、`extractUsageRecords`、`findItemInState`、`writeJsonSafe`、`currentTraceId`。
+     - `AiStreamingService.java`：735 行 → **574 行**；`AiWorkflowService.java`：612 行 → **477 行**。
+   - **拆分 `VideoExecutionSupport.java`**（825 行 → **489 行**）：抽离异步作业/取消/SSE/内部回调至 `VideoJobRuntime.java`（255 行），抽离多租户媒体鉴权与 HMAC 签名至 `VideoMediaSigner.java`（168 行）；视频用量统一接入 `AiUsageSupport`；同步更新 `VideoBatchAndExportService.java`、`VideoSettingsApplyService.java` 的 `RunningVideoJob` 引用。
+   - **拆分 `VideoPlanningService.java`**（711 行 → **316 行**）：将概念隐喻策划与分镜编排拆入 `VideoConceptAndStoryboardService.java`（430 行），原服务保留项目/场景 CRUD、样片放行与薄委派。
+   - **收敛 `TtsController.java`**（101 行 → **43 行**）：白名单校验、限流、Python RPC 与短音频缓存收拢至 `TtsService.java`（111 行），短缓存对齐 Python `(voice, roundedRate, trimmedText)` + 32 条 FIFO 淘汰语义；补充 `AiUsageSupportTest.java` 与 `TtsControllerTest.java` 回归用例。
+3. **健康指标变化**：全仓 >600 行超大文件数由 **20 个降至 16 个**（4 个 Java 真痛点全部清出榜单）。
+4. **授权与计划生命周期**：每阶段验证通过后自动本地 `git commit`（严禁自动 `git push`）；`docs/remediation-plan.md` 将于 Phase 6 收官归档删除。
 
 ## 验证证据（全部 ¥0）
-- `backend-java`：`.\mvnw.cmd test` → **179/179 PASS**（0 跳过）
-- `agent-python`：`uv run pytest -q` → **119/119 PASS**（180.16s，0 跳过）
-- `render-worker-node`：`npm --prefix render-worker-node test` → **11/11 PASS**
-- `frontend`：`npm --prefix frontend run build` → **PASS**（915ms）
-- `node scripts/arch-check.mjs --strict` → **PASS**
+- `backend-java`：`.\mvnw.cmd test` → **182/182 PASS**（新增 3 个单测，0 失败，0 跳过）
+- `node scripts/arch-check.mjs --strict` → **PASS**（266 源文件，16 个 >600 行，0 报错）
 - `veriloop check --fast` → **PASS（exit_code=0，0 error）**
-- 未实测项：Windows 宿主未安装 `docker` CLI，未执行 `docker compose config`（仅以 PyYAML 自定义 `!reset` 标签通过了两个 Compose 文件的 YAML 语法解析）；未发起真实付费 LLM 调用；未运行写库型 `evaluation/ui-check.mjs`。
+- 未实测项：Phase 2 仅改动 `backend-java` 与文档，本阶段未重复跑 Python/Node/Frontend 测试（Phase 1 已全绿，Phase 3/4/6 将覆盖）；未发起真实付费 LLM 调用；未执行 `git push`。
 
 ## 下一步
-- 执行 **Phase 2（Java 后端瘦身与 AI/视频用量记账统一）**：抽共享 `AiUsageSupport`（同时将 `AiStreamingService.java` 与 `AiWorkflowService.java` 压至 ≤600 行并统一 `VideoExecutionSupport.java` 记账），拆分 `VideoExecutionSupport.java`（825 行）与 `VideoPlanningService.java`（711 行），收敛 `TtsController.java` 至 `TtsService`。
+- 执行 **Phase 3（Python 视频路由拆分 + 可退役兼容壳子与历史 Skia 命名清理）**：拆出 `agent-python/app/video/schemas.py` 与 `media_helpers.py`；迁移 6 个 Java 视频单测后删除 `VideoService.java`；规范重命名 `SkiaRenderClient` → `HtmlRenderClient` 并清理旧 Skia/Canvas 2D 文案；修剪 `evidence_gate.py` 冗余 `__all__`。

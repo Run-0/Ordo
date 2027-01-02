@@ -14,18 +14,14 @@ import com.ordo.modules.item.service.ItemService;
 import com.ordo.modules.report.service.ReportService;
 import com.ordo.modules.workspace.model.WorkspaceValidation;
 import com.ordo.modules.workspace.repository.WorkspaceRepository;
-import org.slf4j.MDC;
-import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 
 import java.math.BigDecimal;
-import java.math.RoundingMode;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.UUID;
 import java.util.function.BiFunction;
 
 @Service
@@ -112,7 +108,7 @@ public class AiWorkflowService {
             payload.put("userId", userId);
             payload.put("syncDb", true);
             payload.put("llmConfig", llmConfig);
-            Map<String, Object> embPayload = resolveEmbeddingPayloadSafe(userId);
+            Map<String, Object> embPayload = AiUsageSupport.resolveEmbeddingPayloadSafe(embeddingService, userId, null, "plan");
             if (embPayload != null) {
                 payload.put("embeddingConfig", embPayload);
             }
@@ -187,7 +183,7 @@ public class AiWorkflowService {
             payload.put("userId", userId);
             payload.put("syncDb", true);
             payload.put("llmConfig", llmConfig);
-            Map<String, Object> embPayload = resolveEmbeddingPayloadSafe(userId);
+            Map<String, Object> embPayload = AiUsageSupport.resolveEmbeddingPayloadSafe(embeddingService, userId, null, "diagnose");
             if (embPayload != null) {
                 payload.put("embeddingConfig", embPayload);
             }
@@ -217,7 +213,7 @@ public class AiWorkflowService {
     public Map<String, Object> reviewItemWithAi(long userId, String itemId) {
         workspaceRepository.ensureUserWorkspaceInitialized(userId);
         Map<String, Object> currentState = workspaceRepository.loadState(userId);
-        Map<String, Object> item = findItemInState(currentState, itemId);
+        Map<String, Object> item = AiUsageSupport.findItemInState(currentState, itemId);
         if (item == null) {
             throw ApiException.notFound("内容不存在。");
         }
@@ -245,7 +241,7 @@ public class AiWorkflowService {
         }
 
         String originalSourcesJson = ItemService.sourcesFingerprint(currentState.get("sources"), objectMapper);
-        String originalProfileJson = writeJsonSafe(currentState.get("profile"));
+        String originalProfileJson = AiUsageSupport.writeJsonSafe(objectMapper, currentState.get("profile"));
 
         Map<String, Object> verifyResult = executeGuardedWorkflow(userId, "AI 对照核查", "studio", (llmConfig, traceId) -> {
             Map<String, Object> payload = new LinkedHashMap<>();
@@ -258,13 +254,13 @@ public class AiWorkflowService {
 
         // Anti-dirty-write check after LLM call
         Map<String, Object> latestState = workspaceRepository.loadState(userId);
-        Map<String, Object> latestItem = findItemInState(latestState, itemId);
+        Map<String, Object> latestItem = AiUsageSupport.findItemInState(latestState, itemId);
         int latestRev = latestItem != null && latestItem.get("revision") instanceof Number n ? n.intValue() : -1;
         if (latestItem == null
                 || latestRev != originalRevision
                 || "published".equals(latestItem.get("status"))
                 || !ItemService.sourcesFingerprint(latestState.get("sources"), objectMapper).equals(originalSourcesJson)
-                || !writeJsonSafe(latestState.get("profile")).equals(originalProfileJson)) {
+                || !AiUsageSupport.writeJsonSafe(objectMapper, latestState.get("profile")).equals(originalProfileJson)) {
             throw ApiException.conflict("核查期间内容或资料已变化，为保护你的修改，未写入核查结果；本次模型请求已发生。");
         }
 
@@ -318,7 +314,7 @@ public class AiWorkflowService {
 
         workspaceRepository.ensureUserWorkspaceInitialized(userId);
         Map<String, Object> stateSnapshot = workspaceRepository.loadState(userId);
-        Map<String, Object> item = findItemInState(stateSnapshot, itemId);
+        Map<String, Object> item = AiUsageSupport.findItemInState(stateSnapshot, itemId);
         if (item == null) {
             throw ApiException.notFound("内容不存在。");
         }
@@ -375,33 +371,26 @@ public class AiWorkflowService {
         ConnectionRepository.GuardSettingsRow guardSettings = connectionRepository.getOrCreateGuardSettings(userId);
         String dayKey = budgetService.currentDbDayKey();
         BigDecimal dbTodaySpent = connectionRepository.getTodaySpentCny(userId, dayKey);
-        String traceId = currentTraceId();
+        String traceId = AiUsageSupport.currentTraceId();
 
         AiConcurrencyLockService.LockHandle lockHandle = lockService.tryAcquire(userId, taskLabel, page);
         AiDailyBudgetService.BudgetReservation reservation = null;
         try {
             reservation = budgetService.preDeductForDay(userId, guardSettings.dailyLimitCny(), dayKey, dbTodaySpent);
 
-            Map<String, Object> llmConfig = new LinkedHashMap<>();
-            llmConfig.put("providerId", active.providerId());
-            llmConfig.put("providerName", active.providerName());
-            llmConfig.put("baseUrl", active.baseUrl());
-            llmConfig.put("model", active.model());
-            llmConfig.put("apiKey", active.apiKey() == null ? "" : active.apiKey());
-            llmConfig.put("allowLocalHttp", properties.guard().allowLocalHttp());
-            llmConfig.put("checkBalance", "DeepSeek".equals(active.providerId()));
-            llmConfig.put("thinkingMode", active.thinkingMode() != null ? active.thinkingMode() : "default");
-            llmConfig.put("thinkingDialect", active.thinkingDialect() != null ? active.thinkingDialect() : "none");
-            llmConfig.put("apiProtocol", active.apiProtocol() != null ? active.apiProtocol() : "openai_chat");
+            Map<String, Object> llmConfig = AiUsageSupport.buildLlmConfigMap(active, properties.guard().allowLocalHttp());
 
             Map<String, Object> response = runner.apply(llmConfig, traceId);
-            List<Map<String, Object>> usageRecords = extractUsageRecords(response);
-            BigDecimal actualCny = persistAndSumUsage(userId, reservation.dbDayKey(), active, taskLabel, traceId, usageRecords);
+            List<Map<String, Object>> usageRecords = AiUsageSupport.extractUsageRecords(response);
+            BigDecimal actualCny = AiUsageSupport.persistAndSumUsage(
+                    connectionRepository, userId, reservation.dbDayKey(), active, taskLabel, traceId, usageRecords
+            );
             budgetService.settle(reservation, actualCny);
             reservation = null;
             return response;
         } catch (PythonWorkflowException ex) {
-            BigDecimal actualCny = persistAndSumUsage(
+            BigDecimal actualCny = AiUsageSupport.persistAndSumUsage(
+                    connectionRepository,
                     userId,
                     reservation != null ? reservation.dbDayKey() : dayKey,
                     active,
@@ -426,72 +415,6 @@ public class AiWorkflowService {
             throw ex;
         } finally {
             lockService.release(lockHandle);
-        }
-    }
-
-    private BigDecimal persistAndSumUsage(
-            long userId,
-            String dayKey,
-            ConnectionService.ResolvedLlmConfig active,
-            String defaultTaskLabel,
-            String traceId,
-            List<Map<String, Object>> usageRecords
-    ) {
-        if (usageRecords == null || usageRecords.isEmpty()) {
-            return BigDecimal.ZERO;
-        }
-        BigDecimal totalSuccessCny = BigDecimal.ZERO;
-        for (Map<String, Object> rec : usageRecords) {
-            if (rec == null) continue;
-            String id = rec.get("requestId") instanceof String s && !s.isBlank() ? s : UUID.randomUUID().toString();
-            String provider = rec.get("provider") instanceof String s && !s.isBlank() ? s : active.providerId();
-            String model = rec.get("model") instanceof String s && !s.isBlank() ? s : active.model();
-            String status = "success".equals(rec.get("status")) ? "success" : "failed";
-            int promptTokens = toNonNegInt(rec.get("promptTokens"));
-            int completionTokens = toNonNegInt(rec.get("completionTokens"));
-            int totalTokens = toNonNegInt(rec.get("totalTokens"));
-            if (totalTokens == 0 && (promptTokens > 0 || completionTokens > 0)) {
-                totalTokens = promptTokens + completionTokens;
-            }
-            BigDecimal estCny = toBigDecimal(rec.get("estimatedCny")).setScale(6, RoundingMode.HALF_UP);
-            String errMsg = rec.get("errorMessage") instanceof String s ? s : null;
-            String label = rec.get("taskLabel") instanceof String s && !s.isBlank() ? s : defaultTaskLabel;
-            Integer ttftMs = rec.get("ttftMs") instanceof Number n ? n.intValue() : null;
-            Integer latencyMs = rec.get("latencyMs") instanceof Number n ? n.intValue() : null;
-
-            connectionRepository.insertUsageLog(
-                    userId,
-                    id,
-                    dayKey,
-                    provider,
-                    model,
-                    status,
-                    promptTokens,
-                    completionTokens,
-                    totalTokens,
-                    estCny,
-                    errMsg,
-                    label,
-                    traceId,
-                    ttftMs,
-                    latencyMs
-            );
-            boolean isEmbeddingLog = label != null && label.startsWith("embedding_");
-            if (!isEmbeddingLog && estCny.signum() > 0) {
-                totalSuccessCny = totalSuccessCny.add(estCny);
-            }
-        }
-        return totalSuccessCny;
-    }
-
-    private Map<String, Object> resolveEmbeddingPayloadSafe(long userId) {
-        if (embeddingService == null) {
-            return null;
-        }
-        try {
-            return embeddingService.resolveInternalPayload(userId);
-        } catch (Exception ex) {
-            return null;
         }
     }
 
@@ -542,33 +465,6 @@ public class AiWorkflowService {
         return workspaceRepository.loadState(userId);
     }
 
-    @SuppressWarnings("unchecked")
-    private static Map<String, Object> findItemInState(Map<String, Object> state, String itemId) {
-        if (state == null || !(state.get("items") instanceof List<?> items)) {
-            return null;
-        }
-        for (Object obj : items) {
-            if (obj instanceof Map<?, ?> m && itemId.equals(m.get("id"))) {
-                return (Map<String, Object>) m;
-            }
-        }
-        return null;
-    }
-
-    @SuppressWarnings("unchecked")
-    private static List<Map<String, Object>> extractUsageRecords(Map<String, Object> response) {
-        if (response == null || !(response.get("usageRecords") instanceof List<?> rawList)) {
-            return List.of();
-        }
-        List<Map<String, Object>> out = new ArrayList<>();
-        for (Object obj : rawList) {
-            if (obj instanceof Map<?, ?> m) {
-                out.add((Map<String, Object>) m);
-            }
-        }
-        return out;
-    }
-
     private static boolean parseOptionalBoolean(Map<String, Object> body, String key, String errMsg) {
         if (!body.containsKey(key) || body.get(key) == null) {
             return false;
@@ -577,36 +473,5 @@ public class AiWorkflowService {
             throw ApiException.badRequest(errMsg);
         }
         return b;
-    }
-
-    private String writeJsonSafe(Object obj) {
-        try {
-            return objectMapper.writeValueAsString(obj);
-        } catch (Exception ex) {
-            return "";
-        }
-    }
-
-    private static int toNonNegInt(Object val) {
-        if (val instanceof Number n) {
-            return Math.max(0, n.intValue());
-        }
-        return 0;
-    }
-
-    private static BigDecimal toBigDecimal(Object val) {
-        if (val == null) return BigDecimal.ZERO;
-        if (val instanceof BigDecimal bd) return bd;
-        if (val instanceof Number n) return BigDecimal.valueOf(n.doubleValue());
-        try {
-            return new BigDecimal(val.toString());
-        } catch (Exception ex) {
-            return BigDecimal.ZERO;
-        }
-    }
-
-    private static String currentTraceId() {
-        String id = MDC.get("traceId");
-        return (id == null || id.isBlank()) ? UUID.randomUUID().toString() : id;
     }
 }

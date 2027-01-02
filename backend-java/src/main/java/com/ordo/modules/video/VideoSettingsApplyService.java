@@ -458,7 +458,7 @@ final class VideoSettingsApplyService {
         int total = scenes.size();
         String traceId = currentTraceId();
         AtomicInteger doneCount = new AtomicInteger(0);
-        VideoExecutionSupport.RunningVideoJob parentTracker = support.getActiveJob(jobId);
+        VideoJobRuntime.RunningVideoJob parentTracker = support.getActiveJob(jobId);
         List<Future<?>> futures = new ArrayList<>();
         try {
             for (Map<String, Object> sc : scenes) {

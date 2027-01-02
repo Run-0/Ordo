@@ -240,7 +240,7 @@ final class VideoBatchAndExportService {
             return t;
         });
         List<Future<?>> batchFutures = new CopyOnWriteArrayList<>();
-        VideoExecutionSupport.RunningVideoJob parentTracker = support.getActiveJob(jobId);
+        VideoJobRuntime.RunningVideoJob parentTracker = support.getActiveJob(jobId);
         try {
             boolean lockHeldByBatch = batchLock != null;
 
