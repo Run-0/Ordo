@@ -1,19 +1,34 @@
 from __future__ import annotations
 
-from pathlib import Path
-import shutil
-from typing import Any
-import uuid
-
 from fastapi import APIRouter
-from pydantic import BaseModel, Field
 
-from app.llm.client import LlmConfig, WorkflowError
+from app.llm.client import WorkflowError
 from app.video.audio.bgm_catalog import BUILTIN_BGM_CATALOG, analyze_bgm_beats
 from app.video.audio.mux import mux_final_video, resolve_ffmpeg_bin
+from app.video.media_helpers import (
+    cleanup_work_dir,
+    resolve_media_url_to_local_path,
+    resolve_mux_scenes,
+    save_if_file,
+    save_scene_media_bundle,
+)
 from app.video.path_guard import make_safe_work_dir, resolve_within_media_root
 from app.video.progress_reporter import make_job_progress_callback
-from app.video.renderer_client import RenderWorkerError, SkiaRenderClient
+from app.video.renderer_client import HtmlRenderClient, RenderWorkerError
+from app.video.schemas import (
+    AnalyzeBgmRequest,
+    ConceptsRequest,
+    GenerateSceneCodeRequest,
+    MuxProjectRequest,
+    PreviewSceneOnlyRequest,
+    RefreshSceneTimingRequest,
+    RenderSceneRequest,
+    StoryboardRequest,
+    StyleCompileRequest,
+    StylePreviewRequest,
+    VlmRefineSceneRequest,
+    parse_llm_config,
+)
 from app.video.storage import get_default_storage
 from app.video.styles.builtins import BUILTIN_STYLES, get_builtin_style
 from app.video.styles.style_compiler import compile_style_spec
@@ -22,214 +37,6 @@ from app.video.workflows.scene_templates import generate_deterministic_cinema_16
 from app.video.workflows.storyboard_graph import refresh_scene_timing, run_concepts_pipeline, run_storyboard_pipeline
 
 router = APIRouter(prefix="/internal/video", tags=["video"])
-
-
-def _parse_llm_config(raw: dict[str, Any] | None) -> LlmConfig | None:
-    if not isinstance(raw, dict):
-        return None
-    base_url = str(raw.get("baseUrl") or "").strip()
-    model = str(raw.get("model") or "").strip()
-    if not base_url or not model:
-        return None
-    return LlmConfig(
-        provider_id=str(raw.get("providerId") or "custom"),
-        provider_name=str(raw.get("providerName") or "Custom"),
-        base_url=base_url,
-        model=model,
-        api_key=str(raw.get("apiKey") or ""),
-        allow_local_http=bool(raw.get("allowLocalHttp", False)),
-        check_balance=bool(raw.get("checkBalance", True)),
-        thinking_mode=str(raw.get("thinkingMode") or "default").strip(),
-        thinking_dialect=str(raw.get("thinkingDialect") or "none").strip(),
-        api_protocol=str(raw.get("apiProtocol") or "openai_chat").strip(),
-    )
-
-
-class StyleCompileRequest(BaseModel):
-    name: str = ""
-    rawInput: str = ""
-    llmConfig: dict[str, Any] | None = None
-
-
-class StylePreviewRequest(BaseModel):
-    userId: int
-    styleId: str
-    name: str = "自定义风格"
-    compiledStyleMarkdown: str = ""
-    meta: dict[str, Any] = Field(default_factory=dict)
-
-
-class ConceptsRequest(BaseModel):
-    userId: int | None = None
-    topic: str
-    knowledgeMode: str | None = None
-    contentTrack: str = "auto"
-    visualMode: str = "auto"
-    aspectRatio: str = "16:9"
-    referenceText: str = ""
-    kbSources: list[dict[str, Any]] | None = None
-    styleName: str = ""
-    worldPreset: str = ""
-    directionHint: str = ""
-    currentPlan: dict[str, Any] | None = None
-    avoidMetaphors: list[str] = Field(default_factory=list)
-    lockedMetaphors: list[dict[str, Any]] = Field(default_factory=list)
-    regenerateAttempt: int = 0
-    targetDurationSec: int = 0
-    llmConfig: dict[str, Any] | None = None
-
-
-class StoryboardRequest(BaseModel):
-    userId: int | None = None
-    projectId: str = ""
-    topic: str
-    knowledgeMode: str | None = None
-    contentTrack: str = "auto"
-    visualMode: str = "auto"
-    audioMode: str = "cinema_sfx"
-    aspectRatio: str = "16:9"
-    worldPreset: str = ""
-    conceptMetaphors: list[dict[str, Any]] | None = None
-    skipConcepts: bool = False
-    visualBible: str = ""
-    directionHint: str = ""
-    referenceText: str = ""
-    kbSources: list[dict[str, Any]] | None = None
-    bgmId: str = ""
-    bgmBpm: int | None = None
-    bgmBeatOffsetMs: int | None = None
-    voiceId: str = "zh-CN-XiaoxiaoNeural"
-    sceneCount: int = 0
-    targetDurationSec: int = 0
-    synthesizeTts: bool = False
-    styleName: str = ""
-    styleMeta: dict[str, Any] | None = None
-    llmConfig: dict[str, Any] | None = None
-
-
-class GenerateSceneCodeRequest(BaseModel):
-    userId: int
-    projectId: str
-    sceneId: str
-    sceneIndex: int = 0
-    totalScenes: int = 3
-    aspectRatio: str = "16:9"
-    sharedVisualCode: str = ""
-    contentTrack: str = "auto"
-    visualMode: str = "auto"
-    worldPreset: str = "nocturne"
-    conceptMetaphors: list[dict[str, Any]] | None = None
-    visualBible: str = ""
-    prevSceneSummary: str = ""
-    scene: dict[str, Any]
-    styleSlug: str = "ordo-swiss-cinema"
-    styleMarkdown: str | None = None
-    styleMeta: dict[str, Any] | None = None
-    audioMode: str = "cinema_sfx"
-    instruction: str = ""
-    existingCode: str = ""
-    selectedCueIndices: list[int] = Field(default_factory=list)
-    editMemoryPositive: list[str] = Field(default_factory=list)
-    editMemoryNegative: list[str] = Field(default_factory=list)
-    maxRetries: int | None = None
-    progressJobId: str = ""
-    llmConfig: dict[str, Any] | None = None
-    vlmConfig: dict[str, Any] | None = None
-
-
-class VlmRefineSceneRequest(BaseModel):
-    userId: int
-    projectId: str
-    sceneId: str
-    sceneIndex: int = 0
-    totalScenes: int = 3
-    aspectRatio: str = "16:9"
-    sharedVisualCode: str = ""
-    contentTrack: str = "auto"
-    visualMode: str = "auto"
-    worldPreset: str = "nocturne"
-    conceptMetaphors: list[dict[str, Any]] | None = None
-    visualBible: str = ""
-    prevSceneSummary: str = ""
-    scene: dict[str, Any]
-    styleSlug: str = "ordo-swiss-cinema"
-    styleMarkdown: str | None = None
-    styleMeta: dict[str, Any] | None = None
-    audioMode: str = "cinema_sfx"
-    existingCode: str
-    existingBlindSheetUrl: str = ""
-    userFocus: str = ""
-    selectedCueIndices: list[int] = Field(default_factory=list)
-    editMemoryPositive: list[str] = Field(default_factory=list)
-    editMemoryNegative: list[str] = Field(default_factory=list)
-    progressJobId: str = ""
-    llmConfig: dict[str, Any] | None = None
-    vlmConfig: dict[str, Any] | None = None
-
-
-class RenderSceneRequest(BaseModel):
-    userId: int
-    projectId: str
-    sceneId: str
-    code: str
-    sharedVisualCode: str = ""
-    aspectRatio: str = "16:9"
-    durationSec: float = 14.0
-    fps: int = 60
-    beats: list[float] = Field(default_factory=list)
-    subtitles: list[dict[str, Any]] = Field(default_factory=list)
-    styleMeta: dict[str, Any] | None = None
-    audioMode: str = "cinema_sfx"
-    hideSubtitles: bool = False
-
-
-class MuxProjectRequest(BaseModel):
-    userId: int
-    projectId: str
-    audioMode: str = "cinema_sfx"
-    worldPreset: str = "nocturne"
-    bgmId: str = ""
-    bgmPath: str | None = None
-    bgmBpm: int | None = None
-    bgmBeatOffsetMs: int = 0
-    silentExport: bool = False
-    scenes: list[dict[str, Any]]
-
-
-class AnalyzeBgmRequest(BaseModel):
-    filePath: str
-
-
-class RefreshSceneTimingRequest(BaseModel):
-    userId: int
-    projectId: str
-    sceneId: str
-    audioMode: str = "cinema_sfx"
-    narration: str = ""
-    beatCount: int = 8
-    bgmBpm: int = 120
-    bgmBeatOffsetMs: int = 0
-    voiceId: str = "zh-CN-XiaoxiaoNeural"
-    synthesizeTts: bool = True
-    subtitles: list[dict[str, Any]] | None = None
-    durationSec: float | None = None
-
-
-class PreviewSceneOnlyRequest(BaseModel):
-    userId: int
-    projectId: str
-    sceneId: str
-    code: str
-    sharedVisualCode: str = ""
-    aspectRatio: str = "16:9"
-    durationSec: float = 14.0
-    beats: list[float] = Field(default_factory=list)
-    sampleTimes: list[float] = Field(default_factory=list)
-    subtitles: list[dict[str, Any]] = Field(default_factory=list)
-    styleMeta: dict[str, Any] | None = None
-    audioMode: str = "cinema_sfx"
-    previewFps: int = 30
-    versioned: bool = False
 
 
 @router.get("/styles/builtins")
@@ -256,34 +63,14 @@ def compile_style(req: StyleCompileRequest):
     compiled = compile_style_spec(
         req.rawInput,
         name=req.name,
-        llm_config=_parse_llm_config(req.llmConfig),
+        llm_config=parse_llm_config(req.llmConfig),
     )
     return {"ok": True, **compiled}
 
 
-def _cleanup_work_dir(work_dir: Path) -> None:
-    shutil.rmtree(work_dir, ignore_errors=True)
-    parent = work_dir.parent
-    try:
-        if parent.name.startswith("p_") and parent.exists() and not any(parent.iterdir()):
-            parent.rmdir()
-    except OSError:
-        pass
-
-
-def _save_if_file(storage, raw_path: Any, key: str) -> str:
-    clean = str(raw_path or "").strip()
-    if not clean:
-        return ""
-    p = Path(clean)
-    if p.is_file():
-        return storage.save_file(p, key)
-    return ""
-
-
 @router.post("/styles/preview")
 def preview_style(req: StylePreviewRequest):
-    """Renders 1 static keyframe PNG + 1 5-second 30fps try-on MP4 via native Skia Worker."""
+    """Renders 1 static keyframe PNG + 1 5-second 30fps try-on MP4 via headless HTML render worker."""
     storage = get_default_storage()
     work_dir = make_safe_work_dir("style_preview", entity_id=req.styleId)
     try:
@@ -292,12 +79,12 @@ def preview_style(req: StylePreviewRequest):
         demo_scene = {
             "badge": "STYLE TRY-ON · 5S",
             "keyword": f"{req.name} · 质感试妆",
-            "narration": "原生 Skia 16:9 电影渲染 · 配色与字幕质感预览",
+            "narration": "无头 HTML 16:9 电影渲染 · 配色与字幕质感预览",
             "visualIntent": "高尔顿钉板与钟形曲线动态演进",
             "durationSec": 5.0,
             "subtitles": [
                 {"startSec": 0.2, "endSec": 1.8, "text": f"{req.name} · 质感试妆预览", "mode": "center_blank", "drawMode": "blank"},
-                {"startSec": 2.1, "endSec": 4.7, "text": "16:9 原生 Skia 纯无旁白电影舞台效果", "mode": "bottom", "drawMode": "concrete_action"},
+                {"startSec": 2.1, "endSec": 4.7, "text": "16:9 无头 HTML 电影舞台质感效果", "mode": "bottom", "drawMode": "concrete_action"},
             ],
         }
         is_light = bool(meta.get("isLight")) or str((meta.get("bgStops") or [""])[0]).lower().startswith(("#f", "#e"))
@@ -309,7 +96,7 @@ def preview_style(req: StylePreviewRequest):
         )
         preview_mp4 = work_dir / "tryon_5s_30fps.mp4"
 
-        client = SkiaRenderClient()
+        client = HtmlRenderClient()
         try:
             res = client.run_qc(
                 code=code,
@@ -333,8 +120,8 @@ def preview_style(req: StylePreviewRequest):
         kfs = res.get("keyframes") or []
         frame_url = ""
         if kfs:
-            frame_url = _save_if_file(storage, kfs[min(1, len(kfs) - 1)], f"u_{req.userId}/styles/{req.styleId}/preview_frame.png")
-        clip_url = _save_if_file(storage, preview_mp4, f"u_{req.userId}/styles/{req.styleId}/preview_5s.mp4")
+            frame_url = save_if_file(storage, kfs[min(1, len(kfs) - 1)], f"u_{req.userId}/styles/{req.styleId}/preview_frame.png")
+        clip_url = save_if_file(storage, preview_mp4, f"u_{req.userId}/styles/{req.styleId}/preview_5s.mp4")
 
         return {
             "ok": True,
@@ -343,7 +130,7 @@ def preview_style(req: StylePreviewRequest):
             "qcReport": res.get("qcReport") or {},
         }
     finally:
-        _cleanup_work_dir(work_dir)
+        cleanup_work_dir(work_dir)
 
 
 @router.post("/concepts")
@@ -359,7 +146,7 @@ def generate_concepts(req: ConceptsRequest):
         aspect_ratio=req.aspectRatio, reference_text=req.referenceText, user_id=req.userId, kb_sources=req.kbSources,
         style_name=req.styleName, world_preset=req.worldPreset, direction_hint=req.directionHint, current_plan=req.currentPlan,
         avoid_metaphors=req.avoidMetaphors, locked_metaphors=req.lockedMetaphors, regenerate_attempt=req.regenerateAttempt,
-        target_duration_sec=req.targetDurationSec, llm_config=_parse_llm_config(req.llmConfig),
+        target_duration_sec=req.targetDurationSec, llm_config=parse_llm_config(req.llmConfig),
     )
     return {"ok": True, **result}
 
@@ -376,7 +163,7 @@ def generate_storyboard(req: StoryboardRequest):
         kb_sources=req.kbSources, bgm_id=req.bgmId, bgm_bpm=req.bgmBpm, bgm_beat_offset_ms=req.bgmBeatOffsetMs,
         voice_id=req.voiceId, scene_count=req.sceneCount, target_duration_sec=req.targetDurationSec,
         synthesize_tts=req.synthesizeTts, style_name=req.styleName, style_meta=req.styleMeta,
-        llm_config=_parse_llm_config(req.llmConfig),
+        llm_config=parse_llm_config(req.llmConfig),
     )
     return {"ok": True, **result}
 
@@ -401,7 +188,7 @@ def preview_scene_only(req: PreviewSceneOnlyRequest):
         preview_mp4 = work_dir / "preview_30fps.mp4"
         safe_preview_fps = max(10, min(30, int(req.previewFps or 30)))
         w, h = (1080, 1920) if str(req.aspectRatio or "").strip() == "9:16" else (1920, 1080)
-        client = SkiaRenderClient()
+        client = HtmlRenderClient()
         try:
             res = client.run_qc(
                 code=req.code, duration=req.durationSec, beats=req.beats, width=w, height=h,
@@ -415,25 +202,24 @@ def preview_scene_only(req: PreviewSceneOnlyRequest):
                 status_code=503 if exc.is_infra_error else 422,
                 code="RENDER_WORKER_UNAVAILABLE" if exc.is_infra_error else "SCENE_PREVIEW_FAILED",
             ) from exc
-        key_prefix = f"u_{req.userId}/projects/{req.projectId}/scenes/{req.sceneId}" + (f"/v_{uuid.uuid4().hex[:8]}" if req.versioned else "")
-        frame_urls: list[str] = []
-        for idx, kf in enumerate(res.get("keyframes") or []):
-            saved = _save_if_file(storage, kf, f"{key_prefix}/kf_{idx}.png")
-            if saved:
-                frame_urls.append(saved)
-        contact_sheet_url = _save_if_file(storage, res.get("contactSheetPath"), f"{key_prefix}/contact_sheet.png")
-        blind_contact_sheet_url = _save_if_file(storage, res.get("blindContactSheetPath"), f"{key_prefix}/blind_contact_sheet.png")
-        preview_clip_url = _save_if_file(storage, preview_mp4, f"{key_prefix}/preview_30fps.mp4")
+        media = save_scene_media_bundle(
+            storage,
+            user_id=req.userId,
+            project_id=req.projectId,
+            scene_id=req.sceneId,
+            versioned=req.versioned,
+            keyframes=res.get("keyframes"),
+            contact_sheet_path=res.get("contactSheetPath"),
+            blind_contact_sheet_path=res.get("blindContactSheetPath"),
+            preview_clip_path=preview_mp4,
+        )
         return {
             "ok": True,
-            "previewFrames": frame_urls,
-            "contactSheetUrl": contact_sheet_url,
-            "blindContactSheetUrl": blind_contact_sheet_url,
-            "previewClipUrl": preview_clip_url,
+            **media,
             "qcReport": {"level1": res.get("qcReport") or {}},
         }
     finally:
-        _cleanup_work_dir(work_dir)
+        cleanup_work_dir(work_dir)
 
 
 @router.post("/scenes/generate-code")
@@ -449,17 +235,20 @@ def generate_scene_code(req: GenerateSceneCodeRequest):
             style_slug=req.styleSlug, style_markdown=req.styleMarkdown, style_meta=req.styleMeta, audio_mode=req.audioMode,
             instruction=req.instruction, existing_code=req.existingCode, selected_cue_indices=req.selectedCueIndices,
             edit_memory_positive=req.editMemoryPositive, edit_memory_negative=req.editMemoryNegative, max_retries=req.maxRetries,
-            work_dir=work_dir, llm_config=_parse_llm_config(req.llmConfig), vlm_config=_parse_llm_config(req.vlmConfig),
+            work_dir=work_dir, llm_config=parse_llm_config(req.llmConfig), vlm_config=parse_llm_config(req.vlmConfig),
             progress_cb=make_job_progress_callback(req.progressJobId),
         )
-
-        # Store each generated version under a unique subfolder so history rollback preserves old media
-        ver_prefix = f"u_{req.userId}/projects/{req.projectId}/scenes/{req.sceneId}/v_{uuid.uuid4().hex[:8]}"
-        frame_urls = [s for idx, kf in enumerate(result.get("keyframes") or []) if (s := _save_if_file(storage, kf, f"{ver_prefix}/kf_{idx}.png"))]
-        contact_sheet_url = _save_if_file(storage, result.get("contactSheetPath"), f"{ver_prefix}/contact_sheet.png")
-        blind_contact_sheet_url = _save_if_file(storage, result.get("blindContactSheetPath"), f"{ver_prefix}/blind_contact_sheet.png")
-        preview_clip_url = _save_if_file(storage, result.get("previewClipPath"), f"{ver_prefix}/preview_30fps.mp4")
-
+        media = save_scene_media_bundle(
+            storage,
+            user_id=req.userId,
+            project_id=req.projectId,
+            scene_id=req.sceneId,
+            versioned=True,
+            keyframes=result.get("keyframes"),
+            contact_sheet_path=result.get("contactSheetPath"),
+            blind_contact_sheet_path=result.get("blindContactSheetPath"),
+            preview_clip_path=result.get("previewClipPath"),
+        )
         return {
             "ok": True,
             "code": result["code"],
@@ -467,15 +256,12 @@ def generate_scene_code(req: GenerateSceneCodeRequest):
             "attempts": result["attempts"],
             "qcReport": result["qcReport"],
             "sfxEvents": result["sfxEvents"],
-            "previewFrames": frame_urls,
-            "contactSheetUrl": contact_sheet_url,
-            "blindContactSheetUrl": blind_contact_sheet_url,
-            "previewClipUrl": preview_clip_url,
+            **media,
             "previewWarning": result.get("previewWarning", ""),
             "usageRecords": result.get("usageRecords", []),
         }
     finally:
-        _cleanup_work_dir(work_dir)
+        cleanup_work_dir(work_dir)
 
 
 @router.post("/scenes/vlm-refine")
@@ -483,14 +269,7 @@ def vlm_refine_scene(req: VlmRefineSceneRequest):
     storage = get_default_storage()
     work_dir = make_safe_work_dir("vlm", project_id=req.projectId, entity_id=req.sceneId, create=False)
     try:
-        existing_sheet_path = None
-        if req.existingBlindSheetUrl:
-            raw_url = str(req.existingBlindSheetUrl).split("?", 1)[0]
-            key = raw_url.removeprefix("/api/video/media/")
-            found = storage.resolve_local_path(key)
-            if found and found.exists():
-                existing_sheet_path = found
-
+        existing_sheet_path = resolve_media_url_to_local_path(storage, req.existingBlindSheetUrl)
         result = refine_scene_with_vlm_audit(
             scene=req.scene, existing_code=req.existingCode, scene_index=req.sceneIndex, total_scenes=req.totalScenes,
             aspect_ratio=req.aspectRatio, shared_visual_code=req.sharedVisualCode,
@@ -500,7 +279,7 @@ def vlm_refine_scene(req: VlmRefineSceneRequest):
             user_focus=req.userFocus, selected_cue_indices=req.selectedCueIndices,
             edit_memory_positive=req.editMemoryPositive, edit_memory_negative=req.editMemoryNegative,
             existing_blind_sheet_path=existing_sheet_path, work_dir=work_dir,
-            llm_config=_parse_llm_config(req.llmConfig), vlm_config=_parse_llm_config(req.vlmConfig),
+            llm_config=parse_llm_config(req.llmConfig), vlm_config=parse_llm_config(req.vlmConfig),
             progress_cb=make_job_progress_callback(req.progressJobId),
         )
 
@@ -512,19 +291,17 @@ def vlm_refine_scene(req: VlmRefineSceneRequest):
                 "usageRecords": result.get("usageRecords", []),
             }
 
-        ver_tag = uuid.uuid4().hex[:8]
-        ver_prefix = f"u_{req.userId}/projects/{req.projectId}/scenes/{req.sceneId}/v_{ver_tag}"
-        frame_urls = [
-            saved
-            for idx, kf in enumerate(result.get("keyframes") or [])
-            if (saved := _save_if_file(storage, kf, f"{ver_prefix}/kf_{idx}.png"))
-        ]
-        contact_sheet_url = _save_if_file(storage, result.get("contactSheetPath"), f"{ver_prefix}/contact_sheet.png")
-        blind_contact_sheet_url = _save_if_file(
-            storage, result.get("blindContactSheetPath"), f"{ver_prefix}/blind_contact_sheet.png"
+        media = save_scene_media_bundle(
+            storage,
+            user_id=req.userId,
+            project_id=req.projectId,
+            scene_id=req.sceneId,
+            versioned=True,
+            keyframes=result.get("keyframes"),
+            contact_sheet_path=result.get("contactSheetPath"),
+            blind_contact_sheet_path=result.get("blindContactSheetPath"),
+            preview_clip_path=result.get("previewClipPath"),
         )
-        preview_clip_url = _save_if_file(storage, result.get("previewClipPath"), f"{ver_prefix}/preview_30fps.mp4")
-
         return {
             "ok": True,
             "refined": True,
@@ -535,15 +312,12 @@ def vlm_refine_scene(req: VlmRefineSceneRequest):
             "attempts": result["attempts"],
             "qcReport": result["qcReport"],
             "sfxEvents": result["sfxEvents"],
-            "previewFrames": frame_urls,
-            "contactSheetUrl": contact_sheet_url,
-            "blindContactSheetUrl": blind_contact_sheet_url,
-            "previewClipUrl": preview_clip_url,
+            **media,
             "previewWarning": result.get("previewWarning", ""),
             "usageRecords": result.get("usageRecords", []),
         }
     finally:
-        _cleanup_work_dir(work_dir)
+        cleanup_work_dir(work_dir)
 
 
 @router.post("/scenes/render")
@@ -555,9 +329,8 @@ def render_scene_clip(req: RenderSceneRequest):
     work_dir = make_safe_work_dir("render", project_id=req.projectId, entity_id=req.sceneId)
     try:
         out_mp4 = work_dir / f"scene_{req.fps}fps.mp4"
-
         w, h = (1080, 1920) if str(req.aspectRatio or "").strip() == "9:16" else (1920, 1080)
-        client = SkiaRenderClient()
+        client = HtmlRenderClient()
         try:
             res = client.render_scene(
                 code=req.code, duration=req.durationSec, output_path=out_mp4, fps=req.fps, beats=req.beats,
@@ -583,7 +356,7 @@ def render_scene_clip(req: RenderSceneRequest):
             "sfxEvents": res.get("sfxEvents", []),
         }
     finally:
-        _cleanup_work_dir(work_dir)
+        cleanup_work_dir(work_dir)
 
 
 @router.post("/projects/mux")
@@ -593,24 +366,7 @@ def mux_project(req: MuxProjectRequest):
     storage = get_default_storage()
     work_dir = make_safe_work_dir("mux", project_id=req.projectId)
     try:
-        resolved_scenes: list[dict[str, Any]] = []
-        for s in req.scenes:
-            clip_path = str(resolve_within_media_root(s.get("clipPath"), storage, "单幕片段路径")) if s.get("clipPath") else ""
-            if not clip_path and s.get("renderedClipUrl"):
-                raw_url = str(s["renderedClipUrl"]).split("?", 1)[0]
-                found = storage.resolve_local_path(raw_url.removeprefix("/api/video/media/"))
-                if found:
-                    clip_path = str(found)
-            if not clip_path or not Path(clip_path).exists():
-                raise WorkflowError(f"缺少已渲染的单幕片段：{s.get('sceneId') or s.get('sceneOrder')}", status_code=400)
-            audio_path = str(resolve_within_media_root(s.get("audioPath"), storage, "单幕音频路径")) if s.get("audioPath") else ""
-            if not audio_path and s.get("audioUrl"):
-                raw_a = str(s["audioUrl"]).split("?", 1)[0]
-                found_a = storage.resolve_local_path(raw_a.removeprefix("/api/video/media/"))
-                if found_a:
-                    audio_path = str(found_a)
-            resolved_scenes.append({**s, "clipPath": clip_path, "audioPath": audio_path or ""})
-
+        resolved_scenes = resolve_mux_scenes(req.scenes, storage, prefer_preview_clip=False)
         out_mp4 = work_dir / "final_1080p.mp4"
         out_srt = work_dir / "final_1080p.srt"
         bgm_file = resolve_within_media_root(req.bgmPath, storage, "配乐文件路径") if req.bgmPath else None
@@ -640,17 +396,15 @@ def mux_project(req: MuxProjectRequest):
             if is_silent_export
             else f"u_{req.userId}/projects/{req.projectId}/output.srt"
         )
-        video_url = storage.save_file(out_mp4, mp4_key)
-        srt_url = storage.save_file(out_srt, srt_key)
         return {
             "ok": True,
-            "outputVideoUrl": video_url,
-            "outputSrtUrl": srt_url,
+            "outputVideoUrl": storage.save_file(out_mp4, mp4_key),
+            "outputSrtUrl": storage.save_file(out_srt, srt_key),
             "silentExport": is_silent_export,
             **mux_res,
         }
     finally:
-        _cleanup_work_dir(work_dir)
+        cleanup_work_dir(work_dir)
 
 
 @router.post("/projects/preview-mux")
@@ -661,25 +415,7 @@ def preview_mux_project(req: MuxProjectRequest):
     storage = get_default_storage()
     work_dir = make_safe_work_dir("prevmux", project_id=req.projectId)
     try:
-        resolved_scenes: list[dict[str, Any]] = []
-        for s in req.scenes:
-            clip_path = str(resolve_within_media_root(s.get("clipPath"), storage, "预览片段路径")) if s.get("clipPath") else ""
-            if not clip_path:
-                raw_url = str(s.get("previewClipUrl") or s.get("renderedClipUrl") or "").split("?", 1)[0]
-                if raw_url:
-                    found = storage.resolve_local_path(raw_url.removeprefix("/api/video/media/"))
-                    if found:
-                        clip_path = str(found)
-            if not clip_path or not Path(clip_path).exists():
-                raise WorkflowError(f"第 {s.get('sceneOrder') or '?'} 幕尚未生成预览片，无法拼接整片预览。", status_code=400, code="SCENE_PREVIEW_MISSING")
-            audio_path = str(resolve_within_media_root(s.get("audioPath"), storage, "单幕音频路径")) if s.get("audioPath") else ""
-            if not audio_path and s.get("audioUrl"):
-                raw_a = str(s["audioUrl"]).split("?", 1)[0]
-                found_a = storage.resolve_local_path(raw_a.removeprefix("/api/video/media/"))
-                if found_a:
-                    audio_path = str(found_a)
-            resolved_scenes.append({**s, "clipPath": clip_path, "audioPath": audio_path or ""})
-
+        resolved_scenes = resolve_mux_scenes(req.scenes, storage, prefer_preview_clip=True)
         out_mp4 = work_dir / "preview_full_30fps.mp4"
         out_srt = work_dir / "preview_full_30fps.srt"
         bgm_file = resolve_within_media_root(req.bgmPath, storage, "配乐文件路径") if req.bgmPath else None
@@ -705,4 +441,4 @@ def preview_mux_project(req: MuxProjectRequest):
             **mux_res,
         }
     finally:
-        _cleanup_work_dir(work_dir)
+        cleanup_work_dir(work_dir)

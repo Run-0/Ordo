@@ -30,7 +30,7 @@ class VideoDirectTweakAndQcTrendTest {
 
     private VideoRepository repository;
     private PythonVideoClient pythonVideoClient;
-    private VideoService service;
+    private VideoRenderOrchestrator renderOrchestrator;
 
     @BeforeEach
     void setUp() {
@@ -44,7 +44,9 @@ class VideoDirectTweakAndQcTrendTest {
                 null,
                 new OrdoProperties.Guard(new BigDecimal("5.0000"), "Asia/Shanghai", true, 500L)
         );
-        service = new VideoService(repository, pythonVideoClient, progressHub, props);
+        VideoExecutionSupport support = new VideoExecutionSupport(repository, progressHub, props);
+        VideoPlanningService planningService = new VideoPlanningService(repository, pythonVideoClient, support);
+        renderOrchestrator = new VideoRenderOrchestrator(repository, pythonVideoClient, support, planningService);
     }
 
     @Test
@@ -101,7 +103,7 @@ class VideoDirectTweakAndQcTrendTest {
                 "previewVideoUrl", "/api/video/media/u_1/projects/vproj_dt/preview_full.mp4"
         ));
 
-        Map<String, Object> out = service.directTweakScene(1L, "vsc_dt", Map.of(
+        Map<String, Object> out = renderOrchestrator.directTweakScene(1L, "vsc_dt", Map.of(
                 "textEdits", List.of(
                         Map.of("from", "8080%", "to", "80%", "scope", "text", "occurrence", 0),
                         Map.of("from", "8080%", "to", "95%", "scope", "text", "occurrence", 1),
@@ -152,13 +154,13 @@ class VideoDirectTweakAndQcTrendTest {
         when(repository.findProject(1L, "vproj_dt")).thenReturn(Optional.of(project));
         when(repository.findScene(1L, "vsc_dt")).thenReturn(Optional.of(scene));
 
-        assertThatThrownBy(() -> service.directTweakScene(1L, "vsc_dt", Map.of(
+        assertThatThrownBy(() -> renderOrchestrator.directTweakScene(1L, "vsc_dt", Map.of(
                 "textEdits", List.of(Map.of("from", "8080%", "to", "<script>alert(1)</script>", "scope", "all"))
         )))
                 .isInstanceOf(ApiException.class)
                 .satisfies(ex -> assertThat(((ApiException) ex).getStatus()).isEqualTo(HttpStatus.BAD_REQUEST));
 
-        assertThatThrownBy(() -> service.directTweakScene(1L, "vsc_dt", Map.of(
+        assertThatThrownBy(() -> renderOrchestrator.directTweakScene(1L, "vsc_dt", Map.of(
                 "textEdits", List.of(Map.of("from", "NOT_FOUND_TEXT", "to", "80%", "scope", "text"))
         )))
                 .isInstanceOf(ApiException.class)

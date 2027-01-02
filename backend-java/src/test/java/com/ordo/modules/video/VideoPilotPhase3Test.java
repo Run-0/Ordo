@@ -24,7 +24,13 @@ import static org.mockito.Mockito.when;
 
 class VideoPilotPhase3Test {
 
-    private VideoService buildService(VideoRepository repo, PythonVideoClient py) {
+    private record Services(
+            VideoExecutionSupport support,
+            VideoPlanningService planningService,
+            VideoRenderOrchestrator renderOrchestrator
+    ) {}
+
+    private Services buildServices(VideoRepository repo, PythonVideoClient py) {
         OrdoProperties props = new OrdoProperties(
                 "phase3-pilot-test-secret-0123456789abcdef",
                 null,
@@ -32,14 +38,17 @@ class VideoPilotPhase3Test {
                 null,
                 new OrdoProperties.Guard(new BigDecimal("5.0000"), "Asia/Shanghai", true, 500L)
         );
-        return new VideoService(repo, py, new VideoProgressHub(new ObjectMapper(), null), props);
+        VideoExecutionSupport support = new VideoExecutionSupport(repo, new VideoProgressHub(new ObjectMapper(), null), props);
+        VideoPlanningService planningService = new VideoPlanningService(repo, py, support);
+        VideoRenderOrchestrator renderOrchestrator = new VideoRenderOrchestrator(repo, py, support, planningService);
+        return new Services(support, planningService, renderOrchestrator);
     }
 
     @Test
     void approveSampleExtractsPilotStyleAnchorAndPropagatesToSubsequentScenes() {
         VideoRepository repo = mock(VideoRepository.class);
         PythonVideoClient py = mock(PythonVideoClient.class);
-        VideoService service = buildService(repo, py);
+        Services services = buildServices(repo, py);
 
         Map<String, Object> proj = new LinkedHashMap<>();
         proj.put("id", "vproj_p3");
@@ -70,7 +79,7 @@ class VideoPilotPhase3Test {
         when(repo.listScenes(1L, "vproj_p3")).thenReturn(List.of(firstScene));
 
         try {
-            Map<String, Object> res = service.approveSample(1L, "vproj_p3");
+            Map<String, Object> res = services.planningService().approveSample(1L, "vproj_p3");
             assertThat(res.get("sampleApproved")).isEqualTo(true);
             String anchor = String.valueOf(res.get("pilotStyleAnchor"));
             assertThat(anchor)
@@ -96,7 +105,7 @@ class VideoPilotPhase3Test {
                     .contains("深蓝夜空与暖光火柴隐喻")
                     .contains(anchor);
         } finally {
-            service.shutdownExecutor();
+            services.support().shutdownExecutor();
         }
     }
 
@@ -104,7 +113,7 @@ class VideoPilotPhase3Test {
     void generateAllScenesSupportsOptionalSkipSampleGateWhileKeepingDefaultStrict() {
         VideoRepository repo = mock(VideoRepository.class);
         PythonVideoClient py = mock(PythonVideoClient.class);
-        VideoService service = buildService(repo, py);
+        Services services = buildServices(repo, py);
 
         Map<String, Object> proj = new LinkedHashMap<>();
         proj.put("id", "vproj_skip");
@@ -144,19 +153,19 @@ class VideoPilotPhase3Test {
 
         try {
             // Default stays pilot-first
-            assertThatThrownBy(() -> service.generateAllScenes(1L, "vproj_skip", Map.of("useLlm", false)))
+            assertThatThrownBy(() -> services.renderOrchestrator().generateAllScenes(1L, "vproj_skip", Map.of("useLlm", false)))
                     .isInstanceOf(ApiException.class)
                     .satisfies(ex -> assertThat(((ApiException) ex).getCode()).isEqualTo("SAMPLE_APPROVAL_REQUIRED"));
 
             // Explicit skipSampleGate unlocks and generates all scenes
-            Map<String, Object> out = service.generateAllScenes(1L, "vproj_skip", Map.of(
+            Map<String, Object> out = services.renderOrchestrator().generateAllScenes(1L, "vproj_skip", Map.of(
                     "useLlm", false,
                     "skipSampleGate", true
             ));
             verify(repo).updateProjectSampleApproved(1L, "vproj_skip", true);
             assertThat(out.get("generatedCount")).isEqualTo(2);
         } finally {
-            service.shutdownExecutor();
+            services.support().shutdownExecutor();
         }
     }
 }

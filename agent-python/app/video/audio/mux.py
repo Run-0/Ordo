@@ -117,7 +117,7 @@ def generate_srt_content(scenes: Sequence[dict[str, Any]]) -> str:
 def concat_scenes_lossless(clip_paths: Sequence[Path], out_video_path: Path, ffmpeg_bin: str | None = None) -> Path:
     """
     Zero-reencode lossless scene concatenation (`-c:v copy`).
-    All scenes share identical Skia/FFmpeg H.264 parameters so re-muxing after single-scene edits takes < 1s.
+    All scenes share identical HTML/FFmpeg H.264 parameters so re-muxing after single-scene edits takes < 1s.
     """
     if not clip_paths:
         raise ValueError("clip_paths 不能为空")

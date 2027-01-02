@@ -102,7 +102,9 @@ class VideoStudioPolishTest {
                 null,
                 new OrdoProperties.Guard(new BigDecimal("5.0000"), "Asia/Shanghai", true, 500L)
         );
-        VideoService service = new VideoService(repo, pyClient, hub, props);
+        VideoExecutionSupport support = new VideoExecutionSupport(repo, hub, props);
+        VideoPlanningService planningService = new VideoPlanningService(repo, pyClient, support);
+        VideoRenderOrchestrator renderOrchestrator = new VideoRenderOrchestrator(repo, pyClient, support, planningService);
         try {
             Map<String, Object> initialProject = new LinkedHashMap<>();
             initialProject.put("id", "vproj_1");
@@ -123,7 +125,7 @@ class VideoStudioPolishTest {
             when(repo.findUserBgm(eq(1L), anyString())).thenReturn(Optional.empty());
             when(repo.listScenes(1L, "vproj_1")).thenReturn(List.of());
 
-            Map<String, Object> res = service.updateProjectSettings(1L, "vproj_1", Map.of(
+            Map<String, Object> res = renderOrchestrator.updateProjectSettings(1L, "vproj_1", Map.of(
                     "audioMode", "beat_sync",
                     "targetFps", 30
             ));
@@ -134,7 +136,7 @@ class VideoStudioPolishTest {
             assertEquals(30, proj.get("targetFps"));
         } finally {
             hub.shutdown();
-            service.shutdownExecutor();
+            support.shutdownExecutor();
         }
     }
 }

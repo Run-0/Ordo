@@ -61,7 +61,7 @@ def _looks_like_infra_message(msg: str) -> bool:
     )
 
 
-class SkiaRenderClient:
+class HtmlRenderClient:
     """
     Calls `render-worker-node` over Docker internal HTTP RPC (production/Docker Compose),
     or invokes the isolated short-lived Node child process directly when `RENDER_WORKER_URL`
@@ -75,7 +75,7 @@ class SkiaRenderClient:
 
     def _run_local_child(self, payload: dict[str, Any], timeout_sec: float) -> dict[str, Any]:
         if not self.runner_path.exists():
-            raise RenderWorkerError(f"找不到本地 Skia 渲染脚本：{self.runner_path}", is_infra_error=True)
+            raise RenderWorkerError(f"找不到本地 HTML 渲染脚本：{self.runner_path}", is_infra_error=True)
         repo_root = Path(__file__).resolve().parents[3]
         video_tmp = Path(os.environ.get("VIDEO_TMP_DIR") or str(repo_root / ".local" / "video_tmp")).resolve()
         browser_tmp_root = Path(os.environ.get("RENDER_TMP_DIR") or str(video_tmp / "browser_tmp")).resolve()

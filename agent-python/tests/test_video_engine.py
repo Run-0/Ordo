@@ -20,7 +20,7 @@ from app.video.facts import (
     verify_numeric_claims,
 )
 import app.video.facts.rag_kb_provider as rag_kb_mod
-from app.video.renderer_client import SkiaRenderClient
+from app.video.renderer_client import HtmlRenderClient
 from app.video.styles import BUILTIN_STYLES, compile_style_spec, sanitize_style_input
 from app.video.workflows import (
     compute_cinema_sample_times,
@@ -166,7 +166,7 @@ def test_scene_code_vlm_retry_and_qc_warn_degradation(tmp_path: Path):
 
 def test_end_to_end_16x9_beat_sync_and_cinema_sfx_plus_fast_remux(tmp_path: Path):
     """Single-track 16:9 HTML+SVG end-to-end: NONE + beat_sync, KB + cinema_sfx, and lossless -c:v copy remux."""
-    client = SkiaRenderClient()
+    client = HtmlRenderClient()
 
     # 1. NONE + beat_sync (16:9 HTML+SVG)
     sb_beat = run_storyboard_pipeline(
@@ -2285,7 +2285,7 @@ def test_shot_recipes_catalog_prompt_injection_and_all_10_deterministic_template
 def test_audit_fixes_cue_lock_security_templates_and_audio_mux(tmp_path):
     from app.video.audio.bgm_catalog import synthesize_procedural_bgm_wav
     from app.video.audio.sfx import SFX_TYPES
-    from app.video.renderer_client import SkiaRenderClient, _looks_like_infra_message
+    from app.video.renderer_client import HtmlRenderClient, _looks_like_infra_message
     from app.video.workflows.cue_blocks import (
         extract_updated_cue_blocks,
         parse_cue_document,
@@ -2438,7 +2438,7 @@ def test_audit_fixes_cue_lock_security_templates_and_audio_mux(tmp_path):
     assert "click" in SFX_TYPES
 
     captured_rpc: list[dict] = []
-    rc = SkiaRenderClient(base_url="")
+    rc = HtmlRenderClient(base_url="")
     rc._post_rpc = lambda path, payload, timeout_sec: (captured_rpc.append(payload) or {"outputPath": payload["outputPath"]})  # type: ignore[method-assign]
     rc.annotate_vlm_sheet(input_path=tmp_path / "in.png", output_path=tmp_path / "out.jpg")
     assert captured_rpc and captured_rpc[0].get("mode") == "annotate_sheet"

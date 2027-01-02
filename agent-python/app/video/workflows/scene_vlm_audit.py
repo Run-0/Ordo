@@ -8,7 +8,7 @@ import subprocess
 from typing import Any, Callable
 
 from app.llm.client import AsyncLlmClient, LlmConfig, WorkflowError
-from app.video.renderer_client import RenderWorkerError, SkiaRenderClient
+from app.video.renderer_client import HtmlRenderClient, RenderWorkerError
 from app.video.storage import get_video_tmp_dir
 from app.video.styles.builtins import get_builtin_style
 from app.video.workflows.cue_blocks import normalize_cue_indices, resolve_cue_sample_times
@@ -224,7 +224,7 @@ def run_vlm_refine_flow(
     work_dir: Path | None = None,
     llm_config: LlmConfig | None = None,
     vlm_config: LlmConfig | None = None,
-    render_client: SkiaRenderClient | None = None,
+    render_client: HtmlRenderClient | None = None,
     vlm_review_fn: VlmReviewFn | None = None,
     progress_cb: Callable[[int, str], None] | None = None,
 ) -> dict[str, Any]:
@@ -245,7 +245,7 @@ def run_vlm_refine_flow(
     resolved_meta = style_meta if (isinstance(style_meta, dict) and style_meta) else builtin["meta"]
     resolved_work = (work_dir or (get_video_tmp_dir() / f"vlm_refine_{scene_index + 1}")).resolve()
     resolved_work.mkdir(parents=True, exist_ok=True)
-    client = render_client or SkiaRenderClient()
+    client = render_client or HtmlRenderClient()
 
     raw_subs = list(scene.get("subtitles") or [])
     norm_selected_cues = normalize_cue_indices(selected_cue_indices, len(raw_subs) if raw_subs else None)

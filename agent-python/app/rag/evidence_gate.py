@@ -7,7 +7,7 @@ from typing import Any, Mapping, Sequence
 from psycopg import Connection
 
 from app.rag.embeddings import EmbeddingProvider, get_embedding_provider
-from app.rag.evidence_chunking import build_parent_blocks, chunk_source, score_bm25_items
+from app.rag.evidence_chunking import build_parent_blocks, score_bm25_items
 from app.rag.evidence_packing import (
     _merge_qualified_hybrid_hits,
     build_structured_excerpt,
@@ -23,7 +23,6 @@ from app.rag.evidence_text import (
     _build_grade_reason,
     _grade_evidence,
     _prefer_user_sources,
-    classify_source_channel,
     extract_focus_signals,
     filter_sources_by_type,
     normalize_queries,
@@ -35,7 +34,6 @@ from app.rag.indexer import ensure_sources_indexed
 
 __all__ = [
     "EVIDENCE_SOURCE_TYPES",
-    "EVIDENCE_THRESHOLDS",
     "GateDecision",
     "SOURCE_TYPE_KNOWLEDGE",
     "SOURCE_TYPE_PUBLISHED",
@@ -43,15 +41,9 @@ __all__ = [
     "build_evidence_pack_from_db",
     "build_parent_blocks",
     "build_structured_excerpt",
-    "chunk_source",
-    "classify_source_channel",
     "evaluate_evidence_gate",
     "extract_focus_signals",
-    "filter_sources_by_type",
-    "normalize_queries",
     "pack_draft_context",
-    "pick_missing_terms",
-    "retrieve_chunks",
     "score_bm25_items",
     "select_materials",
     "summarize_evidence_for_persistence",

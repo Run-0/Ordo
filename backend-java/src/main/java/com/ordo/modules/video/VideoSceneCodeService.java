@@ -170,7 +170,7 @@ final class VideoSceneCodeService {
         String jobId = ownJob ? "vjob_" + UUID.randomUUID().toString().replace("-", "").substring(0, 12) : parentJobId;
         if (ownJob) {
             repository.insertJob(jobId, userId, projectId, sceneId, "SCENE_CODE", 30);
-            support.emitProgress(jobId, "RUNNING", 15, "正在调用大模型手绘 Canvas 2D 动效代码并执行 Skia 质检…", Map.of("sceneId", sceneId));
+            support.emitProgress(jobId, "RUNNING", 15, "正在调用大模型生成 HTML 动效代码并执行无头渲染质检…", Map.of("sceneId", sceneId));
         }
 
         Map<String, Object> sceneBrief = new LinkedHashMap<>();

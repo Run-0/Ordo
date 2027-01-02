@@ -421,7 +421,7 @@ final class VideoBatchAndExportService {
             String aspectRatio = stringVal(project.get("aspectRatio")).isBlank() ? "16:9" : stringVal(project.get("aspectRatio"));
             String worldPreset = stringVal(project.get("worldPreset")).isBlank() ? "nocturne" : stringVal(project.get("worldPreset"));
             Map<String, Object> style = support.resolveStyleForProject(userId, stringVal(project.get("styleId")).trim(), worldPreset);
-            support.emitProgress(jobId, "RUNNING", 5, "正在检查各段缓存并启动原生 Skia 渲染…", Map.of("projectId", projectId));
+            support.emitProgress(jobId, "RUNNING", 5, "正在检查各段缓存并启动无头浏览器渲染…", Map.of("projectId", projectId));
             List<Map<String, Object>> muxScenes = new ArrayList<>();
             int total = scenes.size();
             for (int i = 0; i < total; i++) {
@@ -446,7 +446,7 @@ final class VideoBatchAndExportService {
                 if (hideSubtitles || clipUrl.isBlank() || renderedFps != fps) {
                     int pct = 20 + (int) Math.round(((i + 0.5) / total) * 62.0);
                     repository.updateJobStatus(jobId, "RUNNING", pct, "", Map.of("sceneId", sceneId));
-                    support.emitProgress(jobId, "RUNNING", pct, "正在 Skia 渲染第 " + (i + 1) + "/" + total + " 幕 (" + fps + "fps)…", Map.of("sceneId", sceneId));
+                    support.emitProgress(jobId, "RUNNING", pct, "正在无头渲染第 " + (i + 1) + "/" + total + " 幕 (" + fps + "fps)…", Map.of("sceneId", sceneId));
                     Map<String, Object> rPayload = new LinkedHashMap<>();
                     rPayload.put("userId", userId);
                     rPayload.put("projectId", projectId);

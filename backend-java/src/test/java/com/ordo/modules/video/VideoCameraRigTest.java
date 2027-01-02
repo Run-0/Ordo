@@ -21,7 +21,7 @@ import static org.mockito.Mockito.when;
 
 class VideoCameraRigTest {
 
-    private static VideoService buildService(VideoRepository repo, PythonVideoClient py) {
+    private static VideoRenderOrchestrator buildOrchestrator(VideoRepository repo, PythonVideoClient py) {
         OrdoProperties props = new OrdoProperties(
                 "camera-rig-test-secret-0123456789abcdef",
                 null,
@@ -29,14 +29,16 @@ class VideoCameraRigTest {
                 null,
                 new OrdoProperties.Guard(new BigDecimal("5.0000"), "Asia/Shanghai", true, 500L)
         );
-        return new VideoService(repo, py, new VideoProgressHub(new ObjectMapper(), null), props);
+        VideoExecutionSupport support = new VideoExecutionSupport(repo, new VideoProgressHub(new ObjectMapper(), null), props);
+        VideoPlanningService planningService = new VideoPlanningService(repo, py, support);
+        return new VideoRenderOrchestrator(repo, py, support, planningService);
     }
 
     @Test
     void directTweakCameraOnlyUpdatesSubtitlesWithoutMutatingSceneHtml() {
         VideoRepository repo = mock(VideoRepository.class);
         PythonVideoClient py = mock(PythonVideoClient.class);
-        VideoService service = buildService(repo, py);
+        VideoRenderOrchestrator renderOrchestrator = buildOrchestrator(repo, py);
 
         String originalHtml = "<!doctype html><html><body><section data-ordo-cue=\"0\"><h1>保持原代码</h1></section></body></html>";
         Map<String, Object> scene = new LinkedHashMap<>();
@@ -67,7 +69,7 @@ class VideoCameraRigTest {
                 "qcReport", Map.of("level1", Map.of("passed", true))
         ));
 
-        Map<String, Object> res = service.directTweakScene(1L, "vsc_cam1", Map.of(
+        Map<String, Object> res = renderOrchestrator.directTweakScene(1L, "vsc_cam1", Map.of(
                 "previewFps", 30,
                 "cameraTweaks", List.of(
                         Map.of("cueIndex", 0, "cameraPreset", "focus_pull", "cueTransition", "soft_slide"),

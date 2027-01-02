@@ -35,7 +35,10 @@ class VideoServiceTest {
     private VideoRepository repository;
     private PythonVideoClient pythonVideoClient;
     private VideoProgressHub progressHub;
-    private VideoService service;
+    private VideoExecutionSupport support;
+    private VideoAssetService assetService;
+    private VideoPlanningService planningService;
+    private VideoRenderOrchestrator renderOrchestrator;
 
     @BeforeEach
     void setUp() {
@@ -49,12 +52,15 @@ class VideoServiceTest {
                 null,
                 new OrdoProperties.Guard(new BigDecimal("5.0000"), "Asia/Shanghai", true, 500L)
         );
-        service = new VideoService(repository, pythonVideoClient, progressHub, props);
+        support = new VideoExecutionSupport(repository, progressHub, props);
+        assetService = new VideoAssetService(repository, pythonVideoClient, support);
+        planningService = new VideoPlanningService(repository, pythonVideoClient, support);
+        renderOrchestrator = new VideoRenderOrchestrator(repository, pythonVideoClient, support, planningService);
     }
 
     @Test
     void createProjectRejectsMissingKnowledgeModeWith400() {
-        assertThatThrownBy(() -> service.createProject(1L, Map.of("topic", "AI 视频架构")))
+        assertThatThrownBy(() -> planningService.createProject(1L, Map.of("topic", "AI 视频架构")))
                 .isInstanceOf(ApiException.class)
                 .satisfies(ex -> {
                     ApiException apiEx = (ApiException) ex;
@@ -66,7 +72,7 @@ class VideoServiceTest {
     @Test
     void createProjectInterceptsEmptyKnowledgeBaseWith422() {
         when(repository.countKnowledgeSources(1L)).thenReturn(0);
-        assertThatThrownBy(() -> service.createProject(1L, Map.of(
+        assertThatThrownBy(() -> planningService.createProject(1L, Map.of(
                 "topic", "基于我的知识库讲 RAG",
                 "knowledgeMode", "KB"
         )))
@@ -80,7 +86,7 @@ class VideoServiceTest {
 
     @Test
     void createProjectRejectsUnsupportedFpsAndAspectRatio() {
-        assertThatThrownBy(() -> service.createProject(1L, Map.of(
+        assertThatThrownBy(() -> planningService.createProject(1L, Map.of(
                 "topic", "测试 120fps",
                 "knowledgeMode", "NONE",
                 "targetFps", 120
@@ -88,7 +94,7 @@ class VideoServiceTest {
                 .isInstanceOf(ApiException.class)
                 .hasMessageContaining("30fps");
 
-        assertThatThrownBy(() -> service.createProject(1L, Map.of(
+        assertThatThrownBy(() -> planningService.createProject(1L, Map.of(
                 "topic", "测试异常画幅",
                 "knowledgeMode", "NONE",
                 "aspectRatio", "4:3"
@@ -111,7 +117,7 @@ class VideoServiceTest {
                 Map.of("id", "vsc_2", "sceneOrder", 2, "codeContent", "")
         ));
 
-        assertThatThrownBy(() -> service.generateAllScenes(1L, "vproj_v3", Map.of("useLlm", false)))
+        assertThatThrownBy(() -> renderOrchestrator.generateAllScenes(1L, "vproj_v3", Map.of("useLlm", false)))
                 .isInstanceOf(ApiException.class)
                 .satisfies(ex -> {
                     ApiException apiEx = (ApiException) ex;
@@ -119,7 +125,7 @@ class VideoServiceTest {
                     assertThat(apiEx.getCode()).isEqualTo("SAMPLE_APPROVAL_REQUIRED");
                 });
 
-        Map<String, Object> approved = service.approveSample(1L, "vproj_v3");
+        Map<String, Object> approved = planningService.approveSample(1L, "vproj_v3");
         assertThat(approved.get("sampleApproved")).isEqualTo(true);
         verify(repository).updateProjectSampleApproved(1L, "vproj_v3", true);
     }
@@ -138,7 +144,7 @@ class VideoServiceTest {
                 "compiledStyleMarkdown", "# Ordo Style Spec: 极简杂志风"
         )));
 
-        Map<String, Object> out = service.importStyle(1L, Map.of(
+        Map<String, Object> out = assetService.importStyle(1L, Map.of(
                 "name", "极简杂志风",
                 "rawInput", "想要杂志感加一点 Three.js 纵深"
         ));
@@ -180,7 +186,7 @@ class VideoServiceTest {
                 "previewClipUrl", "/api/video/media/u_1/preview_30fps.mp4"
         ));
 
-        Map<String, Object> out = service.regenerateSceneCode(1L, "vsc_1", Map.of("instruction", "换成天平对比"));
+        Map<String, Object> out = renderOrchestrator.regenerateSceneCode(1L, "vsc_1", Map.of("instruction", "换成天平对比"));
         assertThat(out.get("ok")).isEqualTo(true);
         verify(repository).updateSceneCodeAndPreview(
                 eq(1L), eq("vsc_1"), anyString(), any(), anyMap(), any(),
@@ -193,23 +199,23 @@ class VideoServiceTest {
 
     @Test
     void mediaEndpointBlocksCrossTenantAccess() {
-        assertThatThrownBy(() -> service.resolveAuthorizedMediaFile(1L, "u_2/projects/p1/output.mp4"))
+        assertThatThrownBy(() -> support.resolveAuthorizedMediaFile(1L, "u_2/projects/p1/output.mp4"))
                 .isInstanceOf(ApiException.class)
                 .satisfies(ex -> assertThat(((ApiException) ex).getStatus()).isEqualTo(HttpStatus.FORBIDDEN));
 
-        assertThatThrownBy(() -> service.resolveAuthorizedMediaFile(1L, "u_1/../../etc/passwd"))
+        assertThatThrownBy(() -> support.resolveAuthorizedMediaFile(1L, "u_1/../../etc/passwd"))
                 .isInstanceOf(ApiException.class)
                 .satisfies(ex -> assertThat(((ApiException) ex).getStatus()).isEqualTo(HttpStatus.FORBIDDEN));
 
-        assertThatThrownBy(() -> service.resolveMediaFileWithAuthOrSignature(null, "u_1/projects/p1/output.mp4", null, null))
+        assertThatThrownBy(() -> support.resolveMediaFileWithAuthOrSignature(null, "u_1/projects/p1/output.mp4", null, null))
                 .isInstanceOf(ApiException.class)
                 .satisfies(ex -> assertThat(((ApiException) ex).getStatus()).isEqualTo(HttpStatus.UNAUTHORIZED));
 
-        assertThatThrownBy(() -> service.resolveMediaFileWithAuthOrSignature(null, "u_1/projects/p1/output.mp4", 9999999999L, "bad-sig"))
+        assertThatThrownBy(() -> support.resolveMediaFileWithAuthOrSignature(null, "u_1/projects/p1/output.mp4", 9999999999L, "bad-sig"))
                 .isInstanceOf(ApiException.class)
                 .satisfies(ex -> assertThat(((ApiException) ex).getStatus()).isEqualTo(HttpStatus.FORBIDDEN));
 
-        String signed = service.signMediaUrl("/api/video/media/u_1/projects/p1/output.mp4");
+        String signed = support.signMediaUrl("/api/video/media/u_1/projects/p1/output.mp4");
         assertThat(signed).contains("?exp=").contains("&sig=");
     }
 
@@ -266,7 +272,7 @@ class VideoServiceTest {
             );
         });
 
-        service.regenerateSceneCode(1L, "vsc_hist", Map.of(
+        renderOrchestrator.regenerateSceneCode(1L, "vsc_hist", Map.of(
                 "instruction", "[3.5s-7.0s] 放大钢珠",
                 "preserveExistingCode", true,
                 "useLlm", false
@@ -284,7 +290,7 @@ class VideoServiceTest {
         assertThat(((Map<?, ?>) savedHist.get(5)).get("codeVersion")).isEqualTo(1);
 
         // Full rewrite skips existingCode in payload
-        service.regenerateSceneCode(1L, "vsc_hist", Map.of(
+        renderOrchestrator.regenerateSceneCode(1L, "vsc_hist", Map.of(
                 "instruction", "整段重做",
                 "preserveExistingCode", false,
                 "useLlm", false
@@ -293,7 +299,7 @@ class VideoServiceTest {
 
         // Non-destructive rollback restores snapshot 0, archives active v6 at index 0, keeps remaining 4 (total 5), and records rejectedMemory (M-)
         currentScene.put("qcReport", Map.of("appliedInstruction", "[3.5s-7.0s] 放大钢珠"));
-        Map<String, Object> rolledOut = service.rollbackSceneCode(1L, "vsc_hist");
+        Map<String, Object> rolledOut = renderOrchestrator.rollbackSceneCode(1L, "vsc_hist");
         assertThat(rolledOut.get("ok")).isEqualTo(true);
         ArgumentCaptor<List<?>> remainCaptor = ArgumentCaptor.forClass(List.class);
         ArgumentCaptor<Map<String, Object>> qcCaptor = ArgumentCaptor.forClass(Map.class);
@@ -309,7 +315,7 @@ class VideoServiceTest {
         );
 
         // Multi-version jump checkout to historyIndex=2 (v3) preserves v5/v4/v2/v1 AND archives v6 (total 5)
-        Map<String, Object> jumpedOut = service.rollbackSceneCode(1L, "vsc_hist", Map.of("historyIndex", 2));
+        Map<String, Object> jumpedOut = renderOrchestrator.rollbackSceneCode(1L, "vsc_hist", Map.of("historyIndex", 2));
         assertThat(jumpedOut.get("ok")).isEqualTo(true);
         ArgumentCaptor<List<?>> jumpCaptor = ArgumentCaptor.forClass(List.class);
         verify(repository).updateSceneCodeAndPreview(
@@ -320,14 +326,14 @@ class VideoServiceTest {
         assertThat(jumpCaptor.getValue()).hasSize(5);
 
         // Delete a historical version without touching active version or rejectedMemory
-        Map<String, Object> delHistOut = service.deleteSceneVersion(1L, "vsc_hist", Map.of("target", "history", "historyIndex", 1));
+        Map<String, Object> delHistOut = renderOrchestrator.deleteSceneVersion(1L, "vsc_hist", Map.of("target", "history", "historyIndex", 1));
         assertThat(delHistOut.get("ok")).isEqualTo(true);
         ArgumentCaptor<List<?>> delHistCaptor = ArgumentCaptor.forClass(List.class);
         verify(repository).updateSceneCodeHistory(eq(1L), eq("vsc_hist"), delHistCaptor.capture());
         assertThat(delHistCaptor.getValue()).hasSize(4);
 
         // Delete current active version promotes history[0] and removes it from history
-        Map<String, Object> delCurOut = service.deleteSceneVersion(1L, "vsc_hist", Map.of("target", "current"));
+        Map<String, Object> delCurOut = renderOrchestrator.deleteSceneVersion(1L, "vsc_hist", Map.of("target", "current"));
         assertThat(delCurOut.get("ok")).isEqualTo(true);
         assertThat(delCurOut.get("deletedTarget")).isEqualTo("current");
 
@@ -336,21 +342,21 @@ class VideoServiceTest {
         emptyScene.put("id", "vsc_empty_hist");
         emptyScene.put("codeHistory", List.of());
         when(repository.findScene(1L, "vsc_empty_hist")).thenReturn(Optional.of(emptyScene));
-        assertThatThrownBy(() -> service.rollbackSceneCode(1L, "vsc_empty_hist"))
+        assertThatThrownBy(() -> renderOrchestrator.rollbackSceneCode(1L, "vsc_empty_hist"))
                 .isInstanceOf(ApiException.class)
                 .satisfies(ex -> assertThat(((ApiException) ex).getStatus()).isEqualTo(HttpStatus.BAD_REQUEST));
-        assertThatThrownBy(() -> service.deleteSceneVersion(1L, "vsc_empty_hist", Map.of("target", "current")))
+        assertThatThrownBy(() -> renderOrchestrator.deleteSceneVersion(1L, "vsc_empty_hist", Map.of("target", "current")))
                 .isInstanceOf(ApiException.class)
                 .satisfies(ex -> assertThat(((ApiException) ex).getStatus()).isEqualTo(HttpStatus.BAD_REQUEST));
     }
 
     @Test
     void internalCallbackRejectsWrongToken() {
-        assertThatThrownBy(() -> service.handleInternalCallback("wrong-token", "vjob_1", Map.of("status", "DONE")))
+        assertThatThrownBy(() -> support.handleInternalCallback("wrong-token", "vjob_1", Map.of("status", "DONE")))
                 .isInstanceOf(ApiException.class)
                 .satisfies(ex -> assertThat(((ApiException) ex).getStatus()).isEqualTo(HttpStatus.UNAUTHORIZED));
 
-        Map<String, Object> ok = service.handleInternalCallback(
+        Map<String, Object> ok = support.handleInternalCallback(
                 "dev-internal-token",
                 "vjob_1",
                 Map.of("status", "RUNNING", "progress", 50, "message", "渲染中")
@@ -392,7 +398,7 @@ class VideoServiceTest {
                 "qcReport", Map.of("level1", Map.of("passed", true))
         ));
 
-        Map<String, Object> sw = service.switchProjectStyle(1L, "vproj_1", Map.of(
+        Map<String, Object> sw = renderOrchestrator.switchProjectStyle(1L, "vproj_1", Map.of(
                 "styleId", "style_builtin_paper",
                 "previewSceneId", "vsc_1"
         ));
@@ -401,7 +407,7 @@ class VideoServiceTest {
                 eq(1L), eq("vsc_1"), any(), eq(""), eq(""), eq("/api/video/media/u_1/preview_30fps.mp4"), anyMap()
         );
 
-        Map<String, Object> asyncOut = service.renderProject(1L, "vproj_1", Map.of("fps", 60, "async", true));
+        Map<String, Object> asyncOut = renderOrchestrator.renderProject(1L, "vproj_1", Map.of("fps", 60, "async", true));
         assertThat(asyncOut.get("ok")).isEqualTo(true);
         assertThat(asyncOut.get("async")).isEqualTo(true);
         assertThat(String.valueOf(asyncOut.get("jobId"))).startsWith("vjob_");
@@ -426,7 +432,7 @@ class VideoServiceTest {
                 "previewVideoUrl", "/api/video/media/u_1/projects/vproj_1/preview_full_30fps.mp4"
         ));
 
-        Map<String, Object> out = service.buildFullPreview(1L, "vproj_1");
+        Map<String, Object> out = renderOrchestrator.buildFullPreview(1L, "vproj_1");
         assertThat(out.get("ok")).isEqualTo(true);
         assertThat(String.valueOf(out.get("previewVideoUrl"))).contains("?exp=").contains("&sig=");
         verify(repository).updateProjectPreviewVideo(1L, "vproj_1", "/api/video/media/u_1/projects/vproj_1/preview_full_30fps.mp4");
@@ -442,7 +448,7 @@ class VideoServiceTest {
         when(repository.listScenes(1L, "vproj_no_clip")).thenReturn(List.of(
                 Map.of("id", "vsc_nc", "sceneOrder", 1, "codeContent", "export default { render() {} };", "previewClipUrl", "")
         ));
-        assertThatThrownBy(() -> service.approveSample(1L, "vproj_no_clip"))
+        assertThatThrownBy(() -> planningService.approveSample(1L, "vproj_no_clip"))
                 .isInstanceOf(ApiException.class)
                 .hasMessageContaining("尚未生成");
 
@@ -463,7 +469,7 @@ class VideoServiceTest {
                 "code", "export default { render() {} };",
                 "status", "UNKNOWN_NEW_STATE"
         ));
-        service.regenerateSceneCode(1L, "vsc_unk", Map.of("useLlm", false));
+        renderOrchestrator.regenerateSceneCode(1L, "vsc_unk", Map.of("useLlm", false));
         verify(repository).updateSceneCodeAndPreview(
                 eq(1L), eq("vsc_unk"), anyString(), any(), anyMap(), any(),
                 anyString(), anyString(), anyString(), eq("QC_WARN"), any()
@@ -482,7 +488,7 @@ class VideoServiceTest {
             assertThat(sent.get("worldPreset")).isEqualTo("fable");
             return Map.of("worldPreset", "fable", "conceptMetaphors", List.of());
         });
-        service.generateConcepts(1L, "vproj_fable", Map.of("useLlm", false));
+        planningService.generateConcepts(1L, "vproj_fable", Map.of("useLlm", false));
 
         // 4. updateScene returns timingWarning when refreshSceneTiming fails
         when(repository.findScene(1L, "vsc_tw")).thenReturn(Optional.of(Map.of(
@@ -501,7 +507,7 @@ class VideoServiceTest {
         )));
         when(pythonVideoClient.refreshSceneTiming(anyMap(), anyString()))
                 .thenThrow(new RuntimeException("python down"));
-        Map<String, Object> upd = service.updateScene(1L, "vsc_tw", Map.of(
+        Map<String, Object> upd = planningService.updateScene(1L, "vsc_tw", Map.of(
                 "subtitles", List.of(Map.of("startSec", 0.2, "endSec", 3.2, "text", "新字幕"))
         ));
         assertThat(upd).containsKey("timingWarning");
@@ -536,7 +542,7 @@ class VideoServiceTest {
                 .thenReturn(Map.of("code", "export default { /* v2 */ };", "status", "CODE_READY"))
                 .thenThrow(new RuntimeException("上游模型限流 429"));
 
-        Map<String, Object> okRes = service.regenerateSceneCode(1L, "vsc_async", Map.of(
+        Map<String, Object> okRes = renderOrchestrator.regenerateSceneCode(1L, "vsc_async", Map.of(
                 "instruction", "[1.0s-3.0s] 调整亮度",
                 "preserveExistingCode", true,
                 "async", true,
@@ -549,7 +555,7 @@ class VideoServiceTest {
         assertThat(okJobId).startsWith("vjob_");
         verify(repository, timeout(3000)).updateJobStatus(eq(okJobId), eq("DONE"), eq(100), eq(""), anyMap());
 
-        Map<String, Object> failRes = service.regenerateSceneCode(1L, "vsc_async", Map.of(
+        Map<String, Object> failRes = renderOrchestrator.regenerateSceneCode(1L, "vsc_async", Map.of(
                 "instruction", "整段重写",
                 "preserveExistingCode", false,
                 "async", true,
@@ -578,7 +584,7 @@ class VideoServiceTest {
         sc.put("codeContent", "<!doctype html><html><body></body></html>");
         when(repository.findProject(1L, "vproj_vlm")).thenReturn(Optional.of(proj));
         when(repository.findScene(1L, "vsc_vlm")).thenReturn(Optional.of(sc));
-        assertThatThrownBy(() -> service.vlmRefineScene(1L, "vsc_vlm", Map.of()))
+        assertThatThrownBy(() -> renderOrchestrator.vlmRefineScene(1L, "vsc_vlm", Map.of()))
                 .isInstanceOf(ApiException.class)
                 .satisfies(ex -> assertThat(((ApiException) ex).getStatus()).isEqualTo(HttpStatus.BAD_REQUEST));
 
@@ -589,7 +595,7 @@ class VideoServiceTest {
                 "sceneId", "vsc_vlm",
                 "status", "RUNNING"
         )));
-        Map<String, Object> cancelRes = service.cancelJob(1L, "vjob_cancel_1");
+        Map<String, Object> cancelRes = support.cancelJob(1L, "vjob_cancel_1");
         assertThat(cancelRes.get("ok")).isEqualTo(true);
         assertThat(cancelRes.get("cancelled")).isEqualTo(true);
         verify(repository).updateJobStatus(eq("vjob_cancel_1"), eq("CANCELLED"), eq(100), anyString(), anyMap());
@@ -667,7 +673,7 @@ class VideoServiceTest {
             );
         });
 
-        service.regenerateSceneCode(1L, "vsc_mem", Map.of(
+        renderOrchestrator.regenerateSceneCode(1L, "vsc_mem", Map.of(
                 "instruction", "[7.5s-11.0s] 镜头略微拉远",
                 "preserveExistingCode", true,
                 "useLlm", false
@@ -726,7 +732,7 @@ class VideoServiceTest {
             );
         });
 
-        service.generateConcepts(1L, "vproj_c", Map.of(
+        planningService.generateConcepts(1L, "vproj_c", Map.of(
                 "knowledgeMode", "NONE",
                 "worldPreset", "nocturne",
                 "lockedMetaphors", List.of(Map.of("concept", "高频交替", "everydayMetaphor", "双摆节拍器")),
@@ -754,7 +760,7 @@ class VideoServiceTest {
         proj.put("worldPreset", "nocturne");
         proj.put("conceptMetaphors", List.of(Map.of("concept", "共振升温", "everydayMetaphor", "黄铜共振音叉")));
         proj.put("factBundle", savedFb);
-        service.updateConcepts(1L, "vproj_c", Map.of("restoreHistoryIndex", 0));
+        planningService.updateConcepts(1L, "vproj_c", Map.of("restoreHistoryIndex", 0));
 
         ArgumentCaptor<Map<String, Object>> restoredFbCaptor = ArgumentCaptor.forClass(Map.class);
         verify(repository).updateProjectConcepts(eq(1L), eq("vproj_c"), eq("fable"), any(), restoredFbCaptor.capture(), eq("CONCEPTS_READY"));
@@ -805,7 +811,7 @@ class VideoServiceTest {
         });
 
         String hint = "最后通过没有车祸为什么能堵车这个观点上升到人与人之间的情感问题上进行升华";
-        service.generateConcepts(1L, "vproj_emo", Map.of(
+        planningService.generateConcepts(1L, "vproj_emo", Map.of(
                 "knowledgeMode", "NONE",
                 "directionHint", hint,
                 "currentPlan", Map.of(
@@ -845,7 +851,7 @@ class VideoServiceTest {
             return Map.of("scenes", List.of(), "factBundle", Map.of());
         });
 
-        service.generateStoryboard(1L, "vproj_emo", Map.of("knowledgeMode", "NONE", "useLlm", false));
+        planningService.generateStoryboard(1L, "vproj_emo", Map.of("knowledgeMode", "NONE", "useLlm", false));
         assertThat(sentSb).hasSize(1);
         assertThat(sentSb.get(0).get("directionHint")).isEqualTo(hint);
     }
@@ -860,7 +866,7 @@ class VideoServiceTest {
         warnScene.put("qcReport", new LinkedHashMap<>(Map.of("attempts", 2)));
         when(repository.findScene(1L, "vsc_warn_1")).thenReturn(Optional.of(warnScene));
 
-        Map<String, Object> out = service.dismissSceneQcWarning(1L, "vsc_warn_1");
+        Map<String, Object> out = renderOrchestrator.dismissSceneQcWarning(1L, "vsc_warn_1");
         assertThat(out.get("ok")).isEqualTo(true);
         ArgumentCaptor<Map<String, Object>> qcCap = ArgumentCaptor.forClass(Map.class);
         verify(repository).updateSceneQcStatus(eq(1L), eq("vsc_warn_1"), eq("CODE_READY"), qcCap.capture());
@@ -916,7 +922,7 @@ class VideoServiceTest {
             return null;
         }).when(repository).updateJobStatus(anyString(), anyString(), anyInt(), anyString(), anyMap());
 
-        Map<String, Object> started = service.renderProject(1L, "vproj_rc", Map.of("fps", 30, "async", true));
+        Map<String, Object> started = renderOrchestrator.renderProject(1L, "vproj_rc", Map.of("fps", 30, "async", true));
         String jobId = String.valueOf(started.get("jobId"));
         when(repository.findJob(1L, jobId)).thenReturn(Optional.of(Map.of(
                 "id", jobId,
@@ -926,7 +932,7 @@ class VideoServiceTest {
         )));
 
         assertThat(entered.await(3, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
-        Map<String, Object> cancelRes = service.cancelJob(1L, jobId);
+        Map<String, Object> cancelRes = support.cancelJob(1L, jobId);
         assertThat(cancelRes.get("cancelled")).isEqualTo(true);
         assertThat(cancelledLatch.await(3, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
     }
@@ -977,8 +983,8 @@ class VideoServiceTest {
                 new com.ordo.guard.AiConcurrencyLockService.LockHandle(1L, 1001L, "tok-batch", "2026-12-23T00:00:00Z");
         when(mockLock.tryAcquire(eq(1L), anyString(), eq("video"), anyLong(), anyMap())).thenReturn(fakeHandle);
 
-        service.setConnectionService(mockConn);
-        service.setLockService(mockLock);
+        support.setConnectionService(mockConn);
+        support.setLockService(mockLock);
 
         java.util.concurrent.atomic.AtomicInteger inFlight = new java.util.concurrent.atomic.AtomicInteger(0);
         java.util.concurrent.atomic.AtomicInteger maxObserved = new java.util.concurrent.atomic.AtomicInteger(0);
@@ -1009,15 +1015,15 @@ class VideoServiceTest {
         });
 
         try {
-            Map<String, Object> res = service.generateAllScenes(1L, "vproj_par", Map.of("useLlm", true));
+            Map<String, Object> res = renderOrchestrator.generateAllScenes(1L, "vproj_par", Map.of("useLlm", true));
             assertThat(res.get("generatedCount")).isEqualTo(3);
             assertThat(maxObserved.get()).isEqualTo(2);
             // Outer Redisson lock acquired ONCE for the whole batch and released cleanly!
             verify(mockLock, org.mockito.Mockito.times(1)).tryAcquire(eq(1L), anyString(), eq("video"), eq(1200L), anyMap());
             verify(mockLock, org.mockito.Mockito.times(1)).release(fakeHandle);
         } finally {
-            service.setConnectionService(null);
-            service.setLockService(null);
+            support.setConnectionService(null);
+            support.setLockService(null);
         }
     }
 
@@ -1072,8 +1078,8 @@ class VideoServiceTest {
             return null;
         }).when(mockLock).registerCancelHook(eq(fakeHandle), any(Runnable.class));
 
-        service.setConnectionService(mockConn);
-        service.setLockService(mockLock);
+        support.setConnectionService(mockConn);
+        support.setLockService(mockLock);
 
         java.util.concurrent.CountDownLatch entered = new java.util.concurrent.CountDownLatch(1);
         java.util.concurrent.CountDownLatch interrupted = new java.util.concurrent.CountDownLatch(1);
@@ -1089,7 +1095,7 @@ class VideoServiceTest {
         });
 
         try {
-            Map<String, Object> started = service.generateAllScenes(1L, "vproj_hook", Map.of("useLlm", true, "async", true));
+            Map<String, Object> started = renderOrchestrator.generateAllScenes(1L, "vproj_hook", Map.of("useLlm", true, "async", true));
             String jobId = String.valueOf(started.get("jobId"));
             when(repository.findJob(1L, jobId)).thenReturn(Optional.of(Map.of(
                     "id", jobId,
@@ -1106,7 +1112,7 @@ class VideoServiceTest {
             assertThat(cancelHookRef.get()).isNotNull();
 
             // Owner sees active job with Chinese taskLabel
-            Map<String, Object> ownerActive = service.findActiveJob(1L);
+            Map<String, Object> ownerActive = support.findActiveJob(1L);
             assertThat(ownerActive.get("ok")).isEqualTo(true);
             Map<String, Object> activeJob = (Map<String, Object>) ownerActive.get("activeJob");
             assertThat(activeJob).isNotNull();
@@ -1114,17 +1120,17 @@ class VideoServiceTest {
             assertThat(activeJob.get("taskLabel")).isEqualTo("视频全片并发生成");
 
             // Another tenant cannot see user 1's job
-            Map<String, Object> otherActive = service.findActiveJob(2L);
+            Map<String, Object> otherActive = support.findActiveJob(2L);
             assertThat(otherActive.get("ok")).isEqualTo(true);
             assertThat(otherActive.get("activeJob")).isNull();
 
             // Triggering the lock's cancel hook stops the video job cleanly without recursion
             cancelHookRef.get().run();
             assertThat(interrupted.await(3, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
-            assertThat(service.findActiveJob(1L).get("activeJob")).isNull();
+            assertThat(support.findActiveJob(1L).get("activeJob")).isNull();
         } finally {
-            service.setConnectionService(null);
-            service.setLockService(null);
+            support.setConnectionService(null);
+            support.setLockService(null);
         }
     }
 
@@ -1165,7 +1171,7 @@ class VideoServiceTest {
                 "qcReport", Map.of("passed", true)
         ));
 
-        service.regenerateSceneCode(1L, "vsc_mg_1", Map.of("useLlm", false));
+        renderOrchestrator.regenerateSceneCode(1L, "vsc_mg_1", Map.of("useLlm", false));
 
         org.mockito.ArgumentCaptor<Map<String, Object>> cap = org.mockito.ArgumentCaptor.forClass(Map.class);
         verify(pythonVideoClient).generateSceneCode(cap.capture(), anyString());
@@ -1185,7 +1191,7 @@ class VideoServiceTest {
                 "bgmBeatOffsetMs", 0,
                 "targetFps", 60
         )));
-        Map<String, Object> created = service.createProject(1L, Map.of(
+        Map<String, Object> created = planningService.createProject(1L, Map.of(
                 "topic", "测试选题",
                 "knowledgeMode", "NONE",
                 "visualMode", "simulation_stage",
@@ -1230,7 +1236,7 @@ class VideoServiceTest {
                 "outputSrtUrl", "/api/video/media/u_1/out_silent.srt"
         ));
 
-        service.renderProject(1L, "vproj_s1", Map.of("fps", 30, "audioModeOverride", "silent"));
+        renderOrchestrator.renderProject(1L, "vproj_s1", Map.of("fps", 30, "audioModeOverride", "silent"));
         org.mockito.ArgumentCaptor<Map<String, Object>> muxCap = org.mockito.ArgumentCaptor.forClass(Map.class);
         verify(pythonVideoClient).muxProject(muxCap.capture(), anyString());
         assertThat(muxCap.getValue().get("audioMode")).isEqualTo("silent");
@@ -1241,7 +1247,7 @@ class VideoServiceTest {
                 "ok", true,
                 "renderedClipUrl", "/api/video/media/u_1/s1_nosub.mp4"
         ));
-        service.renderProject(1L, "vproj_s1", Map.of("fps", 30, "audioModeOverride", "silent", "hideSubtitles", true));
+        renderOrchestrator.renderProject(1L, "vproj_s1", Map.of("fps", 30, "audioModeOverride", "silent", "hideSubtitles", true));
         org.mockito.ArgumentCaptor<Map<String, Object>> renderCap = org.mockito.ArgumentCaptor.forClass(Map.class);
         verify(pythonVideoClient).renderScene(renderCap.capture(), anyString());
         assertThat(renderCap.getValue().get("hideSubtitles")).isEqualTo(true);
@@ -1300,7 +1306,7 @@ class VideoServiceTest {
         });
 
         // 1. Partial edit sanitizes duplicates, negative, out-of-range, and non-numeric values
-        service.regenerateSceneCode(1L, "vsc_cue", Map.of(
+        renderOrchestrator.regenerateSceneCode(1L, "vsc_cue", Map.of(
                 "instruction", "仅修第2句",
                 "preserveExistingCode", true,
                 "selectedCueIndices", List.of(2, 1, -1, 99, 1, "bad"),
@@ -1310,7 +1316,7 @@ class VideoServiceTest {
         assertThat(capturedGen.get(0).get("selectedCueIndices")).isEqualTo(List.of(1, 2));
 
         // 2. Whole-scene regeneration (preserveExistingCode=false) MUST NOT forward selectedCueIndices
-        service.regenerateSceneCode(1L, "vsc_cue", Map.of(
+        renderOrchestrator.regenerateSceneCode(1L, "vsc_cue", Map.of(
                 "instruction", "整段重画",
                 "preserveExistingCode", false,
                 "selectedCueIndices", List.of(1),
@@ -1334,7 +1340,7 @@ class VideoServiceTest {
                 "factBundle", Map.of("targetDurationSec", 120)
         )));
 
-        service.createProject(1L, Map.of(
+        planningService.createProject(1L, Map.of(
                 "topic", "2分钟深度解说",
                 "knowledgeMode", "NONE",
                 "targetDurationSec", 120
@@ -1345,7 +1351,7 @@ class VideoServiceTest {
         assertThat(savedFb.get("targetDurationSec")).isEqualTo(120);
 
         // Invalid duration falls back to 0 (auto)
-        service.createProject(1L, Map.of(
+        planningService.createProject(1L, Map.of(
                 "topic", "非法时长兜底",
                 "knowledgeMode", "NONE",
                 "targetDurationSec", 999
@@ -1379,11 +1385,11 @@ class VideoServiceTest {
             return Map.of("scenes", List.of(), "factBundle", Map.of(), "worldPreset", "nocturne");
         });
 
-        service.generateStoryboard(1L, "vproj_dur6", Map.of("knowledgeMode", "NONE", "useLlm", false));
+        planningService.generateStoryboard(1L, "vproj_dur6", Map.of("knowledgeMode", "NONE", "useLlm", false));
         assertThat(capturedSb.get(0).get("sceneCount")).isEqualTo(6);
         assertThat(capturedSb.get(0).get("targetDurationSec")).isEqualTo(120);
 
-        service.generateStoryboard(1L, "vproj_dur6", Map.of(
+        planningService.generateStoryboard(1L, "vproj_dur6", Map.of(
                 "knowledgeMode", "NONE",
                 "conceptMetaphors", List.of(),
                 "skipConcepts", true,
@@ -1393,7 +1399,7 @@ class VideoServiceTest {
         assertThat(capturedSb.get(1).get("sceneCount")).isEqualTo(0);
         assertThat(capturedSb.get(1).get("targetDurationSec")).isEqualTo(180);
 
-        service.generateStoryboard(1L, "vproj_dur6", Map.of(
+        planningService.generateStoryboard(1L, "vproj_dur6", Map.of(
                 "knowledgeMode", "NONE",
                 "sceneCount", 99,
                 "useLlm", false
@@ -1411,7 +1417,7 @@ class VideoServiceTest {
                 "styleId", "style_builtin_swiss",
                 "factBundle", Map.of("visualMode", "architecture_flow")
         )));
-        service.createProject(1L, Map.of(
+        planningService.createProject(1L, Map.of(
                 "topic", "RAG 流水线原理",
                 "knowledgeMode", "NONE",
                 "visualMode", "architecture_flow"
@@ -1436,7 +1442,7 @@ class VideoServiceTest {
         when(repository.findScene(1L, "vsc_recipe_1")).thenReturn(Optional.of(sc));
 
         // 1. Valid extended recipe drawMode is saved cleanly
-        service.updateScene(1L, "vsc_recipe_1", Map.of(
+        planningService.updateScene(1L, "vsc_recipe_1", Map.of(
                 "keyword", "坐标系推演",
                 "drawMode", "geometry_proof"
         ));
@@ -1454,7 +1460,7 @@ class VideoServiceTest {
         );
 
         // 2. Invalid drawMode is ignored and preserves existing drawMode
-        service.updateScene(1L, "vsc_recipe_1", Map.of(
+        planningService.updateScene(1L, "vsc_recipe_1", Map.of(
                 "keyword", "非法画法忽略",
                 "drawMode", "not_a_real_recipe"
         ));
@@ -1484,7 +1490,7 @@ class VideoServiceTest {
             capturedGen.add(new LinkedHashMap<>(inv.getArgument(0)));
             return Map.of("code", "<!doctype html><html><body></body></html>", "status", "CODE_READY");
         });
-        service.regenerateSceneCode(1L, "vsc_recipe_1", Map.of("useLlm", false));
+        renderOrchestrator.regenerateSceneCode(1L, "vsc_recipe_1", Map.of("useLlm", false));
         assertThat(capturedGen).hasSize(1);
         assertThat(capturedGen.get(0).get("visualMode")).isEqualTo("code_terminal");
     }
@@ -1497,10 +1503,10 @@ class VideoServiceTest {
         com.ordo.modules.connection.service.ConnectionRepository connRepo = org.mockito.Mockito.mock(com.ordo.modules.connection.service.ConnectionRepository.class);
         com.ordo.guard.AiConcurrencyLockService lockSvc = org.mockito.Mockito.mock(com.ordo.guard.AiConcurrencyLockService.class);
         com.ordo.guard.AiDailyBudgetService budgetSvc = org.mockito.Mockito.mock(com.ordo.guard.AiDailyBudgetService.class);
-        service.setConnectionService(connSvc);
-        service.setConnectionRepository(connRepo);
-        service.setLockService(lockSvc);
-        service.setBudgetService(budgetSvc);
+        support.setConnectionService(connSvc);
+        support.setConnectionRepository(connRepo);
+        support.setLockService(lockSvc);
+        support.setBudgetService(budgetSvc);
 
         when(connSvc.resolveProviderCredential(1L, "vlm_prov")).thenReturn(
                 new com.ordo.modules.connection.service.ConnectionService.ResolvedProviderCredential(
@@ -1545,7 +1551,7 @@ class VideoServiceTest {
                 "usageRecords", List.of(Map.of("provider", "vlm_prov", "model", "gpt-4o", "status", "success", "estimatedCny", 0.05))
         ));
 
-        service.vlmRefineScene(1L, "vsc_vlm_guard", Map.of(
+        renderOrchestrator.vlmRefineScene(1L, "vsc_vlm_guard", Map.of(
                 "useLlm", false,
                 "vlmProviderId", "vlm_prov",
                 "vlmModel", "gpt-4o"
@@ -1557,10 +1563,10 @@ class VideoServiceTest {
         verify(lockSvc).release(handle);
 
         // Reset optional guards for deterministic tests below
-        service.setConnectionService(null);
-        service.setConnectionRepository(null);
-        service.setLockService(null);
-        service.setBudgetService(null);
+        support.setConnectionService(null);
+        support.setConnectionRepository(null);
+        support.setLockService(null);
+        support.setBudgetService(null);
 
         // 2. Edited DRAFT scene with existing codeContent is auto-redrawn by generateAllScenes(force=false)
         Map<String, Object> draftEditedScene = new LinkedHashMap<>();
@@ -1584,7 +1590,7 @@ class VideoServiceTest {
                 "code", "<!doctype html><html><body>new</body></html>",
                 "status", "CODE_READY"
         ));
-        Map<String, Object> genAllOut = service.generateAllScenes(1L, "vproj_draft", Map.of("useLlm", false, "force", false));
+        Map<String, Object> genAllOut = renderOrchestrator.generateAllScenes(1L, "vproj_draft", Map.of("useLlm", false, "force", false));
         assertThat(genAllOut.get("generatedCount")).isEqualTo(1);
 
         // 3. generateStoryboard preserves existing conceptHistory/conceptVersion/oneLineThesis/ahaMoment in factBundle
@@ -1608,7 +1614,7 @@ class VideoServiceTest {
                 "scenes", List.of(Map.of("keyword", "段1", "durationSec", 14.0)),
                 "factBundle", Map.of("facts", List.of())
         ));
-        service.generateStoryboard(1L, "vproj_hist", Map.of("useLlm", false));
+        planningService.generateStoryboard(1L, "vproj_hist", Map.of("useLlm", false));
         org.mockito.ArgumentCaptor<Map<String, Object>> fbCap = org.mockito.ArgumentCaptor.forClass(Map.class);
         verify(repository).updateProjectConcepts(eq(1L), eq("vproj_hist"), anyString(), anyList(), fbCap.capture(), eq("STORYBOARD_READY"));
         assertThat(fbCap.getValue().get("conceptVersion")).isEqualTo(2);
@@ -1646,7 +1652,7 @@ class VideoServiceTest {
                     "outputSrtUrl", "/api/video/media/u_1/projects/vproj_sil/output_silent.srt"
             );
         });
-        Map<String, Object> silOut = service.renderProject(1L, "vproj_sil", Map.of(
+        Map<String, Object> silOut = renderOrchestrator.renderProject(1L, "vproj_sil", Map.of(
                 "fps", 30,
                 "audioModeOverride", "silent",
                 "hideSubtitles", true
@@ -1675,7 +1681,7 @@ class VideoServiceTest {
             timingReqs.add(new LinkedHashMap<>(inv.getArgument(0)));
             return Map.of("ok", true, "beatCount", 30, "audioDurationMs", 15000, "beats", List.of(), "audioWords", List.of());
         });
-        service.updateScene(1L, "vsc_kw", Map.of(
+        planningService.updateScene(1L, "vsc_kw", Map.of(
                 "keyword", longKw,
                 "subtitles", List.of(Map.of("startSec", 0.0, "endSec", 15.0, "text", "新句"))
         ));
@@ -1706,7 +1712,7 @@ class VideoServiceTest {
         scene.put("status", "CODE_READY");
         scene.put("previewClipUrl", "/api/video/media/u_1/projects/vproj_p1/scenes/vsc_b32/preview_30fps.mp4");
         when(repository.findScene(1L, "vsc_b32")).thenReturn(Optional.of(scene));
-        service.updateScene(1L, "vsc_b32", Map.of("badge", longBadge));
+        planningService.updateScene(1L, "vsc_b32", Map.of("badge", longBadge));
         verify(repository).updateSceneEditableFields(
                 eq(1L), eq("vsc_b32"), eq(longBadge.substring(0, 32)), eq("标题"), anyString(), anyString(), anyString(), anyInt(), anyList(), anyList()
         );
@@ -1733,13 +1739,13 @@ class VideoServiceTest {
                 "ok", true,
                 "previewVideoUrl", "/api/video/media/u_1/projects/vproj_p1/preview_full_30fps.mp4"
         ));
-        Map<String, Object> prevOut = service.previewSceneOnly(1L, "vsc_b32", Map.of("previewFps", 30));
+        Map<String, Object> prevOut = renderOrchestrator.previewSceneOnly(1L, "vsc_b32", Map.of("previewFps", 30));
         assertThat(String.valueOf(prevOut.get("previewVideoUrl"))).contains("preview_full_30fps.mp4");
 
         // 3. BUG-05: sync renderProject marks job FAILED when an unexpected RuntimeException occurs
         when(pythonVideoClient.renderScene(anyMap(), anyString())).thenThrow(new IllegalStateException("unexpected runtime crash"));
         org.assertj.core.api.Assertions.assertThatThrownBy(() ->
-                service.renderProject(1L, "vproj_p1", Map.of("fps", 30, "async", false))
+                renderOrchestrator.renderProject(1L, "vproj_p1", Map.of("fps", 30, "async", false))
         ).isInstanceOf(IllegalStateException.class);
         verify(repository).updateJobStatus(anyString(), eq("FAILED"), eq(100), eq("unexpected runtime crash"), anyMap());
     }
@@ -1759,7 +1765,7 @@ class VideoServiceTest {
         ));
         when(repository.findStyleAccessible(1L, "style_u1")).thenReturn(Optional.of(existingStyle));
         when(repository.updateUserStyle(eq(1L), eq("style_u1"), anyString(), anyString(), anyMap())).thenReturn(1);
-        Map<String, Object> updOut = service.updateStyle(1L, "style_u1", Map.of("name", "新风格"));
+        Map<String, Object> updOut = assetService.updateStyle(1L, "style_u1", Map.of("name", "新风格"));
         Map<String, Object> updMeta = (Map<String, Object>) ((Map<String, Object>) updOut.get("style")).get("meta");
         assertThat(String.valueOf(updMeta.get("previewFrameUrl"))).contains("?exp=").contains("&sig=").contains("&v=");
 
@@ -1790,7 +1796,7 @@ class VideoServiceTest {
         when(repository.findScene(1L, "vsc_2")).thenReturn(Optional.of(sc2));
         when(repository.listScenes(1L, "vproj_p2")).thenReturn(List.of(sc1, sc2));
         com.ordo.modules.connection.service.ConnectionService connSvc = mock(com.ordo.modules.connection.service.ConnectionService.class);
-        service.setConnectionService(connSvc);
+        support.setConnectionService(connSvc);
         when(connSvc.resolveProviderCredential(1L, "prov_vlm")).thenReturn(
                 new com.ordo.modules.connection.service.ConnectionService.ResolvedProviderCredential(
                         "prov_vlm", "VLM", "https://vlm.example/v1", "sk-vlm", false, List.of("vlm-1"), "default", "none"
@@ -1801,18 +1807,18 @@ class VideoServiceTest {
             vlmPayloads.add(new LinkedHashMap<>(inv.getArgument(0)));
             return Map.of("ok", true, "refined", false, "vlmAudit", Map.of("passed", true));
         });
-        service.vlmRefineScene(1L, "vsc_2", Map.of("vlmProviderId", "prov_vlm", "vlmModel", "vlm-1", "useLlm", false));
+        renderOrchestrator.vlmRefineScene(1L, "vsc_2", Map.of("vlmProviderId", "prov_vlm", "vlmModel", "vlm-1", "useLlm", false));
         assertThat(vlmPayloads).hasSize(1);
         assertThat(String.valueOf(vlmPayloads.get(0).get("prevSceneSummary"))).contains("第一段前情").contains("蓝色脉冲舞台");
 
         // 3. BUG-22.2: generateAllScenes validates VLM config before insertJob (fail-fast 400)
         when(connSvc.resolveProviderCredential(1L, "bad_vlm"))
                 .thenThrow(ApiException.badRequest("视觉模型不存在"));
-        assertThatThrownBy(() -> service.generateAllScenes(1L, "vproj_p2", Map.of(
+        assertThatThrownBy(() -> renderOrchestrator.generateAllScenes(1L, "vproj_p2", Map.of(
                 "async", true, "vlmProviderId", "bad_vlm", "vlmModel", "missing-model"
         ))).isInstanceOf(ApiException.class);
         verify(repository, org.mockito.Mockito.never()).insertJob(anyString(), eq(1L), eq("vproj_p2"), any(), eq("GENERATE_ALL"), anyInt());
-        service.setConnectionService(null);
+        support.setConnectionService(null);
 
         // 4. BUG-22.3 + BUG-24: boundary-checked media cleanup & mtime cache-buster
         java.nio.file.Path tmpRoot = java.nio.file.Files.createTempDirectory("ordo-p2-media-");

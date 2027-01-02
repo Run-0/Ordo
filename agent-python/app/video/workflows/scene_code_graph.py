@@ -7,7 +7,7 @@ from typing import Any, TypedDict
 from langgraph.graph import END, START, StateGraph
 
 from app.llm.client import LlmConfig, WorkflowError
-from app.video.renderer_client import RenderWorkerError, SkiaRenderClient
+from app.video.renderer_client import HtmlRenderClient, RenderWorkerError
 from app.video.storage import get_video_tmp_dir
 from app.video.styles.builtins import get_builtin_style
 from app.video.workflows.cue_blocks import (
@@ -113,7 +113,7 @@ class SceneCodeState(TypedDict, total=False):
 
 
 def _build_scene_code_graph(
-    render_client: SkiaRenderClient,
+    render_client: HtmlRenderClient,
     vlm_review_fn: VlmReviewFn | None = None,
     progress_cb: Callable[[int, str], None] | None = None,
 ):
@@ -133,7 +133,7 @@ def _build_scene_code_graph(
             _emit(min(68, 46 + next_attempt * 8), f"质检发现可优化项，正在进行第 {next_attempt} 轮自动修复…")
         return generate_scene_code_step(state)
 
-    def level1_skia_qc(state: SceneCodeState) -> SceneCodeState:
+    def level1_render_qc(state: SceneCodeState) -> SceneCodeState:
         patch_err = str(state.get("patch_error") or "").strip()
         if patch_err:
             return {
@@ -400,12 +400,12 @@ def _build_scene_code_graph(
 
     graph = StateGraph(SceneCodeState)
     graph.add_node("generate_code", generate_code)
-    graph.add_node("level1_skia_qc", level1_skia_qc)
+    graph.add_node("level1_render_qc", level1_render_qc)
     graph.add_node("level2_vlm_qc", level2_vlm_qc)
     graph.add_node("finalize_and_preview", finalize_and_preview)
     graph.add_edge(START, "generate_code")
-    graph.add_edge("generate_code", "level1_skia_qc")
-    graph.add_edge("level1_skia_qc", "level2_vlm_qc")
+    graph.add_edge("generate_code", "level1_render_qc")
+    graph.add_edge("level1_render_qc", "level2_vlm_qc")
     graph.add_conditional_edges(
         "level2_vlm_qc",
         route_after_vlm,
@@ -441,7 +441,7 @@ def generate_scene_code_with_qc(
     work_dir: Path | None = None,
     llm_config: LlmConfig | None = None,
     vlm_config: LlmConfig | None = None,
-    render_client: SkiaRenderClient | None = None,
+    render_client: HtmlRenderClient | None = None,
     vlm_review_fn: VlmReviewFn | None = None,
     progress_cb: Callable[[int, str], None] | None = None,
 ) -> dict[str, Any]:
@@ -463,7 +463,7 @@ def generate_scene_code_with_qc(
     )
     legacy_cue_lock = bool(existing_code and norm_selected_cues and not locked_cue_mode)
 
-    client = render_client or SkiaRenderClient()
+    client = render_client or HtmlRenderClient()
     compiled = _build_scene_code_graph(render_client=client, vlm_review_fn=vlm_review_fn, progress_cb=progress_cb)
     out = compiled.invoke(
         {
